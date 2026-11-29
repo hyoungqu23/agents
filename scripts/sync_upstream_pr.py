@@ -126,6 +126,10 @@ def body(old, new, report, version):
     lines += listing(f'분류되지 않은 새 원문 파일 (`{root}` 기준 경로)',
                      [path.removeprefix(root.rstrip('/') + '/') for path in report['unclassified']],
                      '없음')
+    if report['changed_to_symlink']:
+        lines += listing('심볼릭 링크로 바뀐 파일 (수동 분류)', report['changed_to_symlink'], '없음')
+        lines += ['기존 파일과 잠금 항목을 삭제하거나 로컬 파일로 전환하세요. '
+                  '위 경로를 잠금 파일의 `skip`에 추가하고 같은 커밋에서 `sync`를 다시 실행하세요.', '']
     lines += listing('원문에서 지워진 파일', report['removed'], '없음')
     lines += listing('충돌이 남은 파일', report['conflicts'], '없음')
     lines += listing('사람이 고쳐 둔 파일 (`patched`)', report['patched'], '없음')

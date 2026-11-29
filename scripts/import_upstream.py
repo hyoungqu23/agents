@@ -101,14 +101,14 @@ def git_output(source, *args):
 
 
 def upstream_files(source, commit, root):
-    """Map each file under root in the commit to (blob id, executable)."""
+    """Map each blob under root to its object ID and Git file mode."""
     listed = git_output(source, 'ls-tree', '-r', '-z', commit, '--', root).decode('utf-8')
     files = {}
     for record in filter(None, listed.split('\0')):
         meta, path = record.split('\t', 1)
         mode, kind, blob = meta.split()
-        if kind == 'blob' and mode != '120000':
-            files[path] = (blob, mode == '100755')
+        if kind == 'blob':
+            files[path] = (blob, mode)
     return files
 
 
@@ -167,7 +167,7 @@ def sync(plugin, source, accept_new=False):
     known = {entry['upstream']: entry for entry in lock['files'] if entry.get('upstream')}
 
     report = {'updated': [], 'new': [], 'removed': [], 'unclassified': [],
-              'patched': [], 'conflicts': []}
+              'patched': [], 'conflicts': [], 'changed_to_symlink': []}
     # Resolved once: the checkout may move while this runs, and the lock must
     # name the commit the files were read from.
     commit = checked_out_commit(source)
@@ -195,13 +195,14 @@ def sync(plugin, source, accept_new=False):
                 f"{entry['path']}: differs from the recorded patch; "
                 'restore it or record it with `patch` first')
     writes = []
-    for upstream, (blob, executable) in sorted(files.items()):
+    for upstream, (blob, mode) in sorted(files.items()):
+        executable = mode == '100755'
         relative = upstream[len(root):]
         entry = known.get(upstream)
         if entry is None:
             if any(under(relative, prefix) for prefix in lock.get('skip', [])):
                 entry = {'upstream': upstream, 'status': 'skipped'}
-            elif accept_new:
+            elif accept_new and mode != '120000':
                 entry = {'upstream': upstream, 'status': 'verbatim'}
             else:
                 report['unclassified'].append(upstream)
@@ -210,6 +211,10 @@ def sync(plugin, source, accept_new=False):
         elif entry.get('upstream_blob') != blob:
             report['updated'].append(upstream)
 
+        if mode == '120000' and entry['status'] != 'skipped':
+            report['changed_to_symlink'].append(relative)
+            entries.append(entry)
+            continue
         if entry['status'] == 'patched':
             report['patched'].append(entry['path'])
             target = plugin / entry['path']
@@ -400,8 +405,11 @@ def compare_with_source(lock, source):
     for upstream in sorted(known.keys() - files.keys()):
         problems.append(f'{upstream}: listed but absent upstream; delete it or mark it local')
     for upstream in sorted(files.keys() & known.keys()):
-        blob, executable = files[upstream]
+        blob, mode = files[upstream]
+        executable = mode == '100755'
         entry = known[upstream]
+        if mode == '120000' and entry['status'] != 'skipped':
+            problems.append(f'{upstream}: a symbolic link must be skipped')
         if entry.get('upstream_blob') != blob:
             problems.append(f'{upstream}: upstream_blob does not match upstream')
         if entry['status'] != 'skipped' and bool(entry.get('executable')) != executable:
