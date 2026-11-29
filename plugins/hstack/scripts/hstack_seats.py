@@ -91,6 +91,8 @@ def parse_seat(text):
         return f'"{text}": at most a model and an effort'
     model = rest[0] if rest else None
     effort = rest[1] if len(rest) > 1 else None
+    if cli == 'codex' and model in ('auto', 'inherit-parent'):
+        return f'"{text}": omit the model to use the default instead of {model}'
     if model in EFFORTS:
         return f'"{text}": an effort needs a model before it'
     if effort is not None and effort not in EFFORTS:
