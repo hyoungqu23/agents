@@ -7,6 +7,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -75,8 +77,8 @@ elif args[:2] == ['orchestration', 'worker-start']:
         print('null')
         sys.exit(1)
     print(json.dumps({'ok': True, 'result': {'dispatchId': 'ctx_1', 'taskId': 'task_1',
-                                              'runId': 'run_1', 'state': 'ready',
-                                              'terminal': 'term_1'}}))
+                                              'runId': args[args.index('--run') + 1] if '--run' in args else 'run_1',
+                                              'state': 'ready', 'terminal': 'term_1'}}))
 '''
 AGY = '''#!/bin/sh
 echo "Fetching available models..."
@@ -454,6 +456,37 @@ class StartTests(Fixture):
         [call] = self.starts()
         self.assertEqual(Path(call[call.index('--spec-file') + 1]).stat().st_mode & 0o777, 0o600)
 
+    def test_concurrent_starts_claim_one_run(self):
+        barrier = threading.Barrier(2)
+        check = seats.preflight
+
+        def synchronized(*args):
+            problems = check(*args)
+            barrier.wait(timeout=10)
+            return problems
+
+        def launch(run):
+            return seats.main(['start', '--role', 'arena runners', '--index', '1',
+                               '--record', str(self.record), '--spec-file', str(self.spec),
+                               '--worktree', 'current'] + (['--run', run] if run else []))
+
+        for runs, expected in [(('run_a', 'run_b'), [0, 2]), (('run_a', 'run_a'), [0, 0]),
+                               ((None, None), [0, 0])]:
+            with self.subTest(runs=runs), unittest.mock.patch.object(seats, 'preflight', synchronized):
+                self.record.unlink(missing_ok=True)
+                self.calls.write_text('')
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        results = list(pool.map(launch, runs))
+                self.assertEqual(sorted(results), expected)
+                record = json.loads(self.record.read_text())
+                self.assertEqual(len(self.starts()), expected.count(0))
+                self.assertEqual(len(record['seats']), len(self.starts()))
+                bound_runs = [call[call.index('--run') + 1] for call in self.starts() if '--run' in call]
+                self.assertEqual(bound_runs, [record['run_id']] * (1 if runs == (None, None) else expected.count(0)))
+                for entry in record['seats']:
+                    self.assertEqual(entry['run_id'], record['run_id'])
+
     def test_a_record_keeps_its_run(self):
         self.assertEqual(self.start('--run', 'run_a', index='0'), 0)
         # Without --run the next worker joins the record's Run, not the session's.
@@ -465,6 +498,12 @@ class StartTests(Fixture):
         self.record.write_text('[]')
         self.assertEqual(self.start(index='1'), 2)
         self.assertEqual(len(self.starts()), 2)
+
+    def test_unknown_first_run_still_requires_recovery(self):
+        os.environ['FAKE_START'] = 'garbled'
+        self.assertEqual(self.start(index='1'), 3)
+        self.assertEqual(self.start(index='0'), 2)
+        self.assertEqual(len(self.starts()), 1)
 
     def test_given_run_survives_a_lost_response(self):
         os.environ['FAKE_START'] = 'garbled'
