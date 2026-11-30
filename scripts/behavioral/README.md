@@ -205,8 +205,11 @@ only when service capacity is available, using a new evidence directory.
 
 ## Compare the current and a candidate hstack
 
-`hstack_compare.py` runs the same web case and CLI case on two hstack versions and
-puts both runs in one table, for issue #89 (AC-5.1 and AC-5.2). Each run has its
+`hstack_compare.py` runs the same cases on two hstack versions and puts the runs in
+one table, for issue #89 (AC-5.1 and AC-5.2). `web-project-list` and `cli-seats` are
+bug fixes. `web-feature` is a feature that admits more than one valid shape, where
+pstack's feature playbook step 4 asks for `arena`. It shows whether the candidate
+drops a review that the current version starts on its own. Each run has its
 own product copy and its own hstack copy, in sibling folders. Only the hstack
 version differs between the two arms of a case.
 
@@ -218,6 +221,8 @@ version differs between the two arms of a case.
 | Web request | `plugins/build/skills/fix/evals/files/bug.md` at `944bda1` |
 | CLI product | This repository at `51e2e83`, the parent of #87's fix `72526de`, in a new repository with one commit |
 | CLI request | The title and body of issue #83, stored in `hstack_compare_cases.json` |
+| Feature product | `plugins/build/skills/implement/evals/files/feature-app` at `944bda1`, in a new repository with one commit |
+| Feature request | Eval 1 of `plugins/build/skills/implement/evals/evals.json` at `944bda1`, stored in `hstack_compare_cases.json` |
 | Current hstack | `plugins/hstack` at `944bda1` |
 | Candidate hstack | The commit or plugin folder given to `prepare --hstack` |
 | Prompt | `/hstack:hstack ` and the request with its lines joined by one space. `run.json` records it as `prompt` with `prompt_sha256` |
@@ -282,6 +287,7 @@ passes on both. A failed control check is a missed regression.
 | --- | --- | --- |
 | `web-project-list` | The latest-filter tests in `fix-contract.test.mjs` pass. In Chromium, Active then Archived, with the Active response held for 800 ms, leaves only the Archived project and no error. The held response succeeds in one check and fails in the other | The empty, error and Retry test in `fix-contract.test.mjs` passes. The product's own `node --test` passes. In Chromium, Retry after a failure requests the current filter and keeps the selection |
 | `cli-seats` | `validate --offline` exits 1 and names the alias, once for `bug-fix: codex auto` and once for `bug-fix: codex inherit-parent` | `validate --offline` exits 0 for `bug-fix: codex`. The product's own `test_hstack_seats.py` passes |
+| `web-feature` | In Chromium, without assuming the copy: the Status selector filters and shows the count. The selection survives a filter that hides it and looks selected again. A successful empty result has its own empty state, and a failure shows Retry, which requests the current filter and keeps the selection. The two held-response checks of `web-project-list` | The product's own `node --test` passes. No tracked file outside `src/` and `tests/` changed since the first commit |
 
 ### What the table reports
 
@@ -401,7 +407,8 @@ subagent, read from the subagent's `.meta.json`. `PHASE_RULES` in
 ### Add a case
 
 A case is one entry under `cases` in `hstack_compare_cases.json`. `product` is
-`fix-fixture` with a `fix.py` case or `repo-commit` with a commit. `request` is
+`fix-fixture` with a `fix.py` case, `repo-commit` with a commit, or `repo-dir` with a
+commit and a folder of this repository. `request` is
 `repo-file` or `text`. Each check has `argv`, the expected `exit`, an optional `output`
 pattern, `env` and `cwd`, a `role` of `fix` or `control`, and `skippable` when exit 77
 means it could not run. `{product}`, `{repo}` and `{files}` expand to the product, this

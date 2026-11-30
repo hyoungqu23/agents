@@ -105,11 +105,16 @@ def build_product(spec, product):
     elif spec['kind'] == 'repo-commit':
         product.mkdir()
         extract(spec['commit'], ['.'], product)
+    elif spec['kind'] == 'repo-dir':
+        with tempfile.TemporaryDirectory() as temp:
+            extract(spec['commit'], [spec['path']], temp)
+            shutil.move(str(Path(temp) / spec['path']), product)
     else:
         raise ValueError(f'Unknown product kind {spec["kind"]}')
     git('init', '-q', '-b', 'main', cwd=product)
     git('add', '-A', cwd=product)
-    git('-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'pre-fix state', cwd=product, env=GIT_ENV)
+    message = 'initial state' if spec['kind'] == 'repo-dir' else 'pre-fix state'
+    git('-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message, cwd=product, env=GIT_ENV)
     return {'commit': git('rev-parse', 'HEAD', cwd=product), 'tree': git('rev-parse', 'HEAD^{tree}', cwd=product)}
 
 

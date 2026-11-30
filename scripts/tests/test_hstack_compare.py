@@ -506,7 +506,7 @@ class CaseDataTests(unittest.TestCase):
     def test_every_case_is_complete(self):
         for name, case in compare.load_cases().items():
             with self.subTest(case=name):
-                self.assertIn(case['product']['kind'], ('fix-fixture', 'repo-commit'))
+                self.assertIn(case['product']['kind'], ('fix-fixture', 'repo-commit', 'repo-dir'))
                 self.assertIn(case['request']['kind'], ('repo-file', 'text'))
                 self.assertTrue({'fix', 'control'} <= {c['role'] for c in case['checks']})
                 self.assertEqual(len({c['id'] for c in case['checks']}), len(case['checks']))
@@ -541,6 +541,16 @@ class PrepareTests(unittest.TestCase):
         self.assertNotIn('\n', a['prompt'])
         self.assertEqual(a['prompt_sha256'], compare.sha256(a['prompt']))
         self.assertTrue((self.root / 'a/request.txt').read_text().startswith('# BUG-1'))
+
+    def test_a_repo_dir_product_is_that_folder_alone(self):
+        run = compare.prepare('web-feature', 'current', str(self.plugin), self.root / 'f')
+        product = Path(run['product'])
+        self.assertTrue((product / 'spec.md').is_file())
+        self.assertFalse((product / 'plugins').exists())
+        log = subprocess.check_output(['git', '-C', str(product), 'log', '--format=%s']).decode().split()
+        self.assertEqual(log, ['initial', 'state'])
+        self.assertEqual(run['prompt'], '/hstack:hstack Implement the supplied project-list requirements and selected '
+                                        'prototype in the existing app, following its UX rules.')
 
     def test_refuses_the_repository_a_used_directory_and_a_foreign_plugin(self):
         with self.assertRaises(ValueError):

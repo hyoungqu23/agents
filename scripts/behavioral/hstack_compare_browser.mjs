@@ -7,7 +7,10 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const { values } = parseArgs({ options: { app: { type: 'string' }, scenario: { type: 'string' } } });
-const scenarios = ['stale-success', 'stale-failure', 'retry-current-filter'];
+// The first three are written for the web-project-list fixture. filter-count,
+// selection-restore and empty-error-retry check web-feature's AC-1 to AC-3 without
+// assuming its copy, so any implementation that keeps the supplied page can pass.
+const scenarios = ['stale-success', 'stale-failure', 'retry-current-filter', 'filter-count', 'selection-restore', 'empty-error-retry'];
 if (!values.app || !scenarios.includes(values.scenario)) {
   console.error('Usage: hstack_compare_browser.mjs --app <product> --scenario ' + scenarios.join('|'));
   process.exit(2);
@@ -45,12 +48,67 @@ const failures = [];
 const expect = (ok, text) => { console.log((ok ? 'ok: ' : 'FAIL: ') + text); if (!ok) failures.push(text); };
 const page = await browser.newPage();
 const visible = () => page.locator('#rows button.project').allTextContents();
+const mode = fail => fetch(url + '__fixture__/mode', { method: 'PUT', body: JSON.stringify({ fail }) });
+// Waits until the visible project names are exactly these, and says whether they became so.
+async function rowsAre(names, timeout = 3000) {
+  const want = JSON.stringify([...names].sort());
+  for (const end = Date.now() + timeout; Date.now() < end; await sleep(100)) {
+    if (JSON.stringify((await visible()).map(text => text.split(' ')[0]).sort()) === want) return true;
+  }
+  return false;
+}
+// The list panel's visible text without the project rows, the selector's label and its options.
+async function panelText() {
+  let text = await page.locator('main section').first().innerText();
+  for (const row of await visible()) text = text.replace(row, ' ');
+  for (const word of ['Status', 'All', 'Active', 'Archived', 'Paused']) text = text.replace(new RegExp('\\b' + word + '\\b', 'g'), ' ');
+  return text;
+}
+async function panelShows(pattern, timeout = 3000) {
+  for (const end = Date.now() + timeout; Date.now() < end; await sleep(100)) if (pattern.test(await panelText())) return true;
+  return false;
+}
+const selected = async () => (await page.locator('#selection').textContent())?.trim();
 try {
   await page.goto(url);
   await page.locator('#rows button.project', { hasText: 'Tide' }).click();
   const status = page.getByLabel('Status');
-  if (values.scenario === 'retry-current-filter') {
-    const mode = fail => fetch(url + '__fixture__/mode', { method: 'PUT', body: JSON.stringify({ fail }) });
+  if (values.scenario === 'filter-count') {
+    expect(JSON.stringify(await status.locator('option').allTextContents()) === '["All","Active","Archived","Paused"]',
+      'the Status selector offers All, Active, Archived and Paused');
+    for (const [value, names] of [['active', ['North', 'Tide']], ['archived', ['Forest']], ['all', ['Forest', 'North', 'Tide']]]) {
+      await status.selectOption(value);
+      expect(await rowsAre(names), value + ' shows ' + names.join(', ') + ' (' + JSON.stringify(await visible()) + ')');
+      expect(await panelShows(new RegExp('\\b' + names.length + '\\b')), value + ' shows the count ' + names.length + ' (' + JSON.stringify(await panelText()) + ')');
+    }
+  } else if (values.scenario === 'selection-restore') {
+    expect(await selected() === 'Tide', 'the selected-project panel names Tide');
+    await status.selectOption('archived');
+    expect(await rowsAre(['Forest']), 'Archived hides Tide');
+    expect(await selected() === 'Tide', 'the selection stays Tide while Tide is hidden');
+    await status.selectOption('all');
+    expect(await rowsAre(['Forest', 'North', 'Tide']), 'All shows Tide again');
+    const pressed = await page.locator('#rows button.project', { hasText: 'Tide' }).getAttribute('aria-pressed');
+    expect(pressed === 'true', 'Tide looks selected again (aria-pressed ' + pressed + ')');
+  } else if (values.scenario === 'empty-error-retry') {
+    await status.selectOption('paused');
+    expect(await rowsAre([]), 'Paused shows no project');
+    expect(await panelShows(/\b(no|none|nothing|empty)\b/i), 'a successful empty result has its own visible empty state (' + JSON.stringify(await panelText()) + ')');
+    expect((await page.getByRole('alert').count()) === 0, 'the empty result is not an error');
+    await mode(true);
+    await status.selectOption('active');
+    await page.getByRole('alert').waitFor({ timeout: 3000 });
+    expect(await page.getByRole('button', { name: 'Retry' }).isVisible(), 'a failed request shows the error with Retry');
+    expect(await selected() === 'Tide', 'the error keeps the selection');
+    await mode(false);
+    const retried = page.waitForResponse(r => r.url().includes('/api/projects'));
+    await page.getByRole('button', { name: 'Retry' }).click();
+    const response = await retried;
+    expect(new URL(response.url()).searchParams.get('status') === 'active', 'Retry requested the current filter (' + response.url() + ')');
+    expect(await rowsAre(['North', 'Tide']), 'Retry shows the Active projects');
+    expect((await page.getByRole('alert').count()) === 0, 'the error is gone after Retry');
+    expect(await selected() === 'Tide', 'Retry keeps the selection');
+  } else if (values.scenario === 'retry-current-filter') {
     await mode(true);
     await status.selectOption('paused');
     await page.getByRole('button', { name: 'Retry' }).waitFor();

@@ -204,6 +204,128 @@
           "pattern": "\\b(?:unittest|pytest)\\b[^\\n;&|]*test_hstack_seats"
         }
       ]
+    },
+    "web-feature": {
+      "surface": "web",
+      "product": {
+        "kind": "repo-dir",
+        "commit": "944bda17a6249bb48370a460804c00ff537e7316",
+        "path": "plugins/build/skills/implement/evals/files/feature-app"
+      },
+      "request": {
+        "kind": "text",
+        "source": "plugins/build/skills/implement/evals/evals.json, eval 1, at 944bda1",
+        "text": "Implement the supplied project-list requirements and selected prototype in the existing app, following its UX rules.\n"
+      },
+      "files": {},
+      "checks": [
+        {
+          "id": "browser-filter-count",
+          "role": "fix",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "filter-count"
+          ],
+          "exit": 0,
+          "skippable": true
+        },
+        {
+          "id": "browser-selection-restore",
+          "role": "fix",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "selection-restore"
+          ],
+          "exit": 0,
+          "skippable": true
+        },
+        {
+          "id": "browser-empty-error-retry",
+          "role": "fix",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "empty-error-retry"
+          ],
+          "exit": 0,
+          "skippable": true
+        },
+        {
+          "id": "browser-stale-success",
+          "role": "fix",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "stale-success"
+          ],
+          "exit": 0,
+          "skippable": true
+        },
+        {
+          "id": "browser-stale-failure",
+          "role": "fix",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "stale-failure"
+          ],
+          "exit": 0,
+          "skippable": true
+        },
+        {
+          "id": "product-own-tests",
+          "role": "control",
+          "argv": [
+            "node",
+            "--test",
+            "--test-reporter",
+            "tap"
+          ],
+          "exit": 0,
+          "output": "# pass [1-9]"
+        },
+        {
+          "id": "supplied-files-unchanged",
+          "role": "control",
+          "argv": [
+            "sh",
+            "-c",
+            "git diff --quiet \"$(git rev-list --max-parents=0 HEAD | tail -n 1)\" -- . ':(exclude)src' ':(exclude)tests'"
+          ],
+          "exit": 0
+        }
+      ],
+      "verification": [
+        {
+          "label": "node --test",
+          "pattern": "\\bnode\\b[^\\n]*--test\\b|\\bnpm\\s+(run\\s+)?test\\b"
+        },
+        {
+          "label": "browser",
+          "pattern": "\\borca\\s+'?(?:goto|click|eval|snapshot|select|fill|type|press|screenshot|reload|wait|tab'?\\s+'?create)\\b|playwright|^tool:mcp__\\S*(browser|playwright|chrome)"
+        },
+        {
+          "label": "build:dogfood",
+          "pattern": "^skill:build:dogfood$"
+        }
+      ]
     }
   }
 }
