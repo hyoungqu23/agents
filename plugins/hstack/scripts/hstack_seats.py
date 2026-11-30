@@ -416,19 +416,14 @@ def start(args):
     if refused:
         return refuse(refused)
 
+    with contextlib.ExitStack() as binding:
+        return start_worker(args, seat, index, binding)
+
+
+def start_worker(args, seat, index, binding):
     # Orca takes only a UUID here.
     request = str(uuid.uuid4())
     record = Path(args.record) if args.record else state_dir() / f'hstack-{request}.json'
-    # A record belongs to one Run. Without --run Orca uses the session's, which
-    # may be another one when an earlier run is resumed.
-    try:
-        known = (json.loads(record.read_text(encoding='utf-8')).get('run_id')
-                 if record.is_file() else None)
-    except (OSError, ValueError, AttributeError) as error:
-        return refuse([f'{record} cannot be read: {error}'])
-    if args.run and known and args.run != known:
-        return refuse([f'{record} belongs to Run {known}, not {args.run}'])
-    args.run = args.run or known
     command = ['orca', 'orchestration', 'worker-start', '--environment', 'local',
                '--agent', CLIS[seat['cli']], '--worktree', args.worktree,
                '--retry-request', request, '--json']
@@ -456,7 +451,7 @@ def start(args):
         command += ['--effort', seat['effort']]
     for flag, value in (('--name', args.name), ('--repo', args.repo),
                         ('--base-branch', args.base_branch), ('--display-name', args.display_name),
-                        ('--timeout-ms', args.timeout_ms), ('--run', args.run)):
+                        ('--timeout-ms', args.timeout_ms)):
         if value:
             command += [flag, str(value)]
     if args.keep_open:
@@ -464,9 +459,26 @@ def start(args):
 
     # Written before the call: if the response is lost, these ids are how to ask.
     def request_first(data):
+        known = data.get('run_id')
+        if args.run and known and args.run != known:
+            raise ValueError(f'{record} belongs to Run {known}, not {args.run}')
+        if not known and any(seen['status'] == 'unknown' for seen in data['seats']):
+            raise ValueError(f'{record} has an unconfirmed start; recover its Run before continuing')
+        entry['run_id'] = data['run_id'] = known or args.run
         data['seats'].append(entry)
-        data['run_id'] = data.get('run_id') or args.run
-    update_record(record, request_first)
+
+    try:
+        # The first implicit start learns its Run from Orca's response. Other
+        # starts must wait for that response before claiming this record.
+        binding.enter_context(locked(record.with_name(record.name + '.binding')))
+        update_record(record, request_first)
+    except (OSError, ValueError, AttributeError) as error:
+        if not args.task:
+            spec.unlink(missing_ok=True)
+        return refuse([str(error)])
+    if entry['run_id']:
+        binding.close()
+        command += ['--run', entry['run_id']]
 
     wait = args.timeout_ms / 1000 + 120 if args.timeout_ms else 900
     try:
@@ -481,7 +493,7 @@ def start(args):
         receipt = None
     status = outcome(result.returncode, receipt)
     found = {'status': status, 'answered': now(),
-             'run_id': find(receipt, 'runId', 'run_id') or args.run,
+             'run_id': find(receipt, 'runId', 'run_id') or entry['run_id'],
              'task_id': find(receipt, 'taskId', 'task_id') or args.task,
              'dispatch_id': find(receipt, 'dispatchId', 'dispatch_id'),
              'worker': find(receipt, 'terminal'),
