@@ -170,10 +170,10 @@ A change finishes with no extra review when all of these hold:
 
 - Its success condition is clear.
 - It is reversible. No hard-to-reverse case in Exceptions applies.
-- Each user behavior it changes has a verification record that passed.
+- Each user behavior it changes has a verification record whose verdict is `VERIFIED`.
 - The evidence leaves no open technical question.
 
-This path adds no entry and starts no reviewer, so a reviewer seat that is missing or broken cannot stop it. A repo gate or a review the user asked for still adds its own entry, as Exceptions says. A check that failed goes back to the same implementer, as the Verification section says. A behavior without a record that passed does not finish on this path, and a review does not replace the missing record.
+This path adds no entry and starts no reviewer, so a reviewer seat that is missing or broken cannot stop it. A repo gate or a review the user asked for still adds its own entry, as Exceptions says. A `FAILED` record goes back to the same implementer, as the Verification section says. A behavior without a `VERIFIED` record does not finish on this path, and a review does not replace the missing record. Report it `UNVERIFIED`, as the Verification section says.
 
 ### One open question
 
@@ -187,7 +187,7 @@ When the evidence leaves one technical question that needs an independent answer
 
 2. Write a spec that holds only the existing evidence (the commands, their output and the paths), the expected behavior and the question. Tell the reviewer to edit nothing.
 3. Start one worker as Workers says, with `--role "arena cross-judge pool"`, `--worktree current` and no `--index`. This is the second-opinion row in Models.
-4. When the answer changes code, re-verify each affected behavior on the path it passed before. Put the new verdict in the entry's outcome.
+4. When the answer changes code, re-verify each affected behavior on the path that verified it before. Put the new verdict in the entry's outcome.
 
 The entry's kind is `single-reviewer`. `interrogate` needs two seats at least and never runs for an open question. A second open question is a second entry with its own reviewer.
 
