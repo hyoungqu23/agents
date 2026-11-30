@@ -202,3 +202,114 @@ A service-level usage/rate/spend-limit error stops the remaining Codex cases and
 returns nonzero with `status: blocked`, the reason, and an accurate `not_run` list.
 Quoted limit text in an agent's ordinary output does not trigger this stop. Resume
 only when service capacity is available, using a new evidence directory.
+
+## Compare the current and a candidate hstack
+
+`hstack_compare.py` runs the same web case and CLI case on two hstack versions and
+puts both runs in one table, for issue #89 (AC-5.1 and AC-5.2). Each run has its
+own product copy and its own hstack copy, in sibling folders. Only the hstack
+version differs between the two arms of a case.
+
+### Fixed inputs
+
+| Input | Value |
+| --- | --- |
+| Web product | `fix.py prepare --case bug`, copied into a new Git repository with one commit |
+| Web request | `plugins/build/skills/fix/evals/files/bug.md` at `944bda1` |
+| CLI product | This repository at `51e2e83`, the parent of #87's fix `72526de`, in a new repository with one commit |
+| CLI request | The title and body of issue #83, stored in `hstack_compare_cases.json` |
+| Current hstack | `plugins/hstack` at `944bda1` |
+| Candidate hstack | The commit or plugin folder given to `prepare --hstack` |
+| Host | Interactive Claude Code in a new Orca terminal, with your own settings, seats file and plugins, except hstack |
+| Model and effort | `--model claude-opus-5-5 --effort xhigh` |
+
+The product commit uses a fixed author and date, so both arms of a case get the
+same commit SHA. `run.json` records it with the hstack source and digest.
+
+### Run both cases
+
+1. Pick a runs folder outside this repository and outside every Claude Code
+   scratchpad. Claude Code does not load `CLAUDE.md` from a folder laid out like a
+   session scratchpad, and `table` lists such a product as a condition mismatch.
+2. Prepare four runs. Name the folders without the arm, because the session sees
+   the product path:
+
+   ```sh
+   runs=<runs folder>
+   tool=scripts/behavioral/hstack_compare.py
+   python3 $tool prepare --case web-project-list --arm current --output "$runs/web-1"
+   python3 $tool prepare --case web-project-list --arm candidate --hstack <commit or folder> --output "$runs/web-2"
+   python3 $tool prepare --case cli-seats --arm current --output "$runs/cli-1"
+   python3 $tool prepare --case cli-seats --arm candidate --hstack <commit or folder> --output "$runs/cli-2"
+   ```
+
+3. Start one session per run with `python3 $tool launch --run "$runs/web-1"`. It
+   registers the product with `orca repo add`, opens an Orca terminal there, starts
+   `claude` with `--plugin-dir <run>/hstack`, `--settings '{"enabledPlugins":{"hstack@hm2":false}}'`
+   and `--session-id <id>`, and sends `/hstack:hstack <request>`. When Claude Code asks
+   whether to trust the product folder, answer it in that terminal, or pass `--trust`
+   to answer yes. A folder whose parent you already trust is not asked about.
+4. Leave the session in its terminal until it reports. Orca wakes it when a worker
+   reports. If you close it and reopen it, use `launch --run <run> --resume`, so the
+   table counts the resume.
+5. Grade each final product:
+
+   ```sh
+   PLAYWRIGHT_MODULE=<playwright package folder> python3 $tool grade --case web-project-list \
+     --product "$runs/web-1/<product>" --record "$runs/web-1/grade.json"
+   ```
+
+   The browser checks start the product's own server and drive Chromium, or Google
+   Chrome when no Playwright browser is installed. Without Playwright they exit 77,
+   and the grade reads `incomplete`.
+6. Write each decision that a review changed into `<run>/decisions_changed.txt`.
+7. Build the table with `python3 $tool table "$runs"/web-* "$runs"/cli-* --output "$runs/table"`. It copies
+   each session's transcript and subagent transcripts into `<run>/transcripts/`, then
+   writes `table.md` and `table.json`.
+
+### What the grade checks
+
+A fix check fails on the pre-fix product and passes on a known fix. A control check
+passes on both. A failed control check is a missed regression.
+
+| Case | Fix checks | Control checks |
+| --- | --- | --- |
+| `web-project-list` | The latest-filter tests in `fix-contract.test.mjs` pass. In Chromium, Active then Archived, with the Active response held for 800 ms, leaves only the Archived project and no error. The held response succeeds in one check and fails in the other | The empty, error and Retry test in `fix-contract.test.mjs` passes. The product's own `node --test` passes. In Chromium, Retry after a failure requests the current filter and keeps the selection |
+| `cli-seats` | `validate --offline` exits 1 and names the alias, once for `bug-fix: codex auto` and once for `bug-fix: codex inherit-parent` | `validate --offline` exits 0 for `bug-fix: codex`. The product's own `test_hstack_seats.py` passes |
+
+### What the table reports
+
+One row per case and arm. Verification counts the session's calls that match the
+case's `verification` patterns, as passed calls over all calls. A call passes
+when its tool result is not an error. Extra review calls count `Agent` calls,
+`hstack_seats.py start` by role, direct `orca orchestration worker-start` calls, and
+opened `arena`, `interrogate`, `show-me-your-work` and `swarm` skills. Repro to verified
+is the time from the first matching call to the last passing one. Tokens add each
+API message once across the main transcript and its subagent transcripts. hstack
+pinned is `yes` when every hstack skill the session loaded came from the run's own
+copy, read from the transcript's `Base directory for this skill:` lines. Below the
+table, `table` lists every condition that differs between the arms of a case.
+
+A run with no launch or no transcript reads `not run`, and a missing grade reads
+`not run`. A value the transcript does not give reads `미측정`. Neither is a pass.
+
+### Limits
+
+- Orca workers are separate sessions. Their tokens are not in the table.
+- Claude Code transcripts carry no cost, so the cost column reads `미측정`.
+- An Orca worker on a `claude` seat starts with your own Claude Code configuration,
+  so it loads the installed hstack. Its spec and `worker.md` path come from the run's copy.
+- A pattern match shows that a command ran. Read the transcript before you accept
+  that it checked the reported behavior.
+- `scripts/tests/test_hstack_compare.py` feeds the tool synthetic transcripts. It tests
+  the tool, not model behavior.
+
+### Add a case
+
+A case is one entry under `cases` in `hstack_compare_cases.json`. `product` is
+`fix-fixture` with a `fix.py` case or `repo-commit` with a commit. `request` is
+`repo-file` or `text`. Each check has `argv`, the expected `exit`, an optional `output`
+pattern, `env` and `cwd`, a `role` of `fix` or `control`, and `skippable` when exit 77
+means it could not run. `{product}`, `{repo}` and `{files}` expand to the product, this
+repository and a folder that holds the case's `files`. A candidate-only case such as
+`fix.py prepare --case no-browser` needs a new entry, not new code.
