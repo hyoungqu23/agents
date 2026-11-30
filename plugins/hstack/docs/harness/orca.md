@@ -173,7 +173,7 @@ Freeze the scope once, before the first seat, so every seat starts from the same
    mkdir <snapshot> <snapshot>/files &&
    git rev-parse HEAD > <snapshot>/head &&
    <base> > <snapshot>/base &&
-   git diff --binary "$(cat <snapshot>/head)" -- <paths> > <snapshot>/tracked.patch &&
+   git diff --src-prefix=a/ --dst-prefix=b/ --binary "$(cat <snapshot>/head)" -- <paths> > <snapshot>/tracked.patch &&
    git ls-files --others --exclude-standard -z -- <paths> > <snapshot>/untracked &&
    rsync -a --from0 --files-from=<snapshot>/untracked ./ <snapshot>/files/
    ```
@@ -247,7 +247,7 @@ Follow the skill with Panels, `arena runners` as the role and `candidate` as the
 
   `start` picks the pool's first seat that is not `claude`. When a playbook checked the judge before its first step and that seat failed, check the next one that is not `claude` with `preflight --role "arena cross-judge pool" --judge-index <n>` instead of stopping, and pass the `--index` that passed to `start`. The judge spec gives the rubric, and for each candidate its worktree path and the files it changed, so the judge reads those files there. It names candidates only by their worktree, never by seat, and tells the judge not to edit anything. When `start` refuses or the judge drops out, start the next seat of the pool that is not `claude` with `--index`. When none is left, skip the judge and say so.
 - Phase D. Read each candidate's change with `GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> diff --cached "$(cat <snapshot>/<letter>.tree)"` and read the rationales from the reports.
-- Phase E. Bring the base in with `GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> diff --cached --binary "$(cat <snapshot>/<letter>.tree)" > <snapshot>/base.patch` and apply it from the top of your checkout, which still holds the frozen scope: `git -C "$(git rev-parse --show-toplevel)" apply <snapshot>/base.patch`. From a subfolder, a plain `git apply` applies nothing and still succeeds. When it does not apply because your checkout changed, report that and stop. Fold grafts in by hand as the skill says.
+- Phase E. Bring the base in with `GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> diff --cached --src-prefix=a/ --dst-prefix=b/ --binary "$(cat <snapshot>/<letter>.tree)" > <snapshot>/base.patch` and apply it from the top of your checkout, which still holds the frozen scope: `git -C "$(git rev-parse --show-toplevel)" apply <snapshot>/base.patch`. From a subfolder, a plain `git apply` applies nothing and still succeeds. When it does not apply because your checkout changed, report that and stop. Fold grafts in by hand as the skill says.
 - Phase F runs in your checkout.
 - The synthesis note names candidates by letter and adds each letter's seat from the run record, so the reader learns which vendor wrote what only after the pick.
 
