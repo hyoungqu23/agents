@@ -727,6 +727,12 @@
       "applied_blob": "692d8dcb1fbebdae8a3be56020e62afbdc958f61"
     },
     {
+      "upstream": "harness/pstack/claude-code/skills/reframe/SKILL.md",
+      "status": "verbatim",
+      "upstream_blob": "57a219851a939cfb1ee46ed74b20a5196a983539",
+      "path": "skills/reframe/SKILL.md"
+    },
+    {
       "upstream": "harness/pstack/claude-code/skills/setup-pstack/SKILL.md",
       "status": "injected",
       "upstream_blob": "bace8014f1c1a4e21d97408337095a27bf96255a",
