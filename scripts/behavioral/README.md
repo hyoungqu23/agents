@@ -220,6 +220,7 @@ version differs between the two arms of a case.
 | CLI request | The title and body of issue #83, stored in `hstack_compare_cases.json` |
 | Current hstack | `plugins/hstack` at `944bda1` |
 | Candidate hstack | The commit or plugin folder given to `prepare --hstack` |
+| Prompt | `/hstack:hstack ` and the request with its lines joined by one space. `run.json` records it as `prompt` with `prompt_sha256` |
 | Host | Interactive Claude Code in a new Orca terminal, with your own settings, seats file and plugins, except hstack |
 | Model and effort | `--model claude-opus-5-5 --effort xhigh` |
 
@@ -246,9 +247,14 @@ same commit SHA. `run.json` records it with the hstack source and digest.
 3. Start one session per run with `python3 $tool launch --run "$runs/web-1"`. It
    registers the product with `orca repo add`, opens an Orca terminal there, starts
    `claude` with `--plugin-dir <run>/hstack`, `--settings '{"enabledPlugins":{"hstack@hm2":false}}'`
-   and `--session-id <id>`, and sends `/hstack:hstack <request>`. When Claude Code asks
-   whether to trust the product folder, answer it in that terminal, or pass `--trust`
-   to answer yes. A folder whose parent you already trust is not asked about.
+   and `--session-id <id>`, and types the `prompt` from `run.json` as one line. Claude
+   Code takes a multi-line prompt as pasted text and never runs the command. `launch`
+   then waits up to 60 seconds for the transcript to show
+   `<command-name>/hstack:hstack</command-name>` or a skill loaded from `<run>/hstack`.
+   Without either, it exits 1 and records the launch as `failed_to_start`. Close that
+   terminal and prepare a new run folder. When Claude Code asks whether to trust the
+   product folder, answer it in that terminal, or pass `--trust` to answer yes. A folder
+   whose parent you already trust is not asked about.
 4. Leave the session in its terminal until it reports. Orca wakes it when a worker
    reports. If you close it and reopen it, use `launch --run <run> --resume`, so the
    table counts the resume.
@@ -295,8 +301,9 @@ hstack skill the session loaded came from the run's own copy, read from the
 transcript's `Base directory for this skill:` lines. Below the table, `table` lists
 every condition that differs between the arms of a case.
 
-A run with no launch or no transcript reads `not run`, and a missing grade reads
-`not run`. A value the transcript does not give reads `미측정`. Neither is a pass. A
+A run with no launch, a launch whose status is not `started`, or no transcript reads
+`not run`, and a missing grade reads `not run`. A launch made before `launch` checked
+the command has no status, so it reads `not run` too. A value the transcript does not give reads `미측정`. Neither is a pass. A
 phase or share cell that lacks a worker's tokens names that worker after `미측정:`.
 
 ### Token usage by phase

@@ -2,7 +2,8 @@
 """Compare two hstack versions on the same product cases.
 
 prepare  copies one case's product at its pre-fix state and one hstack version.
-launch   starts one interactive Claude Code session in a new Orca terminal.
+launch   starts one interactive Claude Code session in a new Orca terminal and
+         checks in its transcript that /hstack:hstack ran.
 grade    reruns the case's checks on a final product copy. No model runs.
 table    reads run directories and writes one Markdown table plus JSON.
 
@@ -31,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).with_name('hstack_compare_cases.json')
 CURRENT = '944bda17a6249bb48370a460804c00ff537e7316'
 MODEL, EFFORT = 'claude-opus-5-5', 'xhigh'
+COMMAND, REGISTER_SECONDS = '/hstack:hstack', 60
 SKIP_EXIT = 77
 UNMEASURED = '미측정'
 TOKEN_FIELDS = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens')
@@ -128,6 +130,15 @@ def copy_hstack(source, dest):
     return {**origin, 'version': manifest.get('version'), 'digest': digest(dest)}
 
 
+def sha256(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def one_line(text):
+    """The request on one line. Claude Code reads a multi-line prompt as pasted text, not as a slash command."""
+    return ' '.join(line.strip() for line in text.splitlines() if line.strip())
+
+
 def request_text(spec):
     if spec['kind'] == 'repo-file':
         return git('show', f'{spec["commit"]}:{spec["path"]}') + '\n'
@@ -147,10 +158,12 @@ def prepare(case_id, arm, hstack, output):
     origin = copy_hstack(hstack or CURRENT, plugin)
     request = request_text(case['request'])
     (output / 'request.txt').write_text(request)
+    # The exact string launch types, the same for both arms of a case.
+    prompt = f'{COMMAND} {one_line(request)}'
     run = {'schema_version': 1, 'case': case_id, 'arm': arm, 'prepared_at': now(),
            'product': str(product), 'product_commit': base['commit'], 'product_tree': base['tree'],
            'hstack': str(plugin), 'hstack_source': origin,
-           'request_sha256': hashlib.sha256(request.encode()).hexdigest()}
+           'request_sha256': sha256(request), 'prompt': prompt, 'prompt_sha256': sha256(prompt)}
     write_json(output / 'run.json', run)
     return run
 
@@ -233,6 +246,27 @@ def wait_ready(handle, product, trust=False):
     raise RuntimeError('The session was not ready after 20 minutes')
 
 
+def registered(session, command, hstack):
+    """Transcript evidence that Claude Code ran the slash command, or None.
+
+    A prompt Claude Code took as a paste arrives inside <pasted_content> and never counts.
+    """
+    paths = find_transcripts(session)[:1]
+    for entry in read_jsonl(paths[0]) if paths else []:
+        if entry.get('type') != 'user':
+            continue
+        for block in blocks(entry):
+            text = block.get('text') if block.get('type') == 'text' else None
+            if not isinstance(text, str) or '<pasted_content' in text:
+                continue
+            if f'<command-name>{command}</command-name>' in text:
+                return f'<command-name>{command}</command-name> at {entry.get("timestamp")}'
+            own = [d for d in BASE_DIR.findall(text) if d.startswith(str(hstack) + '/')]
+            if own:
+                return f'Base directory for this skill: {own[0]} at {entry.get("timestamp")}'
+    return None
+
+
 def launch(run_dir, model=MODEL, effort=EFFORT, prompt=None, resume=False, dry_run=False, trust=False):
     run_dir = Path(run_dir).resolve()
     run = read_json(run_dir / 'run.json')
@@ -244,7 +278,7 @@ def launch(run_dir, model=MODEL, effort=EFFORT, prompt=None, resume=False, dry_r
     session = record['launches'][0]['session_id'] if resume else str(uuid.uuid4())
     argv = claude_argv(run, session, model, effort, resume)
     if prompt is None and not resume:
-        prompt = '/hstack:hstack ' + (run_dir / 'request.txt').read_text().strip()
+        prompt = run.get('prompt') or f'{COMMAND} {one_line((run_dir / "request.txt").read_text())}'
     entry = {'session_id': session, 'argv': argv, 'cwd': run['product'], 'prompt': prompt, 'model': model, 'effort': effort,
              'resume': resume, 'claude_version': subprocess.run(['claude', '--version'], capture_output=True, text=True).stdout.strip(),
              'orca_version': subprocess.run(['orca', '--version'], capture_output=True, text=True).stdout.strip()}
@@ -270,10 +304,25 @@ def launch(run_dir, model=MODEL, effort=EFFORT, prompt=None, resume=False, dry_r
             if attempt == 2 or find_transcripts(session):
                 raise
             time.sleep(3)
+    entry['status'] = 'resumed' if resume else 'unchecked'
+    slash = prompt.split()[0] if prompt and prompt.startswith('/') else None
     if prompt:
         entry['submit'] = orca('terminal', 'send', '--terminal', terminal['handle'], '--text', prompt,
                                '--enter', '--wait-submit', '60')
+        entry['prompt_sha256'] = sha256(prompt)
+    if slash:
+        # Only a run whose transcript shows the command counts. A paste never does.
+        deadline = time.time() + REGISTER_SECONDS
+        while not entry.get('command_evidence') and time.time() < deadline:
+            time.sleep(2)
+            entry['command_evidence'] = registered(session, slash, run['hstack'])
+        entry['status'] = 'started' if entry['command_evidence'] else 'failed_to_start'
     write_json(run_dir / 'launch.json', record)
+    if entry['status'] == 'failed_to_start':
+        raise RuntimeError(f'Claude Code did not run {slash} within {REGISTER_SECONDS} s: the transcript of session '
+                           f'{session} has no <command-name>{slash}</command-name> entry and no skill loaded from '
+                           f'{run["hstack"]}. launch.json records the run as failed_to_start, and table reads it as not run. '
+                           f'Close terminal {terminal["handle"]} and prepare a new run folder.')
     return entry
 
 
@@ -978,15 +1027,19 @@ def summarize(run_dir):
     graded = read_json(run_dir / 'grade.json')
     decisions = run_dir / 'decisions_changed.txt'
     first = launches[0] if launches else {}
+    # Only a launch whose transcript showed the command counts as a run.
+    started = first.get('status') == 'started'
     row = {'run': str(run_dir), 'case': run['case'], 'arm': run['arm'], 'hstack': run['hstack_source'],
            'product_commit': run['product_commit'], 'request_sha256': run['request_sha256'],
+           'prompt_sha256': run.get('prompt_sha256'),
+           'launch_status': first.get('status', 'unconfirmed') if launches else 'not launched',
            'launches': len(launches), 'resumes': sum(1 for entry in launches if entry.get('resume')),
            'model': first.get('model'), 'effort': first.get('effort'), 'claude_version': first.get('claude_version'),
            'grade': graded['status'] if graded else 'not run',
            'missed_regressions': graded['missed_regressions'] if graded else None,
            'decisions_changed': decisions.read_text().strip() if decisions.is_file() else '',
            'in_scratchpad': bool(SCRATCHPAD.search(run['product']))}
-    transcripts = snapshot_transcripts(run_dir, first['session_id']) if launches else []
+    transcripts = snapshot_transcripts(run_dir, first['session_id']) if started else []
     row['session'] = analyze(transcripts, case['verification'], run['hstack']) if transcripts else None
     row['workers'] = session_workers(transcripts, row['session'], run['product'],
                                      {entry['session_id'] for entry in launches}) if row['session'] else None
@@ -1055,11 +1108,14 @@ def mismatches(rows):
     problems = []
     for case in sorted({r['case'] for r in rows}):
         arms = [r for r in rows if r['case'] == case]
-        for key in ('product_commit', 'request_sha256', 'model', 'effort', 'claude_version'):
-            values = {str(r[key]) for r in arms if r['launches'] or key in ('product_commit', 'request_sha256')}
+        for key in ('product_commit', 'request_sha256', 'prompt_sha256', 'model', 'effort', 'claude_version'):
+            values = {str(r[key]) for r in arms if r['launches'] or key in ('product_commit', 'request_sha256', 'prompt_sha256')}
             if len(values) > 1:
                 problems.append(f'{case}: {key} differs across arms ({", ".join(sorted(values))})')
         for r in arms:
+            if r['launches'] and r['launch_status'] != 'started':
+                problems.append(f'{case}/{r["arm"]}: launch status {r["launch_status"]}, so the run reads not run. '
+                                f'Its transcript never showed {COMMAND} running')
             if r['launches'] and (r['model'], r['effort']) != (MODEL, EFFORT):
                 problems.append(f'{case}/{r["arm"]}: ran {r["model"]} {r["effort"] or "(no --effort)"}, not the fixed {MODEL} {EFFORT}')
             if r['in_scratchpad']:
@@ -1103,7 +1159,8 @@ def main():
     p.add_argument('--run', type=Path, required=True)
     p.add_argument('--model', default=MODEL)
     p.add_argument('--effort', default=EFFORT, help='empty to omit --effort')
-    p.add_argument('--prompt', help='replace /hstack:hstack <request>; for smoke runs only')
+    p.add_argument('--prompt', help='replace /hstack:hstack <request>; for smoke runs only. '
+                                    'A prompt that is not a slash command reads unchecked and never counts')
     p.add_argument('--resume', action='store_true', help='reopen the recorded session; counted as a resume')
     p.add_argument('--trust', action='store_true', help='answer yes when Claude Code asks to trust the product folder')
     p.add_argument('--dry-run', action='store_true')

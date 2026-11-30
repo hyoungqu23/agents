@@ -338,6 +338,28 @@ class WorkerTests(unittest.TestCase):
                                          'interrogate reviewers agy gemini-x, arena runners)')
 
 
+class LaunchCheckTests(unittest.TestCase):
+    """registered() reads the session transcript the way launch does after it types the prompt."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        patcher = mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(self.root)})
+        patcher.start(); self.addCleanup(patcher.stop)
+
+    def check(self, *texts):
+        write_jsonl(self.root / 'projects/slug/s.jsonl', [user(t) for t in texts])
+        return compare.registered('s', '/hstack:hstack', '/runs/a/hstack')
+
+    def test_only_a_command_or_the_run_copy_of_a_skill_counts(self):
+        command = '<command-message>hstack:hstack</command-message>\n<command-name>/hstack:hstack</command-name>'
+        self.assertIn('<command-name>/hstack:hstack</command-name>', self.check(command))
+        self.assertIn('/runs/a/hstack/skills/hstack', self.check('Base directory for this skill: /runs/a/hstack/skills/hstack'))
+        self.assertIsNone(self.check('<pasted_content id="cd6f">\n/hstack:hstack # BUG-1\n</pasted_content id="cd6f">'))
+        self.assertIsNone(self.check('Base directory for this skill: /h/.claude/plugins/cache/hm2/hstack/0.5.1/skills/hstack'))
+        self.assertIsNone(self.check('Base directory for this skill: /runs/a/hstack-other/skills/hstack'))
+
+
 class TableTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
@@ -346,7 +368,7 @@ class TableTests(unittest.TestCase):
                                                'ORCA_CODEX_HOME': '', 'CODEX_HOME': ''})
         patcher.start(); self.addCleanup(patcher.stop)
 
-    def run_dir(self, arm, commit='c1', session=None, model=compare.MODEL, grade=None, extra=()):
+    def run_dir(self, arm, commit='c1', session=None, model=compare.MODEL, grade=None, extra=(), status='started'):
         path = self.root / arm
         path.mkdir()
         compare.write_json(path / 'run.json', {
@@ -355,7 +377,7 @@ class TableTests(unittest.TestCase):
             'hstack_source': {'kind': 'commit', 'commit': 'h'}})
         if session:
             compare.write_json(path / 'launch.json', {'launches': [
-                {'session_id': session, 'model': model, 'effort': compare.EFFORT, 'claude_version': '1'}]})
+                {'session_id': session, 'model': model, 'effort': compare.EFFORT, 'claude_version': '1', 'status': status}]})
             write_jsonl(self.root / f'config/projects/slug/{session}.jsonl',
                         [user(f'Base directory for this skill: {path}/hstack/skills/hstack'), reply('m', usage(7)),
                          *bash('a', 'node --test', '2026-11-30T10:00:00Z'), *extra])
@@ -398,6 +420,14 @@ class TableTests(unittest.TestCase):
         self.assertIn('| review 21; verification 0; implementation 0; other 12 | review 1,050; verification 0; '
                       'implementation 0; other 0 | 1/0 | review 99%, verification 0% |', markdown)
         self.assertEqual([r['source'] for r in data['rows'][0]['workers'][0]['rows']], ['worker'])
+
+    def test_a_launch_that_never_showed_the_command_reads_not_run(self):
+        failed = self.run_dir('candidate', session='s-7', status='failed_to_start')
+        unconfirmed = self.run_dir('current', session='s-8', status=None)
+        markdown, data = compare.table([failed, unconfirmed])
+        self.assertEqual([r['session'] for r in data['rows']], [None, None])
+        self.assertIn('web-project-list/candidate: launch status failed_to_start, so the run reads not run', markdown)
+        self.assertIn('web-project-list/current: launch status None', markdown)
 
     def test_decisions_and_missed_regressions_come_from_the_run(self):
         path = self.run_dir('current', session='s-2', grade={'status': 'failed', 'missed_regressions': ['retry']})
@@ -481,6 +511,10 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(subprocess.check_output([*git, 'rev-list', '--count', 'HEAD']).strip(), b'1')
         self.assertEqual(subprocess.check_output([*git, 'status', '--porcelain']), b'')
         self.assertEqual(a['hstack_source']['version'], '9.9.9')
+        self.assertEqual((a['prompt'], a['prompt_sha256']), (b['prompt'], b['prompt_sha256']))
+        self.assertTrue(a['prompt'].startswith('/hstack:hstack # BUG-1'))
+        self.assertNotIn('\n', a['prompt'])
+        self.assertEqual(a['prompt_sha256'], compare.sha256(a['prompt']))
         self.assertTrue((self.root / 'a/request.txt').read_text().startswith('# BUG-1'))
 
     def test_refuses_the_repository_a_used_directory_and_a_foreign_plugin(self):
