@@ -111,11 +111,11 @@
         },
         {
           "label": "browser",
-          "pattern": "\\borca\\s+browser\\b|playwright|^tool:mcp__\\S*(browser|playwright|chrome)"
+          "pattern": "\\borca\\s+'?(?:goto|click|eval|snapshot|select|fill|type|press|screenshot|reload|wait|tab'?\\s+'?create)\\b|playwright|^tool:mcp__\\S*(browser|playwright|chrome)"
         },
         {
           "label": "build:dogfood",
-          "pattern": "^skill:build:dogfood$|/dogfood/SKILL\\.md$"
+          "pattern": "^skill:build:dogfood$"
         }
       ]
     },
@@ -196,12 +196,12 @@
       ],
       "verification": [
         {
-          "label": "hstack_seats validate",
-          "pattern": "plugins/hstack/scripts/hstack_seats\\.py[^\\n]*\\bvalidate\\b"
+          "label": "hstack_seats validate or start",
+          "pattern": "python3?\\s[^\\n;&|]*plugins/hstack/scripts/hstack_seats\\.py[^\\n;&|]*\\s(?:validate|start)\\b"
         },
         {
           "label": "test_hstack_seats",
-          "pattern": "test_hstack_seats"
+          "pattern": "\\b(?:unittest|pytest)\\b[^\\n;&|]*test_hstack_seats"
         }
       ]
     }

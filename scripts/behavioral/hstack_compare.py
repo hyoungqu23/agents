@@ -415,6 +415,10 @@ def call_subject(block):
         return str(data.get('skill', ''))
     if name == 'Agent':
         return f'{data.get("subagent_type") or ""}\n{data.get("description") or ""}'
+    if name in ('Edit', 'MultiEdit', 'Write'):
+        return str(data.get('file_path', ''))
+    if name == 'NotebookEdit':
+        return str(data.get('notebook_path', ''))
     return ''
 
 
@@ -509,9 +513,11 @@ SEAT_START = r'hstack_seats\.py\b[^\n]*\sstart\b(?:[^\n]|\\\n)*?--role\b'
 REVIEW_ROLES = '|'.join(re.escape(role) for role, phase in ROLE_PHASES.items() if phase == 'review')
 # Where a shell command starts: the line start or after ; & | ( or $(, past any VAR=value.
 COMMAND_START = r'(?:^|[;&|(`\n]|\$\()\s*(?:\w+=\S*\s+)*'
+# An Orca browser command drives a page: orca goto, click, eval, snapshot and the like, or orca tab create.
+ORCA_BROWSER = r"orca\s+'?(?:goto|click|eval|snapshot|select|fill|type|press|screenshot|reload|wait|tab'?\s+'?create)\b"
 TEST_RUN = COMMAND_START + (r'(?:node\b[^\n;&|]*\s--test\b|(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b'
                             r'|(?:(?:npx|bunx|yarn|pnpm(?:\s+exec)?)\s+)?(?:[\w./-]*/)?(?:jest|vitest|pytest|playwright)\b'
-                            r'|python3?\s+-m\s+(?:unittest|pytest)\b|orca\s+browser\b)')
+                            r'|python3?\s+-m\s+(?:unittest|pytest)\b|' + ORCA_BROWSER + ')')
 WORKER_START = COMMAND_START + r'orca\s+orchestration\s+worker-start\b(?![^\n]*--help)'
 # A heredoc body is data, not commands. Its first line keeps any redirect.
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
@@ -519,10 +525,12 @@ HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2[ \t]*(?=\n|
 SHELL_EDIT = (r'\bapply_patch\b|\bsed\s+(?:-\w*i|--in-place)|\bperl\s+-\w*i|\bgit\s+apply\b|\bpatch\s+-p\d'
               r'|(?<![<>&\d=-])>>?\s*(?!&|/dev/null|/tmp/|/private/tmp/|/var/folders/|\S*scratchpad)'
               r'(?=[\w~$"\'./-]*[/.]\w)[\w~$"\'./-]+')
-# The phase of one Claude Code API message is the first rule that matches any
-# tool call in it. A message no rule matches is other. A rule is (phase, what it
-# catches, tool names, pattern over the call's subject). A pattern of None means
-# the case's own verification patterns, over the call text they are written for.
+# A Claude Code API message that matches a review rule is review. Otherwise it
+# takes every phase whose rule matches one of its tool calls, and its tokens split
+# evenly among them, because one REPL script often edits and then runs the tests.
+# A message no rule matches is other. A rule is (phase, what it catches, tool
+# names, pattern over the call's subject). A pattern of None means the case's own
+# verification patterns, over the call text they are written for.
 PHASE_RULES = (
     ('review', 'starts a review seat', ('Bash',),
      SEAT_START + r'[= ]*["\']?(?:' + REVIEW_ROLES + ')'),
@@ -530,21 +538,37 @@ PHASE_RULES = (
     ('review', 'asks an agent for a review', ('Agent',), r'(?i)\b(?:review|second opinion|cross-check)|리뷰|검토'),
     ('verification', "runs a check the case's verification patterns name", None, None),
     ('verification', 'runs tests or the product', ('Bash',), TEST_RUN),
-    ('implementation', 'edits a file', ('Edit', 'MultiEdit', 'Write', 'NotebookEdit'), ''),
+    ('implementation', 'edits a file outside a temp folder', ('Edit', 'MultiEdit', 'Write', 'NotebookEdit'),
+     r'^(?!/tmp/|/private/tmp/|/var/folders/|.*/scratchpad/)'),
     ('implementation', 'edits a file from the shell', ('Bash',), SHELL_EDIT),
 )
 
 
-def classify(calls, verification=()):
-    """The phase of one API message from its tool calls: the first rule that matches wins."""
+def matches(call, tools, pattern, verification):
+    if pattern is None:
+        return any(re.search(rule['pattern'], call['text']) for rule in verification)
+    return call['name'] in tools and re.search(pattern, call['subject']) is not None
+
+
+def phases_of(calls, verification=()):
+    """The phases of one API message from its tool calls, in rule order. A review call makes it review only."""
+    found = []
     for phase, _, tools, pattern in PHASE_RULES:
-        for call in calls:
-            if pattern is None:
-                if any(re.search(rule['pattern'], call['text']) for rule in verification):
-                    return phase
-            elif call['name'] in tools and re.search(pattern, call['subject']):
-                return phase
-    return 'other'
+        if phase not in found and any(matches(call, tools, pattern, verification) for call in calls):
+            if phase == 'review':
+                return ('review',)
+            found.append(phase)
+    return tuple(found) or ('other',)
+
+
+def classify(calls, verification=()):
+    """The first phase of one API message."""
+    return phases_of(calls, verification)[0]
+
+
+def split(tokens, parts):
+    """Token counts split into equal integer parts that add up to the whole."""
+    return [{k: v // parts + (i < v % parts) for k, v in tokens.items()} for i in range(parts)]
 
 
 def worker_phase(role, task_title):
@@ -589,11 +613,13 @@ def analyze(transcripts, verification, hstack_dir):
             if (entry.get('type') == 'assistant' and not entry.get('isVirtual') and isinstance(message.get('usage'), dict)
                     and key not in usage):
                 usage[key] = message['usage']
-                phase = classify(owned.get(key, []), verification)
+                phases = phases_of(owned.get(key, []), verification)
+                if index and phases == ('other',):
+                    phases = (inherited,)
                 seat = ' '.join(str(s) for s in ('claude', message.get('model'), entry.get('effort')) if s)
-                rows.append({'source': 'subagent' if index else 'main', 'seat': seat,
-                             'phase': inherited if index and phase == 'other' else phase,
-                             **claude_tokens(message['usage']), 'origin': f'{path}#{key}'})
+                for phase, part in zip(phases, split(claude_tokens(message['usage']), len(phases))):
+                    rows.append({'source': 'subagent' if index else 'main', 'seat': seat, 'phase': phase,
+                                 **part, 'origin': f'{path}#{key}'})
                 if message.get('model') and message['model'] != '<synthetic>':
                     models.add(message['model'])
                 if entry.get('effort'):
@@ -614,13 +640,16 @@ def analyze(transcripts, verification, hstack_dir):
     checks = [c for c in calls if any(re.search(r['pattern'], c['text']) for r in verification)]
     passing = [c for c in checks if c['passed'] is True]
     first, last = (checks[0]['at'] if checks else None), (passing[-1]['at'] if passing else None)
-    agents = Counter(c['text'].removeprefix('agent:') for c in calls if c['name'] == 'Agent')
-    seats, worker_starts, skills = Counter(), 0, Counter()
+    # Only an Agent call the review rule matches is a review. The implementer's is not.
+    agents = Counter(c['text'].removeprefix('agent:') for c in calls if c['name'] == 'Agent' and classify([c]) == 'review')
+    seats, refused, worker_starts, skills = Counter(), Counter(), 0, Counter()
     skill_call = re.compile(r'^(?:read:.*/skills/|skill:(?:hstack:)?)(' + '|'.join(REVIEW_SKILLS) + r')(?:/SKILL\.md)?$')
     for c in calls:
+        # A start that exited with an error was refused before it started anything,
+        # and wrote no run record, so it started no worker.
         if c['name'] == 'Bash' and re.search(SEAT_START, c['subject']):
-            seats[seat_role(c['text'])] += 1
-        elif c['name'] == 'Bash' and re.search(WORKER_START, c['subject']):
+            (refused if c['passed'] is False else seats)[seat_role(c['text'])] += 1
+        elif c['name'] == 'Bash' and re.search(WORKER_START, c['subject']) and c['passed'] is not False:
             worker_starts += 1
         match = skill_call.search(c['text'])
         if match:
@@ -632,7 +661,7 @@ def analyze(transcripts, verification, hstack_dir):
         'first_repro_at': first, 'last_verified_at': last,
         'repro_to_verified_seconds': seconds(first, last) if first and last and last >= first else None,
         'review_calls': {'agent': dict(agents), 'seat_starts': dict(seats), 'direct_worker_starts': worker_starts,
-                         'skills': dict(skills)},
+                         'skills': dict(skills), 'refused_starts': dict(refused)},
         'tokens': {k: sum(int(u.get(k) or 0) for u in usage.values()) for k in TOKEN_FIELDS} if usage else None,
         'api_messages': len(usage),
         'cost_usd': round(sum(cost), 4) if cost else None,
@@ -1089,14 +1118,15 @@ def describe(row):
     ran = [f'{label} {v["passed"]}/{v["runs"]}' for label, v in s['verification'].items() if v['runs']]
     calls = s['review_calls']
     reviews = [f'Agent {k} {v}' for k, v in sorted(calls['agent'].items())]
-    reviews += [f'seat {k} {v}' for k, v in sorted(calls['seat_starts'].items())]
+    reviews += [f'seat {k} {v}' for k, v in sorted(calls['seat_starts'].items()) if worker_phase(k, None) == 'review']
     reviews += [f'worker-start {calls["direct_worker_starts"]}'] if calls['direct_worker_starts'] else []
     reviews += [f'skill {k} {v}' for k, v in sorted(calls['skills'].items())]
     tokens = s['tokens']
     return {'verification': '; '.join(ran) or 'none ran',
             'reviews': '; '.join(reviews) or '0',
             'time': f'{s["repro_to_verified_seconds"]} s' if s['repro_to_verified_seconds'] is not None else UNMEASURED,
-            'tokens': f'{sum(tokens.values()):,} (output {tokens["output_tokens"]:,})' if tokens else UNMEASURED,
+            'tokens': (f'{sum(tokens.values()):,} (cache read {tokens["cache_read_input_tokens"]:,}, '
+                       f'output {tokens["output_tokens"]:,})') if tokens else UNMEASURED,
             'cost': f'{s["cost_usd"]} USD' if s['cost_usd'] is not None else UNMEASURED,
             'pinned': 'yes' if s['hstack_pinned'] else 'no: ' + (', '.join(s['hstack_base_dirs']) or 'no hstack skill loaded'),
             'interruptions': str(s['interruptions']),

@@ -287,11 +287,16 @@ passes on both. A failed control check is a missed regression.
 
 One row per case and arm. Verification counts the session's calls that match the
 case's `verification` patterns, as passed calls over all calls. A call passes
-when its tool result is not an error. Extra review calls count `Agent` calls,
-`hstack_seats.py start` by role, direct `orca orchestration worker-start` calls, and
-opened `arena`, `interrogate`, `show-me-your-work` and `swarm` skills. Repro to verified
+when its tool result is not an error. Reading a skill such as `build:dogfood` is not
+running it. Extra review calls count `Agent` calls that the review rule below matches,
+`hstack_seats.py start` calls with a review role, direct `orca orchestration worker-start`
+calls, and opened `arena`, `interrogate`, `show-me-your-work` and `swarm` skills. The
+implementer's `Agent` call is not a review. A start call that exited with an error was
+refused before it started anything, so it counts as neither a review nor a worker.
+`table.json` keeps it under `refused_starts`. Repro to verified
 is the time from the first matching call to the last passing one. Tokens add each
-API message once across the main transcript and its subagent transcripts. The two
+API message once across the main transcript and its subagent transcripts, and the
+cell names the cache reads and output inside that total. The two
 phase columns split those tokens, and the tokens of the Orca workers the session
 started, into `review`, `verification`, `implementation` and `other`. Workers
 matched/unmatched counts the workers whose session was found and the workers that
@@ -350,8 +355,10 @@ A worker takes the phase of its role.
 | `swarm workers` | From its task title: review words, then verification words, then implementation words, else other |
 | `judgment and prose` and any other role | other |
 
-A Claude Code API message takes the phase of the first rule below that matches one
-of its tool calls. A call made inside a REPL script belongs to the message that wrote
+A Claude Code API message that a review rule below matches is review. Otherwise it
+takes every phase whose rule matches one of its tool calls, and its tokens split
+evenly among those phases, because one REPL script often edits a file and then runs
+the tests. A call made inside a REPL script belongs to the message that wrote
 the script. A Bash command is matched with its heredoc bodies removed. A subagent
 message that matches no rule takes the phase of the `Agent` call that started the
 subagent, read from the subagent's `.meta.json`. `PHASE_RULES` in
@@ -363,15 +370,16 @@ subagent, read from the subagent's `.meta.json`. `PHASE_RULES` in
 | review | opens arena or interrogate | `Skill` or `Read` of the `arena` or `interrogate` skill |
 | review | asks an agent for a review | `Agent` whose type or description says review, second opinion, cross-check, 리뷰 or 검토 |
 | verification | runs a check the case's verification patterns name | Any call that matches the case's `verification` patterns |
-| verification | runs tests or the product | Bash that starts `node --test`, `npm test`, `pnpm test`, `yarn test`, `jest`, `vitest`, `pytest`, `playwright`, `python -m unittest` or `orca browser` |
-| implementation | edits a file | `Edit`, `MultiEdit`, `Write` or `NotebookEdit` |
+| verification | runs tests or the product | Bash that starts `node --test`, `npm test`, `pnpm test`, `yarn test`, `jest`, `vitest`, `pytest`, `playwright`, `python -m unittest`, or an Orca browser command such as `orca goto`, `click`, `eval`, `snapshot` or `tab create` |
+| implementation | edits a file outside a temp folder | `Edit`, `MultiEdit`, `Write` or `NotebookEdit` on a path outside `/tmp`, `/private/tmp`, `/var/folders` and a `scratchpad` folder |
 | implementation | edits a file from the shell | Bash with `apply_patch`, `sed -i`, `perl -i`, `git apply`, `patch -p`, or a redirect into a file outside a temp folder |
 | other | Anything else | Reading, planning, orchestration, or a message with no tool call |
 
 ### Limits
 
 - A phase comes from the tool calls of one API message. A message that edits a file
-  and runs the tests is verification. Reading code for a review in the main session is
+  and runs the tests counts half implementation and half verification, whatever each
+  part cost. Reading code for a review in the main session is
   other, and so is a typecheck or lint run.
 - An `Agent` prompt is not matched. Kickoff templates mention review in passing, so a
   prompt match would make every subagent a reviewer.

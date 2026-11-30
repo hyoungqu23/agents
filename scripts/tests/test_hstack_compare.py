@@ -139,8 +139,9 @@ class TranscriptTests(unittest.TestCase):
             *bash('a', 'node --test tests/', '2026-11-30T10:00:00Z', error=True),
             *bash('b', 'git status', '2026-11-30T10:01:00Z'),
             *bash('c', 'node --test --test-reporter tap tests/', '2026-11-30T10:05:30Z', virtual=True),
-            *bash('d', 'orca browser open http://127.0.0.1:4000/', '2026-11-30T10:06:00Z'),
+            *bash('d', "orca 'goto' '--page' 'p1' '--url' 'http://127.0.0.1:4000/' --json", '2026-11-30T10:06:00Z'),
             *bash('e', 'node --test tests/', '2026-11-30T10:07:00Z', error=True),
+            *tool('f', 'Read', {'file_path': '/c/build/skills/dogfood/SKILL.md'}, '2026-11-30T10:08:00Z'),
         ])
         self.assertEqual(result['verification']['node --test'], {'runs': 3, 'passed': 1})
         self.assertEqual(result['verification']['browser'], {'runs': 1, 'passed': 1})
@@ -151,8 +152,9 @@ class TranscriptTests(unittest.TestCase):
     def test_review_calls_by_kind(self):
         seats = '/run/hstack/scripts/hstack_seats.py'
         result = self.analyze([
-            *tool('a', 'Agent', {'subagent_type': 'general-purpose', 'prompt': 'x'}, '2026-11-30T10:00:00Z'),
-            *tool('b', 'Agent', {'prompt': 'y'}, '2026-11-30T10:00:01Z'),
+            *tool('a', 'Agent', {'subagent_type': 'general-purpose', 'description': 'Review the diff', 'prompt': 'x'},
+                  '2026-11-30T10:00:00Z'),
+            *tool('b', 'Agent', {'description': 'Fix the bug', 'prompt': 'then review it'}, '2026-11-30T10:00:01Z'),
             *bash('c', f'python3 {seats} start --role "arena runners" --index 1 --worktree new-child', '2026-11-30T10:00:02Z'),
             *bash('d', f'python3 {seats} start --role "arena runners" --index 2', '2026-11-30T10:00:03Z'),
             *bash('e', f"python3 {seats} start --role 'arena cross-judge pool' --worktree current", '2026-11-30T10:00:04Z'),
@@ -161,12 +163,17 @@ class TranscriptTests(unittest.TestCase):
             *tool('h', 'Read', {'file_path': '/run/hstack/skills/arena/SKILL.md'}, '2026-11-30T10:00:07Z'),
             *tool('i', 'Read', {'file_path': '/run/hstack/skills/arena/references.md'}, '2026-11-30T10:00:08Z'),
             *tool('j', 'Skill', {'skill': 'hstack:interrogate'}, '2026-11-30T10:00:09Z'),
+            *bash('k', f'python3 plugins/hstack/scripts/hstack_seats.py --seats s.md start --role bug-fix',
+                  '2026-11-30T10:00:10Z', error=True),
         ])
         self.assertEqual(result['review_calls'], {
-            'agent': {'general-purpose': 2},
+            'agent': {'general-purpose': 1},
             'seat_starts': {'arena runners': 2, 'arena cross-judge pool': 1},
             'direct_worker_starts': 1,
-            'skills': {'arena': 1, 'interrogate': 1}})
+            'skills': {'arena': 1, 'interrogate': 1},
+            'refused_starts': {'bug-fix': 1}})
+        self.assertEqual(compare.describe({'session': result})['reviews'],
+                         'Agent general-purpose 1; seat arena cross-judge pool 1; worker-start 1; skill arena 1; skill interrogate 1')
 
     def test_a_call_made_inside_repl_sets_the_phase_of_the_message_that_wrote_the_script(self):
         script = {'type': 'assistant', 'uuid': 'u1', 'timestamp': '2026-11-30T10:00:00Z', 'message': {
@@ -176,6 +183,17 @@ class TranscriptTests(unittest.TestCase):
                      {'type': 'tool_use', 'id': 'b1', 'name': 'Bash', 'input': {'command': 'node --test'}}]}}
         rows = self.analyze([script, inner, reply('msg-text', usage(9))])['rows']
         self.assertEqual({r['origin'].split('#')[1]: r['phase'] for r in rows}, {'msg-repl': 'verification', 'msg-text': 'other'})
+
+    def test_a_message_that_edits_and_runs_tests_splits_its_tokens_evenly(self):
+        script = {'type': 'assistant', 'uuid': 'u1', 'timestamp': '2026-11-30T10:00:00Z', 'message': {
+            'id': 'msg-repl', 'usage': usage(51), 'content': [{'type': 'tool_use', 'id': 'r1', 'name': 'REPL', 'input': {}}]}}
+        inner = {'type': 'assistant', 'uuid': 'v1', 'parentUuid': 'u1', 'isVirtual': True, 'timestamp': '2026-11-30T10:00:01Z',
+                 'message': {'id': 'virtual-1', 'model': '<synthetic>', 'usage': usage(0), 'content': [
+                     {'type': 'tool_use', 'id': 'e1', 'name': 'Edit', 'input': {'file_path': 'src/a.js'}},
+                     {'type': 'tool_use', 'id': 'b1', 'name': 'Bash', 'input': {'command': 'node --test'}}]}}
+        rows = self.analyze([script, inner])['rows']
+        self.assertEqual([(r['phase'], r['input_tokens'], r['output_tokens']) for r in rows],
+                         [('verification', 26, 1), ('implementation', 25, 0)])
 
     def test_a_subagent_message_no_rule_matches_takes_the_phase_of_the_agent_call(self):
         start = tool('ag', 'Agent', {'subagent_type': 'general-purpose', 'description': 'Review the diff', 'prompt': 'x'},
@@ -220,10 +238,15 @@ class PhaseTests(unittest.TestCase):
             ('verification', use('Bash', command='python3 plugins/hstack/scripts/hstack_seats.py --seats s.md validate --offline'), cli),
             ('verification', use('Bash', command='cd web && PATH=/x:$PATH npx jest src'), ()),
             ('verification', use('Bash', command='python3 -m unittest discover -s scripts/tests'), ()),
+            ('verification', use('Bash', command="orca 'eval' '--page' 'p1' '--expression' '1+1' --json"), ()),
+            ('verification', use('Bash', command='python3 -m unittest scripts/tests/test_hstack_seats.py'), cli),
             ('implementation', use('Edit', file_path='a.py'), ()),
             ('implementation', use('Bash', command="sed -i '' s/a/b/ src/a.py"), ()),
             ('implementation', use('Bash', command="cat > src/a.test.ts <<'EOF'\njest.mock('./api')\nEOF"), ()),
             ('other', use('Read', file_path='src/a.py'), ()),
+            ('other', use('Write', file_path='/private/tmp/claude-501/p/s/scratchpad/seats.md'), ()),
+            ('other', use('Bash', command='git add scripts/tests/test_hstack_seats.py plugins/hstack/scripts/hstack_seats.py'), cli),
+            ('other', use('Bash', command='orca terminal wait --terminal t1 --for exit'), ()),
             ('other', use('Bash', command='grep -n "jest" README.md > /tmp/hits.txt'), ()),
             ('other', use('Bash', command=f'{seats} --role "arena runners" --worktree new-child'), ()),
             ('other', use('Bash', command=f'{seats} --help'), ()),
@@ -234,11 +257,13 @@ class PhaseTests(unittest.TestCase):
                 self.assertEqual(compare.classify([call], verification), expected)
         self.assertEqual(compare.classify([]), 'other')
 
-    def test_first_match_wins(self):
+    def test_a_review_call_wins_and_other_phases_are_all_kept(self):
         edit, test = use('Edit', file_path='a.py'), use('Bash', command='node --test')
         judge = use('Bash', command='python3 hstack_seats.py start --role "arena cross-judge pool" --worktree current')
+        self.assertEqual(compare.phases_of([edit, test]), ('verification', 'implementation'))
+        self.assertEqual(compare.phases_of([test, edit, judge]), ('review',))
+        self.assertEqual(compare.phases_of([use('Read', file_path='a.py')]), ('other',))
         self.assertEqual(compare.classify([edit, test]), 'verification')
-        self.assertEqual(compare.classify([test, edit, judge]), 'review')
 
     def test_worker_phase_by_role(self):
         self.assertEqual(compare.worker_phase('arena cross-judge pool', None), 'review')
@@ -397,7 +422,7 @@ class TableTests(unittest.TestCase):
         self.assertEqual(candidate.count('not run'), 14)
         self.assertNotIn('passed', candidate)
         self.assertIn('| node --test 1/1 | 0 |  | 0 | passed |', current)
-        self.assertIn('| 12 (output 2) |', current)
+        self.assertIn('| 12 (cache read 0, output 2) |', current)
         self.assertIn('| yes |', current)
         self.assertTrue((ran / 'transcripts/main.jsonl').is_file())
         self.assertTrue((ran / 'transcripts/subagents/agent-1.jsonl').is_file())
