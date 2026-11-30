@@ -8,11 +8,13 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
+from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('hstack_compare', ROOT / 'scripts/behavioral/hstack_compare.py')
@@ -57,6 +59,52 @@ def write_jsonl(path, entries):
     path.write_text(''.join(json.dumps(e) + '\n' for e in entries) + 'not json\n')
 
 
+def use(name, **data):
+    """One tool call as tool_calls returns it, for classify."""
+    block = {'type': 'tool_use', 'name': name, 'input': data}
+    return {'name': name, 'text': compare.call_text(block), 'subject': compare.call_subject(block)}
+
+
+def rollout(path, cwd, start, totals, session_id=None, parent=None):
+    """A Codex rollout: session_meta, then cumulative token_count events."""
+    meta = {'id': session_id or path.stem, 'timestamp': start, 'cwd': str(cwd)}
+    if parent:
+        meta['parent_thread_id'] = parent
+    events = [{'timestamp': start, 'ordinal': i, 'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {
+        'total_token_usage': {'input_tokens': a, 'cached_input_tokens': b, 'output_tokens': c}}}}
+        for i, (a, b, c) in enumerate(totals, 1)]
+    write_jsonl(path, [{'timestamp': start, 'type': 'session_meta', 'payload': meta}, *events])
+
+
+def pb(*fields):
+    """Protobuf bytes from (field number, value) pairs: an int is a varint, str or bytes is length-delimited."""
+    def varint(n):
+        out = b''
+        while True:
+            out += bytes([n & 0x7f | (0x80 if n > 0x7f else 0)])
+            n >>= 7
+            if not n:
+                return out
+    data = b''
+    for number, value in fields:
+        if isinstance(value, int):
+            data += varint(number << 3) + varint(value)
+        else:
+            value = value.encode() if isinstance(value, str) else value
+            data += varint(number << 3 | 2) + varint(len(value)) + value
+    return data
+
+
+def seat_worker(cli, cwd, requested='2026-11-30T10:00:00+00:00', role='interrogate reviewers'):
+    """A worker as started_workers returns it, before worker_usage matches it."""
+    return {'role': role, 'cli': cli, 'seat': cli, 'phase': compare.worker_phase(role, None), 'worktree': f'path:{cwd}',
+            'cwd': str(cwd), 'requested': requested, 'answered': requested, 'matched': False, 'reason': None, 'rows': []}
+
+
+def tokens(worker):
+    return {k: sum(r[k] for r in worker['rows']) for k in ('input_tokens', 'cached_input_tokens', 'output_tokens')}
+
+
 class TranscriptTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
@@ -74,7 +122,7 @@ class TranscriptTests(unittest.TestCase):
         split = reply('msg-1', usage(100))
         result = self.analyze([split, {**split, 'uuid': 'second block'}, reply('msg-2', usage(10)),
                                {**reply('virtual', usage(999)), 'isVirtual': True}],
-                              [[reply('msg-1', usage(5))]])
+                              [[reply('msg-3', usage(5)), split]])
         self.assertEqual(result['tokens']['input_tokens'], 115)
         self.assertEqual(result['tokens']['output_tokens'], 3)
         self.assertEqual(result['api_messages'], 3)
@@ -120,6 +168,28 @@ class TranscriptTests(unittest.TestCase):
             'direct_worker_starts': 1,
             'skills': {'arena': 1, 'interrogate': 1}})
 
+    def test_a_call_made_inside_repl_sets_the_phase_of_the_message_that_wrote_the_script(self):
+        script = {'type': 'assistant', 'uuid': 'u1', 'timestamp': '2026-11-30T10:00:00Z', 'message': {
+            'id': 'msg-repl', 'usage': usage(50), 'content': [{'type': 'tool_use', 'id': 'r1', 'name': 'REPL', 'input': {}}]}}
+        inner = {'type': 'assistant', 'uuid': 'v1', 'parentUuid': 'u1', 'isVirtual': True, 'timestamp': '2026-11-30T10:00:01Z',
+                 'message': {'id': 'virtual-1', 'model': '<synthetic>', 'usage': usage(0), 'content': [
+                     {'type': 'tool_use', 'id': 'b1', 'name': 'Bash', 'input': {'command': 'node --test'}}]}}
+        rows = self.analyze([script, inner, reply('msg-text', usage(9))])['rows']
+        self.assertEqual({r['origin'].split('#')[1]: r['phase'] for r in rows}, {'msg-repl': 'verification', 'msg-text': 'other'})
+
+    def test_a_subagent_message_no_rule_matches_takes_the_phase_of_the_agent_call(self):
+        start = tool('ag', 'Agent', {'subagent_type': 'general-purpose', 'description': 'Review the diff', 'prompt': 'x'},
+                     '2026-11-30T10:00:00Z')
+        reading = tool('rd', 'Read', {'file_path': 'src/a.py'}, '2026-11-30T10:00:01Z')
+        editing = tool('ed', 'Edit', {'file_path': 'src/a.py'}, '2026-11-30T10:00:02Z')
+        for entry in (*reading, *editing):
+            if entry['type'] == 'assistant':
+                entry['message']['usage'] = usage(10)
+        self.root.joinpath('subagents').mkdir()
+        compare.write_json(self.root / 'subagents/agent-0.meta.json', {'toolUseId': 'ag'})
+        rows = self.analyze(start, [[*reading, *editing]])['rows']
+        self.assertEqual([(r['source'], r['phase']) for r in rows], [('subagent', 'review'), ('subagent', 'implementation')])
+
     def test_no_review_calls_reads_zero(self):
         self.assertEqual(compare.describe({'session': self.analyze([user('hello')])})['reviews'], '0')
 
@@ -135,14 +205,148 @@ class TranscriptTests(unittest.TestCase):
         self.assertFalse(self.analyze([user('Base directory for this skill: /x/build/skills/fix')])['hstack_pinned'])
 
 
+class PhaseTests(unittest.TestCase):
+    """The rule table in hstack_compare.PHASE_RULES, one case per rule."""
+
+    def test_each_rule(self):
+        cli = compare.load_cases()['cli-seats']['verification']
+        seats = 'python3 $H/scripts/hstack_seats.py start'
+        cases = [
+            ('review', use('Bash', command=f'{seats} --role "interrogate reviewers" --worktree current'), ()),
+            ('review', use('Bash', command=f"{seats} \\\n  --role 'arena cross-judge pool' --worktree current"), ()),
+            ('review', use('Skill', skill='hstack:arena'), ()),
+            ('review', use('Read', file_path='/p/hstack/skills/interrogate/SKILL.md'), ()),
+            ('review', use('Agent', subagent_type='general-purpose', description='AE-1 code review', prompt='x'), ()),
+            ('verification', use('Bash', command='python3 plugins/hstack/scripts/hstack_seats.py --seats s.md validate --offline'), cli),
+            ('verification', use('Bash', command='cd web && PATH=/x:$PATH npx jest src'), ()),
+            ('verification', use('Bash', command='python3 -m unittest discover -s scripts/tests'), ()),
+            ('implementation', use('Edit', file_path='a.py'), ()),
+            ('implementation', use('Bash', command="sed -i '' s/a/b/ src/a.py"), ()),
+            ('implementation', use('Bash', command="cat > src/a.test.ts <<'EOF'\njest.mock('./api')\nEOF"), ()),
+            ('other', use('Read', file_path='src/a.py'), ()),
+            ('other', use('Bash', command='grep -n "jest" README.md > /tmp/hits.txt'), ()),
+            ('other', use('Bash', command=f'{seats} --role "arena runners" --worktree new-child'), ()),
+            ('other', use('Bash', command=f'{seats} --help'), ()),
+            ('other', use('Agent', subagent_type='general-purpose', description='Implement the fix', prompt='then review it'), ()),
+        ]
+        for expected, call, verification in cases:
+            with self.subTest(call=call['subject']):
+                self.assertEqual(compare.classify([call], verification), expected)
+        self.assertEqual(compare.classify([]), 'other')
+
+    def test_first_match_wins(self):
+        edit, test = use('Edit', file_path='a.py'), use('Bash', command='node --test')
+        judge = use('Bash', command='python3 hstack_seats.py start --role "arena cross-judge pool" --worktree current')
+        self.assertEqual(compare.classify([edit, test]), 'verification')
+        self.assertEqual(compare.classify([test, edit, judge]), 'review')
+
+    def test_worker_phase_by_role(self):
+        self.assertEqual(compare.worker_phase('arena cross-judge pool', None), 'review')
+        self.assertEqual(compare.worker_phase('arena runners', None), 'implementation')
+        self.assertEqual(compare.worker_phase('swarm workers', 'Verify the login flow'), 'verification')
+        self.assertEqual(compare.worker_phase('swarm workers', None), 'other')
+
+    def test_readme_prints_the_same_rules_in_the_same_order(self):
+        readme = (ROOT / 'scripts/behavioral/README.md').read_text()
+        places = [readme.find(f'| {phase} | {catches} |') for phase, catches, _, _ in compare.PHASE_RULES]
+        self.assertNotIn(-1, places)
+        self.assertEqual(places, sorted(places))
+
+
+class WorkerTests(unittest.TestCase):
+    """Matching workers to the sessions their CLIs wrote, with files under a temporary HOME."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name).resolve()
+        patcher = mock.patch.dict(os.environ, {'HOME': str(self.home), 'CLAUDE_CONFIG_DIR': str(self.home / '.claude'),
+                                               'ORCA_CODEX_HOME': str(self.home / 'orca-codex'), 'CODEX_HOME': ''})
+        patcher.start(); self.addCleanup(patcher.stop)
+        self.wt = self.home / 'wt'
+
+    def test_codex_rollout_matched_by_folder_and_start_window_takes_the_last_cumulative_count(self):
+        day = self.home / '.codex/sessions/2026/11/30'
+        rollout(day / 'rollout-early.jsonl', self.wt, '2026-11-30T09:59:00Z', [(1000, 0, 10)])
+        rollout(day / 'rollout-elsewhere.jsonl', self.home / 'other', '2026-11-30T10:00:03Z', [(1000, 0, 10)])
+        rollout(day / 'rollout-match.jsonl', self.wt, '2026-11-30T10:00:03Z', [(100, 50, 5), (250, 200, 20)], 'thread-1')
+        rollout(day / 'rollout-child.jsonl', self.wt, '2026-11-30T10:00:30Z', [(40, 0, 4)], parent='thread-1')
+        rollout(self.home / 'orca-codex/sessions/2026/11/30/rollout-orca.jsonl', self.home / 'wt2', '2026-11-30T10:00:04Z', [(7, 0, 1)])
+        first, second, third = (seat_worker('codex', self.wt), seat_worker('codex', self.home / 'wt2'),
+                                seat_worker('codex', self.wt, '2026-11-30T10:00:01+00:00'))
+        compare.worker_usage([first, second, third])
+        self.assertEqual([Path(f).name for f in first['files']], ['rollout-match.jsonl', 'rollout-child.jsonl'])
+        self.assertEqual(tokens(first), {'input_tokens': 290, 'cached_input_tokens': 200, 'output_tokens': 24})
+        self.assertEqual({r['phase'] for r in first['rows']}, {'review'})
+        self.assertEqual([Path(f).name for f in second['files']], ['rollout-orca.jsonl'])
+        self.assertFalse(third['matched'])
+        self.assertIn('no codex session in', third['reason'])
+        self.assertIsNone(third['rows'][0]['input_tokens'])
+
+    def test_claude_worker_counts_each_message_once_and_skips_the_coordinator(self):
+        folder = self.home / '.claude/projects' / re.sub(r'[^A-Za-z0-9]', '-', str(self.wt))
+        def opened(at):
+            return {'type': 'user', 'cwd': str(self.wt), 'timestamp': at, 'message': {'content': 'hi'}}
+        write_jsonl(folder / 'coordinator.jsonl', [opened('2026-11-30T10:00:01Z'), reply('c1', usage(999))])
+        split = reply('m1', usage(100))
+        write_jsonl(folder / 'worker.jsonl', [opened('2026-11-30T10:00:04Z'), split, {**split, 'uuid': 'b'}, reply('m2', usage(10))])
+        write_jsonl(folder / 'worker/subagents/agent-1.jsonl', [reply('m3', usage(1)), split])
+        worker = seat_worker('claude', self.wt)
+        compare.worker_usage([worker], exclude={'coordinator'})
+        self.assertEqual(Path(worker['files'][0]).name, 'worker.jsonl')
+        self.assertEqual(tokens(worker)['input_tokens'], 111)
+        self.assertEqual(len(worker['rows']), 3)
+
+    def test_agy_usage_from_the_conversation_database(self):
+        folder = self.home / '.gemini/antigravity-cli/conversations'
+        folder.mkdir(parents=True)
+        start = int(datetime(2026, 11, 30, 10, 0, 4, tzinfo=timezone.utc).timestamp())
+        for name, where, calls in (('other', self.home / 'x', [pb((2, 5))]),
+                                   ('match', self.wt, [pb((2, 100), (3, 7), (5, 900)), pb((2, 50), (3, 3), (4, 10), (5, 1000))])):
+            with sqlite3.connect(folder / f'{name}.db') as db:
+                db.execute('create table trajectory_metadata_blob (id text, data blob)')
+                db.execute('create table gen_metadata (idx integer, data blob)')
+                db.execute('insert into trajectory_metadata_blob values (?, ?)',
+                           ('main', pb((1, pb((1, f'file://{where}'))), (2, pb((1, start))))))
+                db.executemany('insert into gen_metadata values (?, ?)',
+                               [(i, pb((1, pb((4, usage_stats))))) for i, usage_stats in enumerate(calls)])
+        worker = seat_worker('agy', self.wt)
+        compare.worker_usage([worker])
+        self.assertEqual(Path(worker['files'][0]).name, 'match.db')
+        self.assertEqual(tokens(worker), {'input_tokens': 2060, 'cached_input_tokens': 1900, 'output_tokens': 10})
+
+    def test_unmatched_workers_are_kept_and_read_unmeasured(self):
+        runs = self.home / '.local/state/hm2/hstack/runs'
+        runs.mkdir(parents=True)
+        seat = {'role': 'interrogate reviewers', 'seat': {'cli': 'agy', 'model': 'gemini-x', 'effort': None},
+                'worktree': 'path:/nowhere', 'requested': '2026-11-30T10:00:00+00:00', 'status': 'started'}
+        compare.write_json(runs / 'r.json', {'seats': [
+            {**seat, 'request_id': 'req-1', 'dispatch_id': 'ctx_1'},
+            {**seat, 'request_id': 'req-2', 'status': 'failed'},
+            {**seat, 'request_id': 'req-other-session'}]})
+        session = {'started_at': '2026-11-30T09:59:00Z', 'ended_at': '2026-11-30T10:30:00Z',
+                   'review_calls': {'seat_starts': {'interrogate reviewers': 2, 'arena runners': 1}, 'direct_worker_starts': 0},
+                   'rows': [{'source': 'main', 'seat': 'claude', 'phase': 'review', 'input_tokens': 30,
+                             'cached_input_tokens': 0, 'output_tokens': 10, 'origin': 'm'}]}
+        text = '{"record": "/x/r.json", "request_id": "req-1", "status": "started"} and req-2'
+        workers = compare.worker_usage(compare.started_workers(text, session, '/product'))
+        self.assertEqual([w['role'] for w in workers], ['interrogate reviewers', 'arena runners'])
+        self.assertTrue(all(w['rows'][0]['input_tokens'] is None for w in workers))
+        cells = compare.usage_cells(session, workers)
+        self.assertEqual(cells['workers'], '0/2')
+        self.assertTrue(cells['worker_phases'].startswith(compare.UNMEASURED + ': interrogate reviewers agy gemini-x'))
+        self.assertEqual(cells['share'], f'review 100%, verification 0% ({compare.UNMEASURED}: '
+                                         'interrogate reviewers agy gemini-x, arena runners)')
+
+
 class TableTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        patcher = mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(self.root / 'config')})
+        patcher = mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(self.root / 'config'), 'HOME': str(self.root / 'home'),
+                                               'ORCA_CODEX_HOME': '', 'CODEX_HOME': ''})
         patcher.start(); self.addCleanup(patcher.stop)
 
-    def run_dir(self, arm, commit='c1', session=None, model=compare.MODEL, grade=None):
+    def run_dir(self, arm, commit='c1', session=None, model=compare.MODEL, grade=None, extra=()):
         path = self.root / arm
         path.mkdir()
         compare.write_json(path / 'run.json', {
@@ -154,7 +358,7 @@ class TableTests(unittest.TestCase):
                 {'session_id': session, 'model': model, 'effort': compare.EFFORT, 'claude_version': '1'}]})
             write_jsonl(self.root / f'config/projects/slug/{session}.jsonl',
                         [user(f'Base directory for this skill: {path}/hstack/skills/hstack'), reply('m', usage(7)),
-                         *bash('a', 'node --test', '2026-11-30T10:00:00Z')])
+                         *bash('a', 'node --test', '2026-11-30T10:00:00Z'), *extra])
             write_jsonl(self.root / f'config/projects/slug/{session}/subagents/agent-1.jsonl', [reply('s', usage(3))])
         if grade:
             compare.write_json(path / 'grade.json', grade)
@@ -168,13 +372,32 @@ class TableTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual([r['arm'] for r in data['rows']], ['candidate', 'current'])
         candidate, current = rows
-        self.assertEqual(candidate.count('not run'), 10)
+        self.assertEqual(candidate.count('not run'), 14)
         self.assertNotIn('passed', candidate)
         self.assertIn('| node --test 1/1 | 0 |  | 0 | passed |', current)
         self.assertIn('| 12 (output 2) |', current)
         self.assertIn('| yes |', current)
         self.assertTrue((ran / 'transcripts/main.jsonl').is_file())
         self.assertTrue((ran / 'transcripts/subagents/agent-1.jsonl').is_file())
+
+    def test_the_row_splits_tokens_by_phase_and_adds_the_workers(self):
+        runs = self.root / 'home/.local/state/hm2/hstack/runs'
+        runs.mkdir(parents=True)
+        compare.write_json(runs / 'r.json', {'seats': [{
+            'request_id': 'req-9', 'role': 'interrogate reviewers', 'seat': {'cli': 'codex', 'model': None, 'effort': None},
+            'worktree': 'current', 'requested': '2026-11-30T10:00:00+00:00', 'status': 'started'}]})
+        start = [{'type': 'assistant', 'timestamp': '2026-11-30T10:00:00Z', 'message': {'id': 'msg-s', 'usage': usage(20), 'content': [
+                     {'type': 'tool_use', 'id': 's1', 'name': 'Bash', 'input': {
+                         'command': 'python3 h/hstack_seats.py start --role "interrogate reviewers" --worktree current'}}]}},
+                 {'type': 'user', 'timestamp': '2026-11-30T10:00:05Z', 'message': {'content': [
+                     {'type': 'tool_result', 'tool_use_id': 's1', 'content': '{"request_id": "req-9", "status": "started"}'}]}}]
+        path = self.run_dir('current', session='s-5', extra=start)
+        rollout(self.root / 'home/.codex/sessions/2026/11/30/rollout-w.jsonl', self.root / 'current/product',
+                '2026-11-30T10:00:03Z', [(1000, 400, 50)])
+        markdown, data = compare.table([path])
+        self.assertIn('| review 21; verification 0; implementation 0; other 12 | review 1,050; verification 0; '
+                      'implementation 0; other 0 | 1/0 | review 99%, verification 0% |', markdown)
+        self.assertEqual([r['source'] for r in data['rows'][0]['workers'][0]['rows']], ['worker'])
 
     def test_decisions_and_missed_regressions_come_from_the_run(self):
         path = self.run_dir('current', session='s-2', grade={'status': 'failed', 'missed_regressions': ['retry']})

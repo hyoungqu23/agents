@@ -10,7 +10,7 @@ Cases live in hstack_compare_cases.json. Evidence stays outside this repository.
 """
 import argparse
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -18,11 +18,13 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+from urllib.parse import quote, unquote, urlparse
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -353,14 +355,61 @@ def call_text(block):
     return 'tool:' + name
 
 
+def call_subject(block):
+    """What a phase rule matches: a Bash command, a path, a skill, or an Agent's type and description."""
+    name, data = block.get('name', ''), block.get('input') or {}
+    if name == 'Bash':
+        return HEREDOC.sub(r'<<\2\3', str(data.get('command', '')))
+    if name == 'Read':
+        return str(data.get('file_path', ''))
+    if name == 'Skill':
+        return str(data.get('skill', ''))
+    if name == 'Agent':
+        return f'{data.get("subagent_type") or ""}\n{data.get("description") or ""}'
+    return ''
+
+
+def message_key(entry):
+    message = entry.get('message') or {}
+    return message.get('id') or entry.get('requestId') or entry.get('uuid')
+
+
+def owners(entries):
+    """The API message that made each assistant entry's tool calls.
+
+    A call made inside REPL is a virtual entry. It belongs to the real message
+    whose REPL script ran it, the nearest real assistant entry up its parentUuid chain.
+    """
+    by_uuid = {e['uuid']: e for e in entries if e.get('uuid')}
+    found = {}
+
+    def owner(entry):
+        chain, key = [], None
+        while entry is not None:
+            uid = entry.get('uuid')
+            if entry.get('type') == 'assistant' and not entry.get('isVirtual'):
+                key = message_key(entry)
+                break
+            if uid in found:
+                key = found[uid]
+                break
+            if uid is None or uid in chain:
+                break
+            chain.append(uid)
+            entry = by_uuid.get(entry.get('parentUuid'))
+        found.update(dict.fromkeys(chain, key))
+        return key
+    return owner
+
+
 def tool_calls(entries):
     """Every tool call, calls made inside REPL included, and whether its result was an error."""
-    results, calls = {}, []
+    results, calls, owner = {}, [], owners(entries)
     for entry in entries:
         for block in blocks(entry):
             if entry.get('type') == 'assistant' and block.get('type') == 'tool_use':
                 calls.append({'id': block.get('id'), 'name': block.get('name'), 'text': call_text(block),
-                              'at': entry.get('timestamp')})
+                              'subject': call_subject(block), 'owner': owner(entry), 'at': entry.get('timestamp')})
             elif entry.get('type') == 'user' and block.get('type') == 'tool_result':
                 results[block.get('tool_use_id')] = not block.get('is_error', False)
     for call in calls:
@@ -387,17 +436,115 @@ def seat_role(command):
     return 'unknown'
 
 
+# --- phases -----------------------------------------------------------------
+
+PHASES = ('review', 'verification', 'implementation', 'other')
+# A worker's phase is its seat role's. A swarm worker's comes from its task title.
+ROLE_PHASES = {
+    'interrogate reviewers': 'review',
+    'arena cross-judge pool': 'review',
+    'arena runners': 'implementation',
+    'feature, refactoring': 'implementation',
+    'bug-fix': 'implementation',
+    'perf-issue': 'implementation',
+    'hillclimb': 'implementation',
+    'judgment and prose': 'other',
+}
+TASK_PHASES = (
+    ('review', r'(?i)review|judge|리뷰|검토'),
+    ('verification', r'(?i)verif|test|repro|검증|재현|테스트'),
+    ('implementation', r'(?i)implement|fix|edit|refactor|구현|수정'),
+)
+# A start call names its role. One without --role only printed help.
+SEAT_START = r'hstack_seats\.py\b[^\n]*\sstart\b(?:[^\n]|\\\n)*?--role\b'
+REVIEW_ROLES = '|'.join(re.escape(role) for role, phase in ROLE_PHASES.items() if phase == 'review')
+# Where a shell command starts: the line start or after ; & | ( or $(, past any VAR=value.
+COMMAND_START = r'(?:^|[;&|(`\n]|\$\()\s*(?:\w+=\S*\s+)*'
+TEST_RUN = COMMAND_START + (r'(?:node\b[^\n;&|]*\s--test\b|(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b'
+                            r'|(?:(?:npx|bunx|yarn|pnpm(?:\s+exec)?)\s+)?(?:[\w./-]*/)?(?:jest|vitest|pytest|playwright)\b'
+                            r'|python3?\s+-m\s+(?:unittest|pytest)\b|orca\s+browser\b)')
+WORKER_START = COMMAND_START + r'orca\s+orchestration\s+worker-start\b(?![^\n]*--help)'
+# A heredoc body is data, not commands. Its first line keeps any redirect.
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
+# A redirect counts as a file write when its target looks like a path outside a temp folder.
+SHELL_EDIT = (r'\bapply_patch\b|\bsed\s+(?:-\w*i|--in-place)|\bperl\s+-\w*i|\bgit\s+apply\b|\bpatch\s+-p\d'
+              r'|(?<![<>&\d=-])>>?\s*(?!&|/dev/null|/tmp/|/private/tmp/|/var/folders/|\S*scratchpad)'
+              r'(?=[\w~$"\'./-]*[/.]\w)[\w~$"\'./-]+')
+# The phase of one Claude Code API message is the first rule that matches any
+# tool call in it. A message no rule matches is other. A rule is (phase, what it
+# catches, tool names, pattern over the call's subject). A pattern of None means
+# the case's own verification patterns, over the call text they are written for.
+PHASE_RULES = (
+    ('review', 'starts a review seat', ('Bash',),
+     SEAT_START + r'[= ]*["\']?(?:' + REVIEW_ROLES + ')'),
+    ('review', 'opens arena or interrogate', ('Skill', 'Read'), r'(?:^|[:/])(?:arena|interrogate)(?:/SKILL\.md)?$'),
+    ('review', 'asks an agent for a review', ('Agent',), r'(?i)\b(?:review|second opinion|cross-check)|리뷰|검토'),
+    ('verification', "runs a check the case's verification patterns name", None, None),
+    ('verification', 'runs tests or the product', ('Bash',), TEST_RUN),
+    ('implementation', 'edits a file', ('Edit', 'MultiEdit', 'Write', 'NotebookEdit'), ''),
+    ('implementation', 'edits a file from the shell', ('Bash',), SHELL_EDIT),
+)
+
+
+def classify(calls, verification=()):
+    """The phase of one API message from its tool calls: the first rule that matches wins."""
+    for phase, _, tools, pattern in PHASE_RULES:
+        for call in calls:
+            if pattern is None:
+                if any(re.search(rule['pattern'], call['text']) for rule in verification):
+                    return phase
+            elif call['name'] in tools and re.search(pattern, call['subject']):
+                return phase
+    return 'other'
+
+
+def worker_phase(role, task_title):
+    if role == 'swarm workers':
+        return next((phase for phase, pattern in TASK_PHASES if re.search(pattern, task_title or '')), 'other')
+    return ROLE_PHASES.get(role, 'other')
+
+
+def claude_tokens(usage):
+    """Input counts every input token, cached or not, as Codex does."""
+    def get(key):
+        return int(usage.get(key) or 0)
+    return {'input_tokens': get('input_tokens') + get('cache_creation_input_tokens') + get('cache_read_input_tokens'),
+            'cached_input_tokens': get('cache_read_input_tokens'), 'output_tokens': get('output_tokens')}
+
+
+def started_by(path, calls, verification):
+    """The phase of the Agent call that started a subagent transcript, from its .meta.json."""
+    meta = read_json(Path(path).with_name(Path(path).stem + '.meta.json')) or {}
+    start = next((c for c in calls if c['id'] and c['id'] == meta.get('toolUseId')), None)
+    return classify([start], verification) if start else 'other'
+
+
 def analyze(transcripts, verification, hstack_dir):
     """Summarize one session from its main and subagent transcripts."""
-    calls, usage, cost, interruptions, base_dirs, models, efforts = [], {}, [], 0, set(), set(), set()
-    for path in transcripts:
-        entries = read_jsonl(path)
-        calls += tool_calls(entries)
+    sessions = [(Path(p), read_jsonl(p)) for p in transcripts]
+    calls = [c for _, entries in sessions for c in tool_calls(entries)]
+    owned = {}
+    for c in calls:
+        owned.setdefault(c['owner'], []).append(c)
+    usage, rows, cost, interruptions, base_dirs, models, efforts, times = {}, [], [], 0, set(), set(), set(), []
+    cwd = next((e['cwd'] for _, entries in sessions[:1] for e in entries if e.get('cwd')), None)
+    for index, (path, entries) in enumerate(sessions):
+        inherited = started_by(path, calls, verification) if index else 'other'
         for entry in entries:
             message = entry.get('message') or {}
-            if entry.get('type') == 'assistant' and not entry.get('isVirtual') and isinstance(message.get('usage'), dict):
-                # One API message is split over several entries that repeat its usage.
-                usage[(str(path), message.get('id') or entry.get('requestId') or entry.get('uuid'))] = message['usage']
+            if entry.get('timestamp') and entry.get('type') in ('user', 'assistant'):
+                times.append(entry['timestamp'])
+            key = message_key(entry)
+            # One API message is split over several entries that repeat its usage.
+            # Its id is unique, so a copy in another transcript counts once too.
+            if (entry.get('type') == 'assistant' and not entry.get('isVirtual') and isinstance(message.get('usage'), dict)
+                    and key not in usage):
+                usage[key] = message['usage']
+                phase = classify(owned.get(key, []), verification)
+                seat = ' '.join(str(s) for s in ('claude', message.get('model'), entry.get('effort')) if s)
+                rows.append({'source': 'subagent' if index else 'main', 'seat': seat,
+                             'phase': inherited if index and phase == 'other' else phase,
+                             **claude_tokens(message['usage']), 'origin': f'{path}#{key}'})
                 if message.get('model') and message['model'] != '<synthetic>':
                     models.add(message['model'])
                 if entry.get('effort'):
@@ -422,9 +569,9 @@ def analyze(transcripts, verification, hstack_dir):
     seats, worker_starts, skills = Counter(), 0, Counter()
     skill_call = re.compile(r'^(?:read:.*/skills/|skill:(?:hstack:)?)(' + '|'.join(REVIEW_SKILLS) + r')(?:/SKILL\.md)?$')
     for c in calls:
-        if c['name'] == 'Bash' and re.search(r'hstack_seats\.py\b.*\sstart\b', c['text']):
+        if c['name'] == 'Bash' and re.search(SEAT_START, c['subject']):
             seats[seat_role(c['text'])] += 1
-        elif c['name'] == 'Bash' and re.search(r'\borca\s+orchestration\s+worker-start\b', c['text']):
+        elif c['name'] == 'Bash' and re.search(WORKER_START, c['subject']):
             worker_starts += 1
         match = skill_call.search(c['text'])
         if match:
@@ -444,7 +591,353 @@ def analyze(transcripts, verification, hstack_dir):
         'models': sorted(models), 'efforts': sorted(efforts),
         'hstack_base_dirs': hstack_dirs,
         'hstack_pinned': bool(hstack_dirs) and all(d.startswith(str(hstack_dir)) for d in hstack_dirs),
+        'cwd': cwd, 'started_at': min(times, default=None), 'ended_at': max(times, default=None),
+        'rows': rows,
     }
+
+
+# --- workers ----------------------------------------------------------------
+
+# A worker's session starts after its seat is requested, so it matches the
+# earliest unused session in its folder that started within this window.
+TIME_SLACK, START_WINDOW = timedelta(seconds=10), timedelta(minutes=5)
+# Characters that end a path in a shell command or in JSON text.
+PATH_STOP = re.compile(r'[\s"\'`$;|&<>(){}]')
+RECEIPT = re.compile(r'"dispatchId":\s*"(\w+)".{0,2000}?"workspace":\s*"(?:[^"]*::)?(/[^"]+)"', re.S)
+
+
+def parse_time(text):
+    value = datetime.fromisoformat(str(text).replace('Z', '+00:00'))
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+
+
+def transcript_text(transcripts):
+    """Every string the session wrote or read, unescaped. Copies of API requests are left out."""
+    return '\n'.join(s for path in transcripts for entry in read_jsonl(path)
+                     if not str(entry.get('type', '')).startswith('api-request') for s in strings(entry))
+
+
+def home():
+    return Path(os.environ.get('HOME') or Path.home())
+
+
+def json_paths(text):
+    """Every absolute or ~ path to a .json file in text, read backwards from each .json."""
+    found = set()
+    for match in re.finditer(r'\.json\b', text):
+        window = text[max(0, match.start() - 400):match.start()]
+        stop = PATH_STOP.search(window[::-1])
+        path = window[len(window) - stop.start():] if stop else window
+        if path[:1] in ('/', '~'):
+            found.add(Path(path + '.json').expanduser())
+    return found
+
+
+def seat_records(text):
+    """Run records the session may have written: hstack_seats.py's default folder and every .json path it names."""
+    paths = set((home() / '.local/state/hm2/hstack/runs').glob('*.json')) | json_paths(text)
+    records = {}
+    for path in paths:
+        try:
+            path = path.resolve()
+            data = json.loads(path.read_text()) if path not in records and path.stat().st_size < 5_000_000 else None
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get('seats'), list):
+            records[path] = data
+    return sorted(records.items())
+
+
+def unrecorded(role, reason):
+    return {'role': role, 'cli': None, 'seat': None, 'phase': worker_phase(role, None), 'cwd': None,
+            'requested': None, 'matched': False, 'reason': reason, 'rows': []}
+
+
+def started_workers(text, session, cwd):
+    """Every worker the session started, from the run records hstack_seats.py writes.
+
+    A seat is the session's when its request, task or dispatch id appears in the
+    session's transcripts and it was requested while the session ran. A start
+    call that no record explains is kept as an unmatched worker.
+    """
+    first = parse_time(session['started_at']) - timedelta(minutes=1)
+    last = parse_time(session['ended_at']) + timedelta(minutes=1)
+    workspaces = dict(RECEIPT.findall(text))
+    workers, seen = [], set()
+    for path, record in seat_records(text):
+        for entry in record['seats']:
+            ids = [entry.get(k) for k in ('request_id', 'task_id', 'dispatch_id')]
+            if entry.get('request_id') in seen or entry.get('status') == 'failed' or not any(i and i in text for i in ids):
+                continue
+            try:
+                requested = parse_time(entry['requested'])
+            except (KeyError, ValueError):
+                continue
+            if not first <= requested <= last:
+                continue
+            seen.add(entry.get('request_id'))
+            seat = entry.get('seat') or {}
+            kind, _, selector = str(entry.get('worktree') or '').partition(':')
+            folder = workspaces.get(entry.get('dispatch_id')) or {'path': selector, 'current': cwd}.get(kind)
+            workers.append({'role': entry.get('role'), 'cli': seat.get('cli'),
+                            'seat': ' '.join(str(v) for v in (seat.get('cli'), seat.get('model'), seat.get('effort')) if v),
+                            'phase': worker_phase(entry.get('role'), entry.get('task_title')),
+                            'task_title': entry.get('task_title'), 'dispatch_id': entry.get('dispatch_id'),
+                            'worktree': entry.get('worktree'), 'cwd': folder, 'requested': entry['requested'],
+                            'answered': entry.get('answered'), 'record': str(path), 'matched': False, 'reason': None,
+                            'rows': []})
+    calls = session['review_calls']
+    for role in sorted(set(calls['seat_starts']) - {w['role'] for w in workers}):
+        workers.append(unrecorded(role, 'a start call ran, but no run record names this session. It may have been refused'))
+    workers += [unrecorded('orca orchestration worker-start', 'started without hstack_seats.py, so no run record names it')
+                for _ in range(calls['direct_worker_starts'])]
+    return workers
+
+
+def first_line(path):
+    with open(path, errors='replace') as handle:
+        try:
+            return json.loads(handle.readline())
+        except ValueError:
+            return {}
+
+
+def codex_homes():
+    homes = [os.environ.get('CODEX_HOME'), os.environ.get('ORCA_CODEX_HOME'), home() / '.codex']
+    return [Path(h) for h in homes if h] + sorted(home().glob('Library/Application Support/orca/codex-accounts/*/home'))
+
+
+def codex_sessions(first, last):
+    """Codex rollouts written between first and last, in ~/.codex and Orca's account homes."""
+    days = [(first + timedelta(days=d)).date() for d in range(-1, (last - first).days + 2)]
+    files = set()
+    for codex in codex_homes():
+        for day in days:
+            files |= {f.resolve() for f in (codex / 'sessions' / f'{day:%Y/%m/%d}').glob('rollout-*.jsonl')}
+            files |= {f.resolve() for f in (codex / 'archived_sessions').glob(f'rollout-{day:%Y-%m-%d}T*.jsonl')}
+    found = []
+    for path in sorted(files):
+        meta = first_line(path)
+        payload = meta.get('payload') or {}
+        try:
+            start = parse_time(payload.get('timestamp') or meta.get('timestamp'))
+        except ValueError:
+            continue
+        if meta.get('type') == 'session_meta' and payload.get('cwd'):
+            found.append({'id': payload.get('id'), 'parent': payload.get('parent_thread_id'), 'cwd': payload['cwd'],
+                          'start': start, 'path': path})
+    return found
+
+
+def codex_rows(path):
+    """A rollout's usage: total_token_usage of its last token_count event, which is cumulative."""
+    last = None
+    with open(path, errors='replace') as handle:
+        for line in handle:
+            if '"token_count"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            payload = event.get('payload') or {}
+            total = (payload.get('info') or {}).get('total_token_usage')
+            if payload.get('type') == 'token_count' and isinstance(total, dict):
+                last = event, total
+    if last is None:
+        return []
+    event, total = last
+    tokens = {key: int(total.get(key) or 0) for key in ('input_tokens', 'cached_input_tokens', 'output_tokens')}
+    return [(tokens, f'{path}#ordinal={event.get("ordinal", event.get("timestamp"))}')]
+
+
+def claude_projects():
+    return Path(os.environ.get('CLAUDE_CONFIG_DIR', home() / '.claude')) / 'projects'
+
+
+def claude_sessions(cwd):
+    """Top-level Claude Code transcripts started in cwd, found by Claude Code's folder name for it."""
+    found = []
+    for path in sorted((claude_projects() / re.sub(r'[^A-Za-z0-9]', '-', str(cwd))).glob('*.jsonl')):
+        start = folder = None
+        with open(path, errors='replace') as handle:
+            for _, line in zip(range(50), handle):
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                folder, start = folder or entry.get('cwd'), start or entry.get('timestamp')
+        if folder == str(cwd) and start:
+            found.append({'id': path.stem, 'parent': None, 'cwd': folder, 'start': parse_time(start), 'path': path})
+    return found
+
+
+def claude_rows(paths):
+    """One row per API message across a session and its subagents, each message once."""
+    seen, rows = set(), []
+    for path in paths:
+        for entry in read_jsonl(path):
+            message, key = entry.get('message') or {}, message_key(entry)
+            if (entry.get('type') == 'assistant' and not entry.get('isVirtual') and isinstance(message.get('usage'), dict)
+                    and key not in seen):
+                seen.add(key)
+                rows.append((claude_tokens(message['usage']), f'{path}#{key}'))
+    return rows
+
+
+def protobuf(data):
+    """One protobuf message as {field number: [values]}: ints for varints, bytes otherwise."""
+    fields, i = {}, 0
+
+    def varint():
+        nonlocal i
+        value = shift = 0
+        while True:
+            byte = data[i]
+            i += 1
+            value |= (byte & 0x7f) << shift
+            shift += 7
+            if byte < 0x80:
+                return value
+    while i < len(data):
+        key = varint()
+        kind = key & 7
+        if kind == 0:
+            value = varint()
+        elif kind in (1, 5):
+            size = 8 if kind == 1 else 4
+            value, i = data[i:i + size], i + size
+        elif kind == 2:
+            size = varint()
+            value, i = data[i:i + size], i + size
+        else:
+            raise ValueError(f'protobuf wire type {kind}')
+        fields.setdefault(key >> 3, []).append(value)
+    return fields
+
+
+def agy_query(path, sql):
+    # immutable: read the file as it is, never write or lock it.
+    db = sqlite3.connect(f'file:{quote(str(path))}?mode=ro&immutable=1', uri=True)
+    try:
+        return db.execute(sql).fetchall()
+    finally:
+        db.close()
+
+
+def agy_sessions():
+    """agy conversations with the workspace and start time in their trajectory_metadata_blob."""
+    found = []
+    for path in sorted((home() / '.gemini/antigravity-cli/conversations').glob('*.db')):
+        try:
+            meta = protobuf(agy_query(path, 'select data from trajectory_metadata_blob limit 1')[0][0])
+            workspace = unquote(urlparse(protobuf(meta[1][0])[1][0].decode()).path)
+            start = datetime.fromtimestamp(protobuf(meta[2][0])[1][0], timezone.utc)
+        except (sqlite3.Error, IndexError, KeyError, TypeError, ValueError, UnicodeDecodeError):
+            continue
+        found.append({'id': path.stem, 'parent': None, 'cwd': workspace, 'start': start, 'path': path})
+    return found
+
+
+def agy_rows(path):
+    """One row per model call in gen_metadata: field 1 holds the call's metadata and its field 4 the usage.
+
+    The usage fields are exa.codeium_common_pb.ModelUsageStats, numbered as the
+    descriptor in the agy binary gives them: input 2, output 3, cache write 4, cache read 5.
+    """
+    rows = []
+    try:
+        calls = agy_query(path, 'select idx, data from gen_metadata order by idx')
+    except sqlite3.Error:
+        return rows
+    for idx, data in calls:
+        try:
+            usage = protobuf(protobuf(protobuf(data)[1][0])[4][0])
+        except (IndexError, KeyError, TypeError, ValueError):
+            continue
+
+        def get(field):
+            value = usage.get(field, [0])[0]
+            return value if isinstance(value, int) else 0
+        tokens = {'input_tokens': get(2) + get(4) + get(5), 'cached_input_tokens': get(5), 'output_tokens': get(3)}
+        rows.append((tokens, f'{path}#gen_metadata/{idx}'))
+    return rows
+
+
+def worker_usage(workers, exclude=()):
+    """Match each worker to the session its CLI wrote and read that session's usage.
+
+    exclude lists the coordinator's own session ids, which share a folder with
+    a worker started on --worktree current.
+    """
+    pending = [w for w in workers if not w['reason']]
+    times = [parse_time(w['requested']) for w in pending]
+    pools = {'codex': None, 'agy': None}
+    taken = set()
+    for w in sorted(pending, key=lambda w: parse_time(w['requested'])):
+        if not w['cwd']:
+            w['reason'] = f'the worktree {w["worktree"]} names no folder'
+            continue
+        if w['cli'] == 'codex':
+            pools['codex'] = pools['codex'] if pools['codex'] is not None else codex_sessions(min(times), max(times))
+            pool, read = pools['codex'], codex_rows
+        elif w['cli'] == 'agy':
+            pools['agy'] = pools['agy'] if pools['agy'] is not None else agy_sessions()
+            pool, read = pools['agy'], agy_rows
+        elif w['cli'] == 'claude':
+            pool = [s for s in claude_sessions(w['cwd']) if s['id'] not in exclude]
+            read = None
+        else:
+            w['reason'] = f'no usage reader for {w["cli"]}'
+            continue
+        requested = parse_time(w['requested'])
+        until = parse_time(w['answered'] or w['requested']) + START_WINDOW
+        folder = os.path.realpath(w['cwd'])
+        found = [s for s in pool if not s['parent'] and s['path'] not in taken and os.path.realpath(s['cwd']) == folder
+                 and requested - TIME_SLACK <= s['start'] <= until]
+        if not found:
+            w['reason'] = f'no {w["cli"]} session in {w["cwd"]} started between {requested:%Y-%m-%dT%H:%M:%S}Z and {until:%H:%M:%S}Z'
+            continue
+        session = min(found, key=lambda s: s['start'])
+        taken.add(session['path'])
+        w['matched'] = True
+        if read is None:
+            files = [session['path'], *sorted((session['path'].parent / session['id'] / 'subagents').glob('*.jsonl'))]
+            usage = claude_rows(files)
+        else:
+            # Codex keeps a worker's own subagents in rollouts that name it as their parent.
+            family, files = {session['id']}, [session['path']]
+            for child in sorted(pool, key=lambda s: s['start']):
+                if child['parent'] in family:
+                    family.add(child['id'])
+                    files.append(child['path'])
+            usage = [row for path in files for row in read(path)]
+        w['files'] = [str(f) for f in files]
+        w['rows'] = [{'source': 'worker', 'seat': w['seat'], 'phase': w['phase'], **tokens, 'origin': origin}
+                     for tokens, origin in usage]
+        if not usage:
+            w['reason'] = f'{w["cli"]} recorded no token usage in {session["path"]}'
+    for w in workers:
+        if w['reason']:
+            w['rows'] = [{'source': 'worker', 'seat': w['seat'], 'phase': w['phase'], 'input_tokens': None,
+                          'cached_input_tokens': None, 'output_tokens': None, 'origin': f'{UNMEASURED}: {w["reason"]}'}]
+    return workers
+
+
+def session_workers(transcripts, session, cwd, exclude=()):
+    """The workers a session started, each with its usage rows or the reason it reads 미측정."""
+    return worker_usage(started_workers(transcript_text(transcripts), session, cwd), exclude)
 
 
 # --- table ------------------------------------------------------------------
@@ -467,7 +960,9 @@ def snapshot_transcripts(run_dir, session):
         (target / 'subagents').mkdir(parents=True)
         shutil.copy2(found[0], target / 'main.jsonl')
         for path in found[1:]:
-            shutil.copy2(path, target / 'subagents' / path.name)
+            for copy in (path, path.with_name(path.stem + '.meta.json')):
+                if copy.is_file():
+                    shutil.copy2(copy, target / 'subagents' / copy.name)
     if not (target / 'main.jsonl').is_file():
         return []
     return [target / 'main.jsonl', *sorted((target / 'subagents').glob('*.jsonl'))]
@@ -493,13 +988,51 @@ def summarize(run_dir):
            'in_scratchpad': bool(SCRATCHPAD.search(run['product']))}
     transcripts = snapshot_transcripts(run_dir, first['session_id']) if launches else []
     row['session'] = analyze(transcripts, case['verification'], run['hstack']) if transcripts else None
+    row['workers'] = session_workers(transcripts, row['session'], run['product'],
+                                     {entry['session_id'] for entry in launches}) if row['session'] else None
     return row
+
+
+def phase_totals(rows):
+    """Input plus output tokens per phase, over the rows that have a number."""
+    totals = dict.fromkeys(PHASES, 0)
+    for r in rows:
+        if r['input_tokens'] is not None:
+            totals[r['phase']] += r['input_tokens'] + r['output_tokens']
+    return totals
+
+
+def phases_cell(totals):
+    return '; '.join(f'{phase} {n:,}' for phase, n in totals.items())
+
+
+def usage_cells(s, workers):
+    """The phase, worker and share columns. A missing number reads 미측정 and names its source."""
+    session = phase_totals(s['rows'])
+    unmeasured = [f'{w["role"]} {w["seat"] or ""}'.strip() for w in workers if w['reason']]
+    note = f' ({UNMEASURED}: {", ".join(unmeasured)})' if unmeasured else ''
+    measured = [r for w in workers for r in w['rows'] if r['input_tokens'] is not None]
+    worker = phase_totals(measured)
+    if not workers:
+        worker_cell = 'no workers'
+    elif measured:
+        worker_cell = phases_cell(worker) + note
+    else:
+        worker_cell = f'{UNMEASURED}: {", ".join(unmeasured)}'
+    total = sum(session.values()) + sum(worker.values())
+    shares = {p: session[p] + worker[p] for p in ('review', 'verification')}
+    share = (f'review {shares["review"] / total:.0%}, verification {shares["verification"] / total:.0%}{note}'
+             if total else UNMEASURED + note)
+    matched = sum(w['matched'] for w in workers)
+    return {'session_phases': phases_cell(session) if s['rows'] else f'{UNMEASURED}: no API usage in the transcripts',
+            'worker_phases': worker_cell, 'workers': f'{matched}/{len(workers) - matched}', 'share': share}
 
 
 def describe(row):
     s = row['session']
     if s is None:
-        return dict.fromkeys(('verification', 'reviews', 'time', 'tokens', 'cost', 'pinned', 'interruptions'), 'not run')
+        return dict.fromkeys(('verification', 'reviews', 'time', 'tokens', 'cost', 'pinned', 'interruptions',
+                              'session_phases', 'worker_phases', 'workers', 'share'), 'not run')
     ran = [f'{label} {v["passed"]}/{v["runs"]}' for label, v in s['verification'].items() if v['runs']]
     calls = s['review_calls']
     reviews = [f'Agent {k} {v}' for k, v in sorted(calls['agent'].items())]
@@ -513,7 +1046,8 @@ def describe(row):
             'tokens': f'{sum(tokens.values()):,} (output {tokens["output_tokens"]:,})' if tokens else UNMEASURED,
             'cost': f'{s["cost_usd"]} USD' if s['cost_usd'] is not None else UNMEASURED,
             'pinned': 'yes' if s['hstack_pinned'] else 'no: ' + (', '.join(s['hstack_base_dirs']) or 'no hstack skill loaded'),
-            'interruptions': str(s['interruptions'])}
+            'interruptions': str(s['interruptions']),
+            **usage_cells(s, row.get('workers') or [])}
 
 
 def mismatches(rows):
@@ -534,8 +1068,9 @@ def mismatches(rows):
 
 
 HEADER = ('Case', 'Arm', 'Verification run (passed/runs)', 'Extra review calls', 'Decisions changed',
-          'Missed regressions', 'Grade', 'Repro to verified', 'Tokens (main + subagents)', 'Cost',
-          'Interruptions', 'Resumes', 'hstack pinned')
+          'Missed regressions', 'Grade', 'Repro to verified', 'Tokens (main + subagents)',
+          'Main + subagent tokens by phase', 'Worker tokens by phase', 'Workers matched/unmatched',
+          'Review and verification share of run tokens', 'Cost', 'Interruptions', 'Resumes', 'hstack pinned')
 
 
 def table(run_dirs):
@@ -546,7 +1081,8 @@ def table(run_dirs):
         missed = 'not run' if row['missed_regressions'] is None else ', '.join(row['missed_regressions']) or '0'
         resumes = str(row['resumes']) if row['launches'] else 'not run'
         cells = (row['case'], row['arm'], d['verification'], d['reviews'], row['decisions_changed'], missed, row['grade'],
-                 d['time'], d['tokens'], d['cost'], d['interruptions'], resumes, d['pinned'])
+                 d['time'], d['tokens'], d['session_phases'], d['worker_phases'], d['workers'], d['share'],
+                 d['cost'], d['interruptions'], resumes, d['pinned'])
         lines.append('| ' + ' | '.join(str(c).replace('|', '\\|').replace('\n', ' ') for c in cells) + ' |')
     problems = mismatches(rows)
     if problems:

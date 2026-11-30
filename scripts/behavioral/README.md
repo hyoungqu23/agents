@@ -285,24 +285,103 @@ when its tool result is not an error. Extra review calls count `Agent` calls,
 `hstack_seats.py start` by role, direct `orca orchestration worker-start` calls, and
 opened `arena`, `interrogate`, `show-me-your-work` and `swarm` skills. Repro to verified
 is the time from the first matching call to the last passing one. Tokens add each
-API message once across the main transcript and its subagent transcripts. hstack
-pinned is `yes` when every hstack skill the session loaded came from the run's own
-copy, read from the transcript's `Base directory for this skill:` lines. Below the
-table, `table` lists every condition that differs between the arms of a case.
+API message once across the main transcript and its subagent transcripts. The two
+phase columns split those tokens, and the tokens of the Orca workers the session
+started, into `review`, `verification`, `implementation` and `other`. Workers
+matched/unmatched counts the workers whose session was found and the workers that
+read `미측정`. The share column divides review tokens and verification tokens by every
+measured token of the run, workers included. hstack pinned is `yes` when every
+hstack skill the session loaded came from the run's own copy, read from the
+transcript's `Base directory for this skill:` lines. Below the table, `table` lists
+every condition that differs between the arms of a case.
 
 A run with no launch or no transcript reads `not run`, and a missing grade reads
-`not run`. A value the transcript does not give reads `미측정`. Neither is a pass.
+`not run`. A value the transcript does not give reads `미측정`. Neither is a pass. A
+phase or share cell that lacks a worker's tokens names that worker after `미측정:`.
+
+### Token usage by phase
+
+`table.json` keeps every token-bearing unit as one row with `source` (`main`,
+`subagent` or `worker`), `seat`, `phase`, `input_tokens`, `cached_input_tokens`,
+`output_tokens` and `origin`, the file and the message or event the numbers came from.
+`input_tokens` includes cached input, as Codex counts it. For Claude Code it is
+`input_tokens + cache_creation_input_tokens + cache_read_input_tokens`. The cells show
+input plus output tokens per phase, so cache reads of a long context dominate them.
+A worker without numbers has one row with empty token fields, and its `origin` says why.
+
+| Source | Where `table` reads it | One row per |
+| --- | --- | --- |
+| Main session and subagents | The session transcript and its `subagents/*.jsonl`, copied into `<run>/transcripts/` | API message, counted once by its id |
+| `claude` worker | `~/.claude/projects/<worker folder with every other character as ->/*.jsonl` and its subagents | API message, counted once by its id |
+| `codex` worker | `sessions/YYYY/MM/DD/rollout-*.jsonl` and `archived_sessions/` under `~/.codex`, `$CODEX_HOME`, `$ORCA_CODEX_HOME` and `~/Library/Application Support/orca/codex-accounts/*/home` | Rollout. Its `total_token_usage` is cumulative, so the last `token_count` event counts. Rollouts that name the worker's rollout as `parent_thread_id` count too |
+| `agy` worker | `~/.gemini/antigravity-cli/conversations/<id>.db`, opened read-only and immutable | Model call in `gen_metadata` |
+
+The workers come from the run records that `hstack_seats.py start` writes, in
+`~/.local/state/hm2/hstack/runs/` or at any `.json` path the session names. A seat
+belongs to the session when its request, task or dispatch id appears in the session's
+transcripts and it was requested while the session ran. Its folder is the
+`workspace` in Orca's start receipt, else its `path:` worktree, else the product for
+`current`. It matches the earliest unused session of its CLI in that folder that
+started between 10 seconds before the request and 5 minutes after the answer. A
+start call that no record explains and a direct `orca orchestration worker-start`
+are listed as unmatched workers.
+
+agy keeps usage in protobuf. The field numbers come from the
+`exa.codeium_common_pb.ModelUsageStats` descriptor inside the agy binary: input 2,
+output 3, cache write 4 and cache read 5. The same descriptors give
+`CortexStepGeneratorMetadata.chat_model` as field 1 and `ChatModelMetadata.usage` as
+field 4, the path `table` reads in each `gen_metadata` row. The
+conversation's folder and start time are fields 1.1 and 2 of
+`trajectory_metadata_blob`, read from real files, not from a descriptor.
+
+A worker takes the phase of its role.
+
+| Role | Phase |
+| --- | --- |
+| `interrogate reviewers`, `arena cross-judge pool` | review |
+| `arena runners`, `feature, refactoring`, `bug-fix`, `perf-issue`, `hillclimb` | implementation |
+| `swarm workers` | From its task title: review words, then verification words, then implementation words, else other |
+| `judgment and prose` and any other role | other |
+
+A Claude Code API message takes the phase of the first rule below that matches one
+of its tool calls. A call made inside a REPL script belongs to the message that wrote
+the script. A Bash command is matched with its heredoc bodies removed. A subagent
+message that matches no rule takes the phase of the `Agent` call that started the
+subagent, read from the subagent's `.meta.json`. `PHASE_RULES` in
+`hstack_compare.py` is this table, and a unit test keeps the two in step.
+
+| Phase | Rule | Tool calls |
+| --- | --- | --- |
+| review | starts a review seat | Bash `hstack_seats.py start --role` with `interrogate reviewers` or `arena cross-judge pool`. Under Orca the `show-me-your-work` cross-model review starts this way |
+| review | opens arena or interrogate | `Skill` or `Read` of the `arena` or `interrogate` skill |
+| review | asks an agent for a review | `Agent` whose type or description says review, second opinion, cross-check, 리뷰 or 검토 |
+| verification | runs a check the case's verification patterns name | Any call that matches the case's `verification` patterns |
+| verification | runs tests or the product | Bash that starts `node --test`, `npm test`, `pnpm test`, `yarn test`, `jest`, `vitest`, `pytest`, `playwright`, `python -m unittest` or `orca browser` |
+| implementation | edits a file | `Edit`, `MultiEdit`, `Write` or `NotebookEdit` |
+| implementation | edits a file from the shell | Bash with `apply_patch`, `sed -i`, `perl -i`, `git apply`, `patch -p`, or a redirect into a file outside a temp folder |
+| other | Anything else | Reading, planning, orchestration, or a message with no tool call |
 
 ### Limits
 
-- Orca workers are separate sessions. Their tokens are not in the table.
+- A phase comes from the tool calls of one API message. A message that edits a file
+  and runs the tests is verification. Reading code for a review in the main session is
+  other, and so is a typecheck or lint run.
+- An `Agent` prompt is not matched. Kickoff templates mention review in passing, so a
+  prompt match would make every subagent a reviewer.
+- A worker's phase comes from its role, so a reviewer that runs the tests counts as review.
+- Matching by folder and start time picks the wrong session when another session of
+  the same CLI starts in the same folder inside the window.
+- agy usage follows an undocumented format. When agy changes it, its workers read
+  `미측정` with the reason. Conversations that an agy worker starts are not added.
+- `table` reads worker files where each CLI keeps them. It copies only the
+  coordinator's transcripts into the run directory.
 - Claude Code transcripts carry no cost, so the cost column reads `미측정`.
 - An Orca worker on a `claude` seat starts with your own Claude Code configuration,
   so it loads the installed hstack. Its spec and `worker.md` path come from the run's copy.
 - A pattern match shows that a command ran. Read the transcript before you accept
   that it checked the reported behavior.
-- `scripts/tests/test_hstack_compare.py` feeds the tool synthetic transcripts. It tests
-  the tool, not model behavior.
+- `scripts/tests/test_hstack_compare.py` feeds the tool synthetic transcripts and
+  session files. It tests the tool, not model behavior.
 
 ### Add a case
 
