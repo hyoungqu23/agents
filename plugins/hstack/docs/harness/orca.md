@@ -70,7 +70,7 @@ Every step that verifies or reproduces a behavior writes one record per behavior
 Try these in order for the behavior you change or reproduce:
 
 1. The repo's own path for this behavior: a `verify-*` project skill, found as Project skills says, or an E2E spec, CLI invocation or test script that the repo already names in its package scripts, Makefile, README or CI workflow. Run it. Reading it is not running it. The path is `project`.
-2. When the repo has no such path, use `build:dogfood` when the session lists that skill. Otherwise use a public tool that fits the program: browser automation for a web UI, a shell or PTY run for a CLI, and HTTP requests for a service. Check a CLI by its exit code, its output and the files it writes. The path is `public-tool`.
+2. When the repo has no such path, use a public tool that fits the program: browser automation for a web UI, a shell or PTY run for a CLI, and HTTP requests for a service. Check a CLI by its exit code, its output and the files it writes. The path is `public-tool`. Run `build:dogfood` only when the user asks for QA or dogfood.
 3. When no path can run because of the environment, a permission or the data, the path is `none` and the verdict is `UNVERIFIED`. Report each path you tried, the condition that blocked it and the behaviors left unconfirmed.
 
 A path counts only when it runs the behavior where its user meets it: the screen for a UI, the command for a CLI, the request for a service. A passing typecheck, lint or unit test is not a UI or CLI verification. Report those checks beside the record. They never change its verdict.
