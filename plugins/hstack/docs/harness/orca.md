@@ -39,6 +39,32 @@ else
 fi
 ```
 
+## Following the repo's conventions
+
+### Which example to copy
+
+An implementer copies the nearest example. When that example disagrees with the repo's current convention, follow the convention. Such a disagreement is a deprecated API, a pattern that a lint rule or the repo's agent instructions forbid, or a legacy wrapper that newer code skips.
+
+1. Find the currently supported API or a representative call site. Look in recent commits to the same kind of code, the repo's agent instructions, the lint configuration and the package's public exports.
+2. Write the change against it.
+3. In the report, give the `file:line` of the call site you copied and of the rule that makes it current. When a recent commit is the evidence, give its SHA.
+
+Leave legacy code outside the change's scope as it is.
+
+| pstack | Here |
+| --- | --- |
+| `poteto-mode`'s Migrate Callers Then Delete Legacy APIs, "Migrate and delete in one wave." | It applies to an API that this change adds or reshapes. Following an API that already exists does not make the old API's other callers part of the change |
+
+### Mistakes that repeat
+
+When the same cause makes a mistake in two different tasks, run `/hstack:correct` on that cause. Do not add another instruction to a review, a skill or a prompt. Several comments in one review count as one task. `correct` fixes the mistake class at the highest level that works: the code's structure, then types, then a lint or CI check whose error names the fix, then a test, and docs last.
+
+| pstack | Here |
+| --- | --- |
+| `correct`'s "A class counts once it has happened twice." | Twice means two different tasks. Several comments in one review count once |
+| `correct`'s "Prove each new check fails on a real past mistake." | Also show that it passes on the allowed normal case. Paste both outputs |
+| `reflect`'s "What a lint, script or check could enforce goes to the backlog, not into prose." | When its cause made the same mistake in two different tasks, run `/hstack:correct` instead |
+
 ## Skills that are not installed
 
 `make-bot-ui`, `statechart`, `create-formal-verification-skill` and `maintain-formal-verification-skill` are not part of hstack. Where a skill offers or calls one of them, say that hstack does not include it and continue without it.
