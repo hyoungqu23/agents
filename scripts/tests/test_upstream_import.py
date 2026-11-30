@@ -117,6 +117,33 @@ class ImportFixture(unittest.TestCase):
 
 
 class SyncTests(ImportFixture):
+    def test_symlink_stays_unclassified_until_explicitly_skipped(self):
+        link = self.pack / 'alias'
+        link.symlink_to('README.md')
+        self.commit('add symlink')
+        upstream = 'vendor/pack/alias'
+        report = import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.assertEqual(report['unclassified'], [upstream])
+        self.assertIn(f'{upstream}: upstream file is not classified in the lock', self.problems())
+        self.assertFalse((self.plugin / 'alias').exists())
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append('alias')
+        import_upstream.write_lock(self.plugin, lock)
+        import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(self.entries()[upstream]['status'], 'skipped')
+        self.assertEqual(self.problems(), [])
+
+    def test_existing_import_becoming_symlink_preserves_previous_import(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        target = self.pack / 'README.md'
+        target.unlink()
+        target.symlink_to('skills/beta/SKILL.md')
+        self.commit('change imported file into symlink')
+        report = import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(report['changed_to_symlink'], ['README.md'])
+        self.assertIn('vendor/pack/README.md: a symbolic link must be skipped', self.problems())
+        self.assertEqual((self.plugin / 'UPSTREAM-README.md').read_text(), 'upstream readme\n')
+
     def test_first_import_places_files_and_records_them(self):
         report = import_upstream.sync(self.plugin, self.source, accept_new=True)
         self.assertEqual(len(report['new']), 6)
@@ -633,6 +660,26 @@ class SyncPullRequestTests(ImportFixture):
 
     def prepare(self):
         return sync_upstream_pr.prepare(self.repo, self.plugin, self.source, '2026-02-03')
+
+    def test_pr_marks_new_symlinks_for_skip(self):
+        (self.pack / 'example-link').symlink_to('README.md')
+        self.write(self.pack / 'ordinary.md', 'new file')
+        self.commit('add a link and a regular file')
+
+        lines = self.prepare().splitlines()
+        self.assertIn('- `example-link` — 새 심볼릭 링크. 잠금 파일의 `skip`에 등록하세요.', lines)
+        self.assertIn('- `ordinary.md`', lines)
+
+    def test_pr_reports_link_transition_and_includes_other_updates(self):
+        original = self.pack / 'README.md'
+        original.unlink()
+        original.symlink_to('skills/beta/SKILL.md')
+        self.write(self.pack / 'agents/helper.md', 'updated helper')
+        self.commit('change file type and update helper')
+        body = self.prepare()
+        self.assertIn('심볼릭 링크로 바뀐 파일 (수동 분류)\n\n- `README.md`', body)
+        self.assertEqual((self.plugin / 'UPSTREAM-README.md').read_text(), 'upstream readme\n')
+        self.assertEqual((self.plugin / 'upstream-agents/helper.md').read_text(), 'updated helper')
 
     def test_change_outside_the_imported_folder_prepares_nothing(self):
         self.write(self.source / 'elsewhere/SKILL.md', 'changed outside the pack\n')
