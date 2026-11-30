@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/cursor/plugins",
-  "commit": "aaeb0ea3a0584995aa8f55ce44c6c5259414b896",
-  "version": "0.15.46",
+  "commit": "4d5593ed7f5d978ab643800443aad3d8c131d289",
+  "version": "0.15.49",
   "version_file": "plugin.json",
   "upstream_root": "harness/pstack/claude-code",
   "skip": [
@@ -28,7 +28,7 @@
     {
       "upstream": "harness/pstack/claude-code/.claude-plugin/plugin.json",
       "status": "skipped",
-      "upstream_blob": "fce40ca89885495288a48db1531061f65a21d240"
+      "upstream_blob": "cab24a3db9672fc65fd4ebd49b323bbfd54ca84b"
     },
     {
       "upstream": "harness/pstack/claude-code/LICENSE",
@@ -39,7 +39,7 @@
     {
       "upstream": "harness/pstack/claude-code/README.md",
       "status": "verbatim",
-      "upstream_blob": "d505dc809601e942cc093d48de0be1c9a828c020",
+      "upstream_blob": "ac79b1fe819f0c54795d10efe29e29169013ae49",
       "path": "UPSTREAM-README.md"
     },
     {
@@ -63,7 +63,7 @@
     {
       "upstream": "harness/pstack/claude-code/docs/guide/02-poteto-mode.md",
       "status": "verbatim",
-      "upstream_blob": "5b78906907a6cf73c876b0eb2ecd9f0b3a7ffe33",
+      "upstream_blob": "665f935ca675f29dcec6afef5d88dd7c59599caa",
       "path": "docs/guide/02-poteto-mode.md"
     },
     {
@@ -87,7 +87,7 @@
     {
       "upstream": "harness/pstack/claude-code/docs/guide/06-verify-and-ship.md",
       "status": "verbatim",
-      "upstream_blob": "8ee5ca6c5b0043244a9f1795d09fb071d5f91908",
+      "upstream_blob": "13d05372c84ca815eaedb213527cbeb3fb79342b",
       "path": "docs/guide/06-verify-and-ship.md"
     },
     {
@@ -159,7 +159,7 @@
     {
       "upstream": "harness/pstack/claude-code/plugin.json",
       "status": "skipped",
-      "upstream_blob": "fce40ca89885495288a48db1531061f65a21d240"
+      "upstream_blob": "cab24a3db9672fc65fd4ebd49b323bbfd54ca84b"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/architect/SKILL.md",
@@ -302,9 +302,9 @@
     {
       "upstream": "harness/pstack/claude-code/skills/poteto-help/SKILL.md",
       "status": "injected",
-      "upstream_blob": "180cd0868aea39150a5d317a222496e84a5484c8",
+      "upstream_blob": "1d42ed3de9c1c483fe7b5fa9f8e20a19d31a1abd",
       "path": "skills/poteto-help/SKILL.md",
-      "applied_blob": "865822cf83d58befb127dede30563c38b02aab65"
+      "applied_blob": "0a821104e68f63bddf3ad1b3f3972f0422ac4974"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/poteto-help/references/prompting.md",
@@ -762,12 +762,12 @@
     {
       "upstream": "harness/pstack/claude-code/skills/statechart/SKILL.md",
       "status": "skipped",
-      "upstream_blob": "18d653a810dfbb3ea35a6ed88bcfe8cb84f0a893"
+      "upstream_blob": "dbc7446a8221132d063f1b5d5df8b24817c03c61"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/statechart/references/render.md",
       "status": "skipped",
-      "upstream_blob": "5ef0519d6f7ae97ef7befceaf174f94f52dd42f5"
+      "upstream_blob": "aaa98d6cd913def0489a92fe5f80782a3d577e26"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/statechart/scripts/backends/cfg.ts",
@@ -850,6 +850,116 @@
       "upstream_blob": "014d7c35049a8786359264cb4489c0c5e0a7ff1d"
     },
     {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/Extract.lean",
+      "status": "skipped",
+      "upstream_blob": "50927e7fd6a96a74e28ebca93eca47d37c099e8d"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/backends/lemma-chart.ts",
+      "status": "skipped",
+      "upstream_blob": "119d1b509f36c4a71831c12b1b3f9427bfb70b36"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/backends/mermaid.ts",
+      "status": "skipped",
+      "upstream_blob": "2e1b8cf4378c1957128b2f4e50c2df5e59eac07b"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/backends/proof-chart.ts",
+      "status": "skipped",
+      "upstream_blob": "d29ab5c701fed5f6333929e673773701dfe98396"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/backends/report.ts",
+      "status": "skipped",
+      "upstream_blob": "338bfdd981710126a8c241b28d774451d5e9a1fb"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/frontends/facts.ts",
+      "status": "skipped",
+      "upstream_blob": "bc926dc4df2e532a4612fd13622a5735e6d95541"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/frontends/view.ts",
+      "status": "skipped",
+      "upstream_blob": "3789ad7c181b381ec6726ea12be261ed58e06d61"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/ir.ts",
+      "status": "skipped",
+      "upstream_blob": "8fb9e1c6acbca4dd9e7281e5cdfd4a194633003d"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/passes/attribute.ts",
+      "status": "skipped",
+      "upstream_blob": "6df20d03cd2c3e676615dd70eaf6c21888e78777"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/passes/blocks.ts",
+      "status": "skipped",
+      "upstream_blob": "85c29432099ed35b3bef8c041b4f419b782e37ae"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/passes/budget.ts",
+      "status": "skipped",
+      "upstream_blob": "baad0230718c212f33410ea437119ab22838d471"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/passes/check.ts",
+      "status": "skipped",
+      "upstream_blob": "86c2fa7c05f7964b0d226f8768b3cddd5eb04c1c"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/passes/contract.ts",
+      "status": "skipped",
+      "upstream_blob": "554ea1cdc59b6063c968f14fdef2ca3623843613"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/passes/fold.ts",
+      "status": "skipped",
+      "upstream_blob": "9d16bfb38596fb6b941eb590fe0bf7c091e4a74e"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/passes/inline.ts",
+      "status": "skipped",
+      "upstream_blob": "7abfcb0eb6500e8734ce8b4cc9efb3398e3e2109"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/passes/mark.ts",
+      "status": "skipped",
+      "upstream_blob": "24fd520fab22c5632877c76b375cd2c0cc8dea4f"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/passes/reduce.ts",
+      "status": "skipped",
+      "upstream_blob": "760d8ed7e93781a723945191d560485abfddd9e2"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/passes/trust.ts",
+      "status": "skipped",
+      "upstream_blob": "ebd109de18b7465cfe33b756509378b82d3dbd9b"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/passes/view-lemmas.ts",
+      "status": "skipped",
+      "upstream_blob": "92e0b1d96aaa28395387db32b20e6c57505e9218"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/pipeline.ts",
+      "status": "skipped",
+      "upstream_blob": "ac791a1a0f22cf2634c066b1bed2641d669ef6b3"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/run.ts",
+      "status": "skipped",
+      "upstream_blob": "447ba24ec57571eb7f53fe7f61c46ccdc514fa8a"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/lean/toolchain.ts",
+      "status": "skipped",
+      "upstream_blob": "509cf3e92114417c5012d18efbb92519806aedc9"
+    },
+    {
       "upstream": "harness/pstack/claude-code/skills/statechart/scripts/package.json",
       "status": "skipped",
       "upstream_blob": "16bd68507bac879f00d9efb90f6a5df689dbbd3a"
@@ -912,7 +1022,7 @@
     {
       "upstream": "harness/pstack/claude-code/skills/statechart/scripts/statechart.ts",
       "status": "skipped",
-      "upstream_blob": "43ee983edfa7b1fa76ddab07e0e99cba897373b9"
+      "upstream_blob": "7ca45e769b782fb0022feca4935d59d0a9768826"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/ConfigOracle.java",
@@ -2770,6 +2880,336 @@
       "upstream_blob": "82497246cf25f2f11892c1ecca2a7a33cf36ef75"
     },
     {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-attribute.test.ts",
+      "status": "skipped",
+      "upstream_blob": "c515862b239757e1d3553bb053874485c0855b16"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-cli.test.ts",
+      "status": "skipped",
+      "upstream_blob": "f8d801283a3d9bfd49d3a0bcb8c96e3bcd2e8893"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/BranchFold.lean",
+      "status": "skipped",
+      "upstream_blob": "88c1992bb8abb683986f6db3426c2615fea89d5c"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/expected.exit",
+      "status": "skipped",
+      "upstream_blob": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/facts.json",
+      "status": "skipped",
+      "upstream_blob": "2f5eebbf8878871aef8a4d531cb80dc038deb0b2"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/lemmas.mmd",
+      "status": "skipped",
+      "upstream_blob": "c600049829fc2129efb38e3e60ff2fa2cc14c52f"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/proof.mmd",
+      "status": "skipped",
+      "upstream_blob": "8a619d8645e3e01e0245abd5efc44d7c3d5d8e8c"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/BranchFold/report.md",
+      "status": "skipped",
+      "upstream_blob": "a657cc3d4c239877c5b4ca4db818c7bed9727738"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/Clean.lean",
+      "status": "skipped",
+      "upstream_blob": "ea034d5c39470c286deb7f8a558f69637d9a9d34"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/expected.exit",
+      "status": "skipped",
+      "upstream_blob": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/facts.json",
+      "status": "skipped",
+      "upstream_blob": "4f44a0ffdb405d06588fd4df45380ace929dc4e7"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/lemmas.mmd",
+      "status": "skipped",
+      "upstream_blob": "c648087a504c082fe085d65d757fe5d09f0b03e6"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/proof.mmd",
+      "status": "skipped",
+      "upstream_blob": "921e55f950e71288a2b660cca7e6dcfbef4191ff"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Clean/report.md",
+      "status": "skipped",
+      "upstream_blob": "ebac96d2f7c5a4123ecaa6bf29fb0a7345a5ba48"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/CustomAxiom.lean",
+      "status": "skipped",
+      "upstream_blob": "691f0faa4a8a1af4b8d1b8beda5bbff1712d190e"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/expected.exit",
+      "status": "skipped",
+      "upstream_blob": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/facts.json",
+      "status": "skipped",
+      "upstream_blob": "fac5ce376f8c2d8294cd367a1b3a2b85782b86fa"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/lemmas.mmd",
+      "status": "skipped",
+      "upstream_blob": "9b7c2108590a76b787f4441ae5ac03f881677bb3"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/proof.mmd",
+      "status": "skipped",
+      "upstream_blob": "70e0052829a6483800fb8fe80dff9c9107a56c7c"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/CustomAxiom/report.md",
+      "status": "skipped",
+      "upstream_blob": "35b3d466800d2e7ef2d010c511877dd9b87e52a1"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/EquationArms.lean",
+      "status": "skipped",
+      "upstream_blob": "15a1933149f128fc5bbd83c55d375c46cbf9384b"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/expected.exit",
+      "status": "skipped",
+      "upstream_blob": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/facts.json",
+      "status": "skipped",
+      "upstream_blob": "8a12e3d34d371686b37a5923b9ed47d6ab7b5288"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/lemmas.mmd",
+      "status": "skipped",
+      "upstream_blob": "c600049829fc2129efb38e3e60ff2fa2cc14c52f"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/proof.mmd",
+      "status": "skipped",
+      "upstream_blob": "fb4b86eb54ad06ecc7594e8a341dbcf241c0b4ff"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/EquationArms/report.md",
+      "status": "skipped",
+      "upstream_blob": "dbf242d34e0229dcb7da0032f87e7eb1e0b1e457"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/ErrorTactic.lean",
+      "status": "skipped",
+      "upstream_blob": "52915cf699a2b4db2f96be46f15a7dd307487771"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/expected.exit",
+      "status": "skipped",
+      "upstream_blob": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/facts.json",
+      "status": "skipped",
+      "upstream_blob": "deb60bb5f94f4c0ad75c2265771282b50a137fb9"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/lemmas.mmd",
+      "status": "skipped",
+      "upstream_blob": "e244031e7f3983cfaa2ba14a442d730d6fde776d"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/proof.mmd",
+      "status": "skipped",
+      "upstream_blob": "15f9e55e1b39580fce40e3e87f25475307a8d236"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/ErrorTactic/report.md",
+      "status": "skipped",
+      "upstream_blob": "f5e0508099b42f886e0e90e4e82d03a146af9b6a"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/InlineSubproof.lean",
+      "status": "skipped",
+      "upstream_blob": "39a0179688248143ab04cdce73e6ded5949b2114"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/expected.exit",
+      "status": "skipped",
+      "upstream_blob": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/facts.json",
+      "status": "skipped",
+      "upstream_blob": "9b230ac1e3aa29b09440218e8ecad3bd623e9ab4"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/lemmas.mmd",
+      "status": "skipped",
+      "upstream_blob": "c600049829fc2129efb38e3e60ff2fa2cc14c52f"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/proof.mmd",
+      "status": "skipped",
+      "upstream_blob": "0d946e8e511e958be866b891c88aa1d4b4e3040d"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/InlineSubproof/report.md",
+      "status": "skipped",
+      "upstream_blob": "fec122e6f7e558b079066f40a0965021a0f81f58"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/Mutual.lean",
+      "status": "skipped",
+      "upstream_blob": "7001ece9890ac234a2895da5832b395fc302597f"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/expected.exit",
+      "status": "skipped",
+      "upstream_blob": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/facts.json",
+      "status": "skipped",
+      "upstream_blob": "290e8bdd9d9b353a4894715b93be681f7dbdd505"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/lemmas.mmd",
+      "status": "skipped",
+      "upstream_blob": "7008f9d43d5aca2ffcc250d14e9d3eff41566d87"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/proof.mmd",
+      "status": "skipped",
+      "upstream_blob": "7c13b49c023cc6d6921f52360d23cdd6ab158015"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/Mutual/report.md",
+      "status": "skipped",
+      "upstream_blob": "0d12a0b2bb3f430640dd1735769dc7722593e18a"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/NativeDecide.lean",
+      "status": "skipped",
+      "upstream_blob": "48939498bc753e02fee07d134c7a53143c8f51fd"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/expected.exit",
+      "status": "skipped",
+      "upstream_blob": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/facts.json",
+      "status": "skipped",
+      "upstream_blob": "f276503b71b63e46ada1f1146ebc4c138f3f6169"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/lemmas.mmd",
+      "status": "skipped",
+      "upstream_blob": "b2197571f84ba8ef67ddadd75418ab4befd76eef"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/proof.mmd",
+      "status": "skipped",
+      "upstream_blob": "cf2e27616325d54a9c68aaa8da244da9b170a96c"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/NativeDecide/report.md",
+      "status": "skipped",
+      "upstream_blob": "b06a585025adcbdd101a474370231123d3957e2d"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/TermMode.lean",
+      "status": "skipped",
+      "upstream_blob": "993f94d32200c0d02eedce6315f7835b6a90ae8d"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/expected.exit",
+      "status": "skipped",
+      "upstream_blob": "573541ac9702dd3969c9bc859d2b91ec1f7e6e56"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/facts.json",
+      "status": "skipped",
+      "upstream_blob": "23a4700dc0e7dec185b9c28c22765ae02ed56c14"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/lemmas.mmd",
+      "status": "skipped",
+      "upstream_blob": "048c1146628b298edb4b35fc3322f1cd112d62de"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/TermMode/report.md",
+      "status": "skipped",
+      "upstream_blob": "43d246fc26f2ed2410a1ba6eb40cb623d3adb163"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/WithSorry.lean",
+      "status": "skipped",
+      "upstream_blob": "17e24ee6618ca23651580748531a56dc73cfc122"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/expected.exit",
+      "status": "skipped",
+      "upstream_blob": "d00491fd7e5bb6fa28c517a0bb32b8b506539d4d"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/facts.json",
+      "status": "skipped",
+      "upstream_blob": "0acc4e0fff6a41b44897b5f22e4562988e5525fd"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/lemmas.mmd",
+      "status": "skipped",
+      "upstream_blob": "b1e27da331902985b562c3e0fbda132c0c215f22"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/proof.mmd",
+      "status": "skipped",
+      "upstream_blob": "852f22b748dff3a0309f13f3e20c74bb5d7f2fe7"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-corpus/WithSorry/report.md",
+      "status": "skipped",
+      "upstream_blob": "a0690e7fae65d4f60a23d5d0c3fadb66b046dade"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-deps.test.ts",
+      "status": "skipped",
+      "upstream_blob": "ff2863fa6227245d3b90f94e0b9f70623b7cf51c"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-live.test.ts",
+      "status": "skipped",
+      "upstream_blob": "50080c5531131f9bb337076d87109980bb7b7105"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-render.test.ts",
+      "status": "skipped",
+      "upstream_blob": "a70a5c2336c06f681a88169794e444678f34d3df"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-steps.test.ts",
+      "status": "skipped",
+      "upstream_blob": "01a0f444f1d520335e6625cd2fc72c605fc951cf"
+    },
+    {
+      "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/lean-view.test.ts",
+      "status": "skipped",
+      "upstream_blob": "255c5e77e78867939f3e26bb3135ce25d98178a9"
+    },
+    {
       "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/messages.test.ts",
       "status": "skipped",
       "upstream_blob": "4e0d3c358809a2c3b17a171b3e4601f3f2790992"
@@ -2777,7 +3217,7 @@
     {
       "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/pipeline.test.ts",
       "status": "skipped",
-      "upstream_blob": "81a5056a37276e38bb4f68993378a82fb55036f5"
+      "upstream_blob": "01a76e3b39c9d29e86198a45bbf370290b523631"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/statechart/scripts/test/plain-tlc.test.ts",
@@ -2807,7 +3247,7 @@
     {
       "upstream": "harness/pstack/claude-code/skills/statechart/scripts/worker.ts",
       "status": "skipped",
-      "upstream_blob": "9559314668f6573e17db7c278d05f5776b235ebc"
+      "upstream_blob": "1d5a1a66ae7080f9ebf81b0f84718c654f4b6061"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/swarm/SKILL.md",
