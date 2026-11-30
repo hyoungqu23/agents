@@ -123,9 +123,17 @@ def body(old, new, report, version):
         '',
     ]
     # Relative to the root, the form `skip` takes.
-    lines += listing(f'분류되지 않은 새 원문 파일 (`{root}` 기준 경로)',
-                     [path.removeprefix(root.rstrip('/') + '/') for path in report['unclassified']],
-                     '없음')
+    lines += [f'### 분류되지 않은 새 원문 파일 (`{root}` 기준 경로)', '']
+    new_symlinks = set(report['new_symlinks'])
+    for path in report['unclassified']:
+        relative = path.removeprefix(root.rstrip('/') + '/')
+        item = f'- `{relative}`'
+        if path in new_symlinks:
+            item += ' — 새 심볼릭 링크. 잠금 파일의 `skip`에 등록하세요.'
+        lines.append(item)
+    if not report['unclassified']:
+        lines.append('- 없음')
+    lines.append('')
     if report['changed_to_symlink']:
         lines += listing('심볼릭 링크로 바뀐 파일 (수동 분류)', report['changed_to_symlink'], '없음')
         lines += ['기존 파일과 잠금 항목을 삭제하거나 로컬 파일로 전환하세요. '

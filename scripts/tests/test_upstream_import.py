@@ -661,6 +661,15 @@ class SyncPullRequestTests(ImportFixture):
     def prepare(self):
         return sync_upstream_pr.prepare(self.repo, self.plugin, self.source, '2026-02-03')
 
+    def test_pr_marks_new_symlinks_for_skip(self):
+        (self.pack / 'example-link').symlink_to('README.md')
+        self.write(self.pack / 'ordinary.md', 'new file')
+        self.commit('add a link and a regular file')
+
+        lines = self.prepare().splitlines()
+        self.assertIn('- `example-link` — 새 심볼릭 링크. 잠금 파일의 `skip`에 등록하세요.', lines)
+        self.assertIn('- `ordinary.md`', lines)
+
     def test_pr_reports_link_transition_and_includes_other_updates(self):
         original = self.pack / 'README.md'
         original.unlink()

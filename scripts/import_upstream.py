@@ -167,7 +167,7 @@ def sync(plugin, source, accept_new=False):
     known = {entry['upstream']: entry for entry in lock['files'] if entry.get('upstream')}
 
     report = {'updated': [], 'new': [], 'removed': [], 'unclassified': [],
-              'patched': [], 'conflicts': [], 'changed_to_symlink': []}
+              'patched': [], 'conflicts': [], 'changed_to_symlink': [], 'new_symlinks': []}
     # Resolved once: the checkout may move while this runs, and the lock must
     # name the commit the files were read from.
     commit = checked_out_commit(source)
@@ -206,6 +206,8 @@ def sync(plugin, source, accept_new=False):
                 entry = {'upstream': upstream, 'status': 'verbatim'}
             else:
                 report['unclassified'].append(upstream)
+                if mode == '120000':
+                    report['new_symlinks'].append(upstream)
                 continue
             report['new'].append(upstream)
         elif entry.get('upstream_blob') != blob:
