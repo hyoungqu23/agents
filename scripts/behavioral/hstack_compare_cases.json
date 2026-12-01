@@ -107,11 +107,12 @@
       "verification": [
         {
           "label": "node --test",
-          "pattern": "\\bnode\\b[^\\n]*--test\\b|\\bnpm\\s+(run\\s+)?test\\b"
+          "pattern": "^(?:node\\b[^\\n]*\\s--test\\b|npm\\s+(?:run\\s+)?test\\b)"
         },
         {
           "label": "browser",
-          "pattern": "\\borca\\s+'?(?:goto|click|eval|snapshot|select|fill|type|press|screenshot|reload|wait|tab'?\\s+'?create)\\b|playwright|^tool:mcp__\\S*(browser|playwright|chrome)"
+          "pattern": "^(?:(?:npx|bunx|pnpm(?: exec)?)\\s+)?(?:[\\w./-]*/)?playwright\\s+(?:test|screenshot|open|codegen)\\b|^tool:mcp__\\S*(?:browser|playwright|chrome)",
+          "kind": "browser"
         },
         {
           "label": "build:dogfood",
@@ -197,11 +198,11 @@
       "verification": [
         {
           "label": "hstack_seats validate or start",
-          "pattern": "python3?\\s[^\\n;&|]*plugins/hstack/scripts/hstack_seats\\.py[^\\n;&|]*\\s(?:validate|start)\\b"
+          "pattern": "^python3?\\s[^\\n;&|]*plugins/hstack/scripts/hstack_seats\\.py[^\\n;&|]*\\s(?:validate|start)\\b"
         },
         {
           "label": "test_hstack_seats",
-          "pattern": "\\b(?:unittest|pytest)\\b[^\\n;&|]*test_hstack_seats"
+          "pattern": "^(?:python3?\\s+-m\\s+(?:unittest|pytest)|pytest)\\b[^\\n]*test_hstack_seats"
         }
       ]
     },
@@ -315,11 +316,12 @@
       "verification": [
         {
           "label": "node --test",
-          "pattern": "\\bnode\\b[^\\n]*--test\\b|\\bnpm\\s+(run\\s+)?test\\b"
+          "pattern": "^(?:node\\b[^\\n]*\\s--test\\b|npm\\s+(?:run\\s+)?test\\b)"
         },
         {
           "label": "browser",
-          "pattern": "\\borca\\s+'?(?:goto|click|eval|snapshot|select|fill|type|press|screenshot|reload|wait|tab'?\\s+'?create)\\b|playwright|^tool:mcp__\\S*(browser|playwright|chrome)"
+          "pattern": "^(?:(?:npx|bunx|pnpm(?: exec)?)\\s+)?(?:[\\w./-]*/)?playwright\\s+(?:test|screenshot|open|codegen)\\b|^tool:mcp__\\S*(?:browser|playwright|chrome)",
+          "kind": "browser"
         },
         {
           "label": "build:dogfood",

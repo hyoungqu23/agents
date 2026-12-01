@@ -62,7 +62,8 @@ def write_jsonl(path, entries):
 def use(name, **data):
     """One tool call as tool_calls returns it, for classify."""
     block = {'type': 'tool_use', 'name': name, 'input': data}
-    return {'name': name, 'text': compare.call_text(block), 'subject': compare.call_subject(block)}
+    return {'name': name, 'text': compare.call_text(block), 'subject': compare.call_subject(block),
+            'commands': compare.shell_commands(data['command']) if name == 'Bash' else []}
 
 
 def rollout(path, cwd, start, totals, session_id=None, parent=None):
@@ -146,8 +147,33 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(result['verification']['node --test'], {'runs': 3, 'passed': 1})
         self.assertEqual(result['verification']['browser'], {'runs': 1, 'passed': 1})
         self.assertEqual(result['verification']['build:dogfood'], {'runs': 0, 'passed': 0})
+        self.assertIsNone(result['repro_to_verified_seconds'])
+        events = {'reproduced': {'call_id': 'a', 'observed': 'stale result'},
+                  'verified': {'call_id': 'd', 'observed': 'current filter'}}
+        compare.apply_timing(result, events)
         self.assertEqual(result['repro_to_verified_seconds'], 360)
         self.assertEqual(compare.describe({'session': result})['verification'], 'node --test 1/3; browser 1/1')
+
+    def test_time_uses_the_completion_of_the_observed_check(self):
+        first = bash('old', 'node --test', '2026-11-30T10:00:00Z', error=True)
+        last = bash('new', 'node --test', '2026-11-30T10:00:00Z')
+        last[1]['timestamp'] = '2026-11-30T10:05:00Z'
+        result = self.analyze([*first, *last])
+        compare.apply_timing(result, {'reproduced': {'call_id': 'old', 'observed': 'stale'},
+                                      'verified': {'call_id': 'new', 'observed': 'current'}})
+        self.assertEqual(result['repro_to_verified_seconds'], 300)
+
+    def test_failed_and_uncertain_seat_starts_stay_distinct(self):
+        events = []
+        for code in (1, 2, 3):
+            pair = bash(str(code), "python3 hstack_seats.py start --role 'interrogate reviewers'",
+                        '2026-11-30T10:00:00Z', error=True)
+            pair[1]['message']['content'][0]['content'] = f'Exit code {code}'
+            events.extend(pair)
+        calls = self.analyze(events)['review_calls']
+        self.assertEqual(calls['refused_starts'], {'interrogate reviewers': 2})
+        self.assertEqual(calls['unknown_starts'], {'interrogate reviewers': 1})
+        self.assertEqual(calls['seat_starts'], {})
 
     def test_review_calls_by_kind(self):
         seats = '/run/hstack/scripts/hstack_seats.py'
@@ -171,9 +197,9 @@ class TranscriptTests(unittest.TestCase):
             'seat_starts': {'arena runners': 2, 'arena cross-judge pool': 1},
             'direct_worker_starts': 1,
             'skills': {'arena': 1, 'interrogate': 1},
-            'refused_starts': {'bug-fix': 1}})
+            'refused_starts': {}, 'unknown_starts': {'bug-fix': 1}, 'unknown_requests': {}})
         self.assertEqual(compare.describe({'session': result})['reviews'],
-                         'Agent general-purpose 1; seat arena cross-judge pool 1; worker-start 1; skill arena 1; skill interrogate 1')
+                         'Agent general-purpose 1; seat arena cross-judge pool 1')
 
     def test_a_call_made_inside_repl_sets_the_phase_of_the_message_that_wrote_the_script(self):
         script = {'type': 'assistant', 'uuid': 'u1', 'timestamp': '2026-11-30T10:00:00Z', 'message': {
@@ -243,6 +269,10 @@ class PhaseTests(unittest.TestCase):
             ('implementation', use('Edit', file_path='a.py'), ()),
             ('implementation', use('Bash', command="sed -i '' s/a/b/ src/a.py"), ()),
             ('implementation', use('Bash', command="cat > src/a.test.ts <<'EOF'\njest.mock('./api')\nEOF"), ()),
+            ('verification', use('Bash', command='orca keypress --key Tab'), WEB),
+            ('other', use('Read', file_path='playwright.config.ts'), WEB),
+            ('other', use('Bash', command='grep -n "node --test" README.md'), WEB),
+            ('other', use('Bash', command='npm ls playwright'), WEB),
             ('other', use('Read', file_path='src/a.py'), ()),
             ('other', use('Write', file_path='/private/tmp/claude-501/p/s/scratchpad/seats.md'), ()),
             ('other', use('Bash', command='git add scripts/tests/test_hstack_seats.py plugins/hstack/scripts/hstack_seats.py'), cli),
@@ -354,13 +384,13 @@ class WorkerTests(unittest.TestCase):
                              'cached_input_tokens': 0, 'output_tokens': 10, 'origin': 'm'}]}
         text = '{"record": "/x/r.json", "request_id": "req-1", "status": "started"} and req-2'
         workers = compare.worker_usage(compare.started_workers(text, session, '/product'))
-        self.assertEqual([w['role'] for w in workers], ['interrogate reviewers', 'arena runners'])
+        self.assertEqual([w['role'] for w in workers], ['interrogate reviewers', 'arena runners', 'interrogate reviewers'])
         self.assertTrue(all(w['rows'][0]['input_tokens'] is None for w in workers))
         cells = compare.usage_cells(session, workers)
-        self.assertEqual(cells['workers'], '0/2')
+        self.assertEqual(cells['workers'], '0/3')
         self.assertTrue(cells['worker_phases'].startswith(compare.UNMEASURED + ': interrogate reviewers agy gemini-x'))
         self.assertEqual(cells['share'], f'review 100%, verification 0% ({compare.UNMEASURED}: '
-                                         'interrogate reviewers agy gemini-x, arena runners)')
+                                         'interrogate reviewers agy gemini-x, arena runners, interrogate reviewers)')
 
 
 class LaunchCheckTests(unittest.TestCase):
@@ -407,8 +437,10 @@ class TableTests(unittest.TestCase):
                         [user(f'Base directory for this skill: {path}/hstack/skills/hstack'), reply('m', usage(7)),
                          *bash('a', 'node --test', '2026-11-30T10:00:00Z'), *extra])
             write_jsonl(self.root / f'config/projects/slug/{session}/subagents/agent-1.jsonl', [reply('s', usage(3))])
+        (path / 'product').mkdir()
         if grade:
-            compare.write_json(path / 'grade.json', grade)
+            compare.write_json(path / 'grade.json', {**grade, 'case': 'web-project-list', 'product': str((path / 'product').resolve()),
+                                                     'product_digest': compare.digest(path / 'product')})
         return path
 
     def test_one_row_per_case_and_arm_and_missing_run_is_not_run(self):
@@ -446,6 +478,46 @@ class TableTests(unittest.TestCase):
                       'implementation 0; other 0 | 1/0 | review 99%, verification 0% |', markdown)
         self.assertEqual([r['source'] for r in data['rows'][0]['workers'][0]['rows']], ['worker'])
 
+    def test_actual_launch_tool_and_hstack_identities_are_compared(self):
+        a = self.run_dir('current', session='orig')
+        b = self.run_dir('candidate', session='new')
+        for path, text, host, model in [(a, 'original request', '1', 'small'), (b, 'replacement', '2', 'large')]:
+            run = compare.read_json(path / 'run.json')
+            run.update(prompt_sha256=compare.sha256('original request'), tool=compare.tool_identity())
+            run['hstack_source']['digest'] = 'same'
+            compare.write_json(path / 'run.json', run)
+            launch = compare.read_json(path / 'launch.json')
+            launch['launches'][0].update(prompt_sha256=compare.sha256(text), orca_version=host,
+                                         role_seats={'bug-fix': [{'model': model, 'effort': 'high'}]})
+            compare.write_json(path / 'launch.json', launch)
+        _, data = compare.table([a, b])
+        self.assertIn('tool_sha256', data['tool'])
+        problems = '\\n'.join(data['mismatches'])
+        for field in ('prompt_sha256', 'orca_version', 'role_seats'):
+            self.assertIn(f'{field} differs across arms', problems)
+        self.assertIn('submitted prompt differs', problems)
+        self.assertIn('share an hstack digest', problems)
+        current, candidate = data['rows'][1], data['rows'][0]
+        repeat = {**candidate, 'hstack': {'digest': 'other'}, 'grade': 'passed', 'grade_tool': {'commit': 'old'}}
+        problems = compare.mismatches([current, candidate, repeat], data['tool'])
+        self.assertTrue(any('different hstack digests in repetitions' in p for p in problems))
+        self.assertTrue(any('grade_tool differs' in p for p in problems))
+
+    def test_worker_only_verification_and_unreadable_worker(self):
+        path = self.run_dir('current', session='coordinator')
+        session = compare.summarize(path)['session']
+        worker = self.root / 'rollout.jsonl'
+        at = '2026-11-30T10:06:00Z'
+        write_jsonl(worker, [{'type': 'event_msg', 'timestamp': at, 'payload': {
+            'type': 'exec_command_end', 'call_id': 'w1', 'command': ['sh', '-lc', 'orca keypress --key Tab'],
+            'exit_code': 0}}])
+        workers = [{'cli': 'codex', 'role': 'bug-fix', 'seat': 'codex', 'files': [str(worker)]},
+                   {'cli': 'agy', 'role': 'swarm workers', 'seat': 'agy'}]
+        compare.include_worker_checks(session, workers, WEB)
+        self.assertEqual(session['verification']['browser'], {'runs': 1, 'passed': 1})
+        self.assertEqual(session['unmeasured_workers'], ['agy'])
+        self.assertIn('미측정: agy', compare.describe({'session': session})['verification'])
+
     def test_a_launch_that_never_showed_the_command_reads_not_run(self):
         failed = self.run_dir('candidate', session='s-7', status='failed_to_start')
         unconfirmed = self.run_dir('current', session='s-8', status=None)
@@ -470,36 +542,44 @@ class TableTests(unittest.TestCase):
 
 
 class GradeTests(unittest.TestCase):
-    def check(self, code, **fields):
-        return compare.run_check({'id': 'x', 'role': 'fix', 'argv': [sys.executable, '-c', code], 'cwd': '{product}',
-                                  **fields}, {'product': str(ROOT)})
+    def test_isolation_and_check_status(self):
+        check = {'id': 'probe', 'role': 'fix', 'argv': ['python3', 'probe.py'], 'exit': 1, 'output': 'bad'}
+        for actual, output, expected in [(1, 'bad', 'passed'), (1, 'other', 'failed'), (0, 'bad', 'failed'),
+                                         (77, '', 'not_run'), (125, 'no local image', 'not_run')]:
+            with self.subTest(actual=actual, output=output), mock.patch.object(
+                    subprocess, 'run', return_value=subprocess.CompletedProcess([], actual, output, '')) as run:
+                row = compare.run_check({**check, 'skippable': True}, Path('/tmp/fixture'), 'example-image')
+                self.assertEqual(row['status'], expected)
+                argv = run.call_args.args[0]
+                self.assertEqual(argv[:3], ['docker', 'run', '--rm'])
+                for flag in ('--network=none', '--read-only', '--cap-drop=ALL', '--pull=never'):
+                    self.assertIn(flag, argv)
+                self.assertEqual(argv[-3:], ['example-image', 'python3', 'probe.py'])
+                self.assertIn('/tmp/fixture:/inputs:ro', argv)
 
-    def test_check_status(self):
-        self.assertEqual(self.check('print("OK")', exit=0, output=r'\bOK\b')['status'], 'passed')
-        self.assertEqual(self.check('print("no")', exit=0, output=r'\bOK\b')['status'], 'failed')
-        self.assertEqual(self.check('raise SystemExit(1)', exit=0)['status'], 'failed')
-        self.assertEqual(self.check('raise SystemExit(77)', exit=0)['status'], 'failed')
-        self.assertEqual(self.check('raise SystemExit(77)', exit=0, skippable=True)['status'], 'not_run')
-        self.assertEqual(self.check('raise SystemExit(1)', exit=1)['status'], 'passed')
-
-    def test_grade_status_and_missed_regressions(self):
-        cases = {'cases': {'demo': {'files': {'seat.md': 'bug-fix: codex\n'}, 'checks': [
-            {'id': 'fix', 'role': 'fix', 'argv': [sys.executable, '-c', 'import sys; sys.exit(0)'], 'exit': 0},
-            {'id': 'file', 'role': 'control', 'argv': [sys.executable, '-c',
-             'import sys; sys.exit(open(sys.argv[1]).read() != "bug-fix: codex\\n")', '{files}/seat.md'], 'exit': 0},
-            {'id': 'browser', 'role': 'fix', 'argv': [sys.executable, '-c', 'raise SystemExit(77)'], 'exit': 0, 'skippable': True},
-            {'id': 'retry', 'role': 'control', 'argv': [sys.executable, '-c', 'raise SystemExit(1)'], 'exit': 0}]}}}
+    def test_grade_is_bound_to_snapshot_and_distinguishes_missing_checks(self):
+        cases = {'demo': {'files': {'seat.md': 'test'}, 'checks': [
+            {'id': 'fix', 'role': 'fix'}, {'id': 'control', 'role': 'control'}]}}
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'cases.json'
-            path.write_text(json.dumps(cases))
-            with mock.patch.object(compare, 'CASES', path):
-                failed = compare.grade('demo', temp)
-                cases['cases']['demo']['checks'].pop()
-                path.write_text(json.dumps(cases))
-                incomplete = compare.grade('demo', temp)
-        self.assertEqual((failed['status'], failed['missed_regressions'], failed['missing']), ('failed', ['retry'], ['browser']))
-        self.assertEqual([c['status'] for c in failed['checks']], ['passed', 'passed', 'not_run', 'failed'])
-        self.assertEqual((incomplete['status'], incomplete['missed_regressions']), ('incomplete', []))
+            product = Path(temp) / 'product'
+            product.mkdir()
+            (product / '.git').mkdir()
+            (product / '.git/private').write_text('excluded')
+            (product / 'test.py').write_text('original')
+            def evaluate(check, inputs, image):
+                self.assertFalse((inputs / 'product/.git/private').exists())
+                self.assertEqual((inputs / 'files/seat.md').read_text(), 'test')
+                return {**check, 'status': 'passed' if check['role'] == 'fix' else 'not_run'}
+            with mock.patch.object(compare, 'local_grader_image', return_value='test-image'), \
+                    mock.patch.object(compare, 'load_cases', return_value=cases), mock.patch.object(compare, 'run_check', evaluate):
+                result = compare.grade('demo', product)
+            run = {'case': 'demo', 'product': str(product)}
+            self.assertEqual(compare.grade_status(run, result), 'incomplete')
+            self.assertEqual(result['missing'], ['control'])
+            self.assertEqual(compare.grade_status({**run, 'case': 'other'}, result), 'unverified grade')
+            self.assertEqual(compare.grade_status({**run, 'product': str(product.parent)}, result), 'unverified grade')
+            (product / 'test.py').write_text('changed')
+            self.assertEqual(compare.grade_status(run, result), 'unverified grade')
 
 
 class CaseDataTests(unittest.TestCase):
@@ -525,7 +605,11 @@ class PrepareTests(unittest.TestCase):
         (self.plugin / '.claude-plugin/plugin.json').write_text('{"name": "hstack", "version": "9.9.9"}')
 
     def test_two_arms_get_the_same_product_commit_and_separate_copies(self):
-        a = compare.prepare('web-project-list', 'current', str(self.plugin), self.root / 'a')
+        with mock.patch.dict(os.environ, {'GIT_DIR': str(self.root / 'foreign.git'),
+                                          'GIT_INDEX_FILE': str(self.root / 'foreign-index')}):
+            a = compare.prepare('web-project-list', 'current', str(self.plugin), self.root / 'a')
+        self.assertFalse((self.root / 'foreign-index').exists())
+        self.assertFalse((self.root / 'foreign.git').exists())
         b = compare.prepare('web-project-list', 'candidate', str(self.plugin), self.root / 'b')
         self.assertEqual(a['product_commit'], b['product_commit'])
         self.assertNotEqual(a['product'], b['product'])
@@ -533,6 +617,8 @@ class PrepareTests(unittest.TestCase):
         self.assertFalse(product.is_relative_to(hstack) or hstack.is_relative_to(product))
         self.assertNotIn('current', product.name)
         git = ['git', '-C', str(product)]
+        dates = subprocess.check_output([*git, 'log', '-1', '--format=%aI%n%cI'], text=True).splitlines()
+        self.assertEqual([d.replace('+00:00', 'Z') for d in dates], ['2026-01-01T00:00:00Z'] * 2)
         self.assertEqual(subprocess.check_output([*git, 'rev-list', '--count', 'HEAD']).strip(), b'1')
         self.assertEqual(subprocess.check_output([*git, 'status', '--porcelain']), b'')
         self.assertEqual(a['hstack_source']['version'], '9.9.9')

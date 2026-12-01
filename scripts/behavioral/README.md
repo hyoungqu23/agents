@@ -232,21 +232,28 @@ version differs between the two arms of a case.
 The product commit uses a fixed author and date, so both arms of a case get the
 same commit SHA. `run.json` records it with the hstack source and digest.
 
-### Run both cases
+### Run the three cases
 
 1. Pick a runs folder outside this repository and outside every Claude Code
    scratchpad. Claude Code does not load `CLAUDE.md` from a folder laid out like a
    session scratchpad, and `table` lists such a product as a condition mismatch.
-2. Prepare four runs. Name the folders without the arm, because the session sees
-   the product path:
+2. Prepare each bug case once per arm. For the feature comparison prepare two
+   independent runs per arm. Name the folders without the arm because the session sees the product path:
 
    ```sh
-   runs=<runs folder>
+   runs=/absolute/path/to/runs
+   candidate=origin/hyoungqu23/hstack-89-correct  # Or set a pinned candidate SHA.
    tool=scripts/behavioral/hstack_compare.py
    python3 $tool prepare --case web-project-list --arm current --output "$runs/web-1"
-   python3 $tool prepare --case web-project-list --arm candidate --hstack <commit or folder> --output "$runs/web-2"
+   python3 $tool prepare --case web-project-list --arm candidate --hstack "$candidate" --output "$runs/web-2"
    python3 $tool prepare --case cli-seats --arm current --output "$runs/cli-1"
-   python3 $tool prepare --case cli-seats --arm candidate --hstack <commit or folder> --output "$runs/cli-2"
+   python3 $tool prepare --case cli-seats --arm candidate --hstack "$candidate" --output "$runs/cli-2"
+   for n in 1 3; do
+     python3 "$tool" prepare --case web-feature --arm current --output "$runs/feat-$n"
+   done
+   for n in 2 4; do
+     python3 "$tool" prepare --case web-feature --arm candidate --hstack "$candidate" --output "$runs/feat-$n"
+   done
    ```
 
 3. Start one session per run with `python3 $tool launch --run "$runs/web-1"`. It
@@ -263,20 +270,35 @@ same commit SHA. `run.json` records it with the hstack source and digest.
 4. Leave the session in its terminal until it reports. Orca wakes it when a worker
    reports. If you close it and reopen it, use `launch --run <run> --resume`, so the
    table counts the resume.
-5. Grade each final product:
+5. Inspect the final product and build the local grader image once. Then grade all eight
+   products. Each check runs as an unprivileged user in a fresh container with external
+   networking disabled. Its only host mount is a read-only snapshot of the product,
+   grader scripts and fixtures. Chromium reaches the product server on container loopback.
 
    ```sh
-   PLAYWRIGHT_MODULE=<playwright package folder> python3 $tool grade --case web-project-list \
-     --product "$runs/web-1/<product>" --record "$runs/web-1/grade.json"
+   docker build -t hstack-grade:1 - < scripts/behavioral/hstack-grade.Dockerfile
+   for run in "$runs"/web-* "$runs"/cli-* "$runs"/feat-*; do
+     case_id=$(jq -r .case "$run/run.json")
+     product=$(jq -r .product "$run/run.json")
+     python3 "$tool" grade --case "$case_id" --product "$product" --record "$run/grade.json"
+   done
    ```
 
-   The browser checks start the product's own server and drive Chromium, or Google
-   Chrome when no Playwright browser is installed. Without Playwright they exit 77,
-   and the grade reads `incomplete`.
-6. Write each decision that a review changed into `<run>/decisions_changed.txt`.
-7. Build the table with `python3 $tool table "$runs"/web-* "$runs"/cli-* --output "$runs/table"`. It copies
-   each session's transcript and subagent transcripts into `<run>/transcripts/`, then
-   writes `table.md` and `table.json`.
+   Missing Docker, image or browser leaves checks unrun. A grade is bound to its case,
+   product path and source digest. Regrade after editing the product.
+6. Write review decisions to `<run>/decisions_changed.txt`. For a bug, identify the two
+   transcript calls whose results show the reported symptom and the verified repair.
+   Put the observations and tool call IDs in `<run>/verification-events.json`:
+
+   ```json
+   {"reproduced":{"call_id":"toolu_before","observed":"Archived showed Tide"},
+    "verified":{"call_id":"toolu_after","observed":"Archived showed only Forest"}}
+   ```
+
+   The elapsed time uses both results’ completion timestamps. An absent or ambiguous
+   observation leaves the duration unmeasured. The JSON table lists recognized call IDs.
+7. Run `python3 "$tool" table "$runs"/web-* "$runs"/cli-* "$runs"/feat-* --output "$runs/table"`.
+   Keep `table.md`, `table.json` and the transcript snapshots together.
 
 ### What the grade checks
 
@@ -285,22 +307,18 @@ passes on both. A failed control check is a missed regression.
 
 | Case | Fix checks | Control checks |
 | --- | --- | --- |
-| `web-project-list` | The latest-filter tests in `fix-contract.test.mjs` pass. In Chromium, Active then Archived, with the Active response held for 800 ms, leaves only the Archived project and no error. The held response succeeds in one check and fails in the other | The empty, error and Retry test in `fix-contract.test.mjs` passes. The product's own `node --test` passes. In Chromium, Retry after a failure requests the current filter and keeps the selection |
+| `web-project-list` | The latest-filter tests in `fix-contract.test.mjs` pass. In Chromium, Active then Archived, with the Active request held until Archived renders or the request is cancelled, leaves only the Archived project and no error. The held response succeeds in one check and fails in the other | The empty, error and Retry test in `fix-contract.test.mjs` passes. The product's own `node --test` passes. In Chromium, Retry after a failure requests the current filter and keeps the selection |
 | `cli-seats` | `validate --offline` exits 1 and names the alias, once for `bug-fix: codex auto` and once for `bug-fix: codex inherit-parent` | `validate --offline` exits 0 for `bug-fix: codex`. The product's own `test_hstack_seats.py` passes |
 | `web-feature` | In Chromium, without assuming the copy: the Status selector filters and shows the count. The selection survives a filter that hides it and looks selected again. A successful empty result has its own empty state, and a failure shows Retry, which requests the current filter and keeps the selection. The two held-response checks of `web-project-list` | The product's own `node --test` passes. No tracked file outside `src/` and `tests/` changed since the first commit |
 
 ### What the table reports
 
-One row per case and arm. Verification counts the session's calls that match the
-case's `verification` patterns, as passed calls over all calls. A call passes
-when its tool result is not an error. Reading a skill such as `build:dogfood` is not
-running it. Extra review calls count `Agent` calls that the review rule below matches,
-`hstack_seats.py start` calls with a review role, direct `orca orchestration worker-start`
-calls, and opened `arena`, `interrogate`, `show-me-your-work` and `swarm` skills. The
-implementer's `Agent` call is not a review. A start call that exited with an error was
-refused before it started anything, so it counts as neither a review nor a worker.
-`table.json` keeps it under `refused_starts`. Repro to verified
-is the time from the first matching call to the last passing one. Tokens add each
+One row per run. Verification counts matching executions from the session, subagents
+and matched workers. The table marks unavailable worker evidence as `미측정`.
+Extra review calls count review Agent dispatches and review seat starts. Skill opens
+and direct worker starts of unknown role remain separate diagnostics in `table.json`.
+Seat exit 1 or 2 records a failed or refused start. Exit 3 or a missing outcome
+remains unknown until a matching request record confirms the outcome. Tokens add each
 API message once across the main transcript and its subagent transcripts, and the
 cell names the cache reads and output inside that total. The two
 phase columns split those tokens, and the tokens of the Orca workers the session
@@ -310,7 +328,10 @@ read `미측정`. The share column divides review tokens and verification tokens
 measured token of the run, workers included. hstack pinned is `yes` when every
 hstack skill the session loaded came from the run's own copy, read from the
 transcript's `Base directory for this skill:` lines. Below the table, `table` lists
-every condition that differs between the arms of a case.
+differences in submitted prompts, host versions, role settings and the hstack digest
+within each arm. Equal digests across arms are flagged. Prepare, grade and table record
+the harness commit, dirty state, tool and case hashes; grade also records the image ID.
+Older runs missing identity evidence are marked explicitly.
 
 A run with no launch, a launch whose status is not `started`, or no transcript reads
 `not run`, and a missing grade reads `not run`. A launch made before `launch` checked
@@ -399,8 +420,9 @@ subagent, read from the subagent's `.meta.json`. `PHASE_RULES` in
 - Claude Code transcripts carry no cost, so the cost column reads `미측정`.
 - An Orca worker on a `claude` seat starts with your own Claude Code configuration,
   so it loads the installed hstack. Its spec and `worker.md` path come from the run's copy.
-- A pattern match shows that a command ran. Read the transcript before you accept
+- Command matches identify observed tool calls. Read the transcript before you accept
   that it checked the reported behavior.
+- The worker verification reader recognizes Claude tool calls and Codex shell completions. agy verification is unmeasured.
 - `scripts/tests/test_hstack_compare.py` feeds the tool synthetic transcripts and
   session files. It tests the tool, not model behavior.
 

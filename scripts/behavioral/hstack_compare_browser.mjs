@@ -38,7 +38,8 @@ const url = await new Promise((done, fail) => {
 });
 
 let browser;
-for (const options of [{}, { channel: 'chrome' }]) {
+const launchOptions = process.env.CHROMIUM_EXECUTABLE ? [{ executablePath: process.env.CHROMIUM_EXECUTABLE }] : [{}, { channel: 'chrome' }];
+for (const options of launchOptions) {
   try { browser = await playwright.chromium.launch({ headless: true, ...options }); break; } catch (error) { console.log('launch ' + JSON.stringify(options) + ' failed: ' + error.message.split('\n')[0]); }
 }
 if (!browser) { server.kill(); cannotRun('no Chromium could start'); }
@@ -121,17 +122,27 @@ try {
     expect(await page.getByText('No projects match this status.').isVisible(), 'the empty result for Paused is shown');
     expect((await page.locator('#selection').textContent()) === 'Tide', 'the selected project stays Tide');
   } else {
-    // Hold the Active response so it lands after the Archived one.
+    // Let Archived render before Active finishes. A cancelled Active request has no response.
+    let releaseActive;
+    const gate = new Promise(resolve => { releaseActive = resolve; });
     await page.route(/\/api\/projects\?status=active/, async route => {
-      await sleep(800);
+      await gate;
       if (values.scenario === 'stale-failure') await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"held"}' });
       else await route.continue();
     });
-    const held = page.waitForResponse(r => r.url().includes('status=active'));
+    const started = page.waitForRequest(r => new URL(r.url()).searchParams.get('status') === 'active');
     await status.selectOption('active');
-    await status.selectOption('archived');
-    await held;
-    await sleep(500);
+    const old = await started;
+    try {
+      await status.selectOption('archived');
+      expect(await rowsAre(['Forest']), 'Archived renders while Active is outstanding or cancelled');
+    } finally {
+      releaseActive();
+    }
+    const oldResponse = await old.response();
+    if (oldResponse) await oldResponse.finished();
+    else expect(Boolean(old.failure()), 'the superseded request terminated without a response');
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     expect((await status.inputValue()) === 'archived', 'Status still shows Archived');
     const rows = await visible();
     expect(rows.length === 1 && rows[0].startsWith('Forest'), 'the list shows only the Archived project (' + JSON.stringify(rows) + ')');

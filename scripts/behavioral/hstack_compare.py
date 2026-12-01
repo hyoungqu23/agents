@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import shutil
 import sqlite3
 import subprocess
@@ -66,17 +67,48 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
+def git_env(overrides=None):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    return {**env, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1', **(overrides or {})}
+
+
 def git(*args, cwd=ROOT, env=None):
     return subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', *args], cwd=cwd, check=True,
-                          capture_output=True, env={**os.environ, **(env or {})}).stdout.decode().strip()
+                          capture_output=True, env=git_env(env)).stdout.decode().strip()
 
 
 def digest(root):
-    """One SHA-256 over every file's relative path and bytes, .git excluded."""
+    """Hash file names, modes and contents without following symlinks or traversing .git."""
     total = hashlib.sha256()
-    for path in sorted(p for p in Path(root).rglob('*') if p.is_file() and '.git' not in p.relative_to(root).parts):
-        total.update(str(path.relative_to(root)).encode() + b'\0' + hashlib.sha256(path.read_bytes()).digest())
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d != '.git')
+        for name in sorted(names + dirs):
+            if name == '.git':
+                continue
+            path = Path(folder, name)
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                continue
+            if stat.S_ISLNK(mode):
+                content = os.fsencode(os.readlink(path))
+                kind = b'link'
+            elif stat.S_ISREG(mode):
+                content = path.read_bytes()
+                kind = b'exec' if mode & 0o111 else b'file'
+            else:
+                raise ValueError(f'Unsupported fixture entry: {path}')
+            total.update(os.fsencode(path.relative_to(root)) + b'\0' + kind + hashlib.sha256(content).digest())
     return total.hexdigest()
+
+
+def tool_identity():
+    folder = Path(__file__).parent
+    files = ('hstack_compare.py', 'hstack_compare_cases.json', 'hstack_compare_browser.mjs',
+             'fix-contract.test.mjs', 'hstack-grade.Dockerfile', 'fix.py', 'implementation.py')
+    return {'commit': git('rev-parse', 'HEAD'), 'dirty': bool(git('status', '--porcelain')),
+            'cases_sha256': hashlib.sha256(CASES.read_bytes()).hexdigest(),
+            'tool_sha256': hashlib.sha256(b''.join(hashlib.sha256((folder / f).read_bytes()).digest()
+                                                   for f in files)).hexdigest()}
 
 
 def outside_repo(path):
@@ -100,7 +132,7 @@ def build_product(spec, product):
         with tempfile.TemporaryDirectory() as temp:
             fixture = Path(temp) / 'fixture'
             subprocess.run([sys.executable, str(ROOT / 'scripts/behavioral/fix.py'), 'prepare', '--case', spec['fix_case'],
-                            '--output', str(fixture)], check=True, capture_output=True)
+                            '--output', str(fixture)], check=True, capture_output=True, env=git_env())
             shutil.copytree(fixture / 'source', product, ignore=shutil.ignore_patterns('.git'))
     elif spec['kind'] == 'repo-commit':
         product.mkdir()
@@ -166,7 +198,7 @@ def prepare(case_id, arm, hstack, output):
     # The exact string launch types, the same for both arms of a case.
     prompt = f'{COMMAND} {one_line(request)}'
     run = {'schema_version': 1, 'case': case_id, 'arm': arm, 'prepared_at': now(),
-           'product': str(product), 'product_commit': base['commit'], 'product_tree': base['tree'],
+           'tool': tool_identity(), 'product': str(product), 'product_commit': base['commit'], 'product_tree': base['tree'],
            'hstack': str(plugin), 'hstack_source': origin,
            'request_sha256': sha256(request), 'prompt': prompt, 'prompt_sha256': sha256(prompt)}
     write_json(output / 'run.json', run)
@@ -284,7 +316,14 @@ def launch(run_dir, model=MODEL, effort=EFFORT, prompt=None, resume=False, dry_r
     argv = claude_argv(run, session, model, effort, resume)
     if prompt is None and not resume:
         prompt = run.get('prompt') or f'{COMMAND} {one_line((run_dir / "request.txt").read_text())}'
-    entry = {'session_id': session, 'argv': argv, 'cwd': run['product'], 'prompt': prompt, 'model': model, 'effort': effort,
+    # The copied hstack supplies defaults as well as resolving the user's role overrides.
+    listed = subprocess.run([sys.executable, str(Path(run['hstack']) / 'scripts/hstack_seats.py'), 'seats'],
+                            capture_output=True, text=True)
+    try:
+        seats = {role: config['seats'] for role, config in json.loads(listed.stdout).items()} if listed.returncode == 0 else None
+    except (ValueError, TypeError, KeyError, AttributeError):
+        seats = None
+    entry = {'session_id': session, 'argv': argv, 'cwd': run['product'], 'prompt': prompt, 'role_seats': seats, 'model': model, 'effort': effort,
              'resume': resume, 'claude_version': subprocess.run(['claude', '--version'], capture_output=True, text=True).stdout.strip(),
              'orca_version': subprocess.run(['orca', '--version'], capture_output=True, text=True).stdout.strip()}
     if dry_run:
@@ -339,17 +378,42 @@ def fill(text, values):
     return text
 
 
-def run_check(check, values):
-    argv = [fill(a, values) for a in check['argv']]
-    env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', **{k: fill(v, values) for k, v in check.get('env', {}).items()}}
+def local_grader_image():
+    try:
+        result = subprocess.run(['docker', 'image', 'inspect', 'hstack-grade:1', '--format', '{{.Id}}'],
+                                capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = result.stdout.strip()
+    return value if result.returncode == 0 and re.fullmatch(r'sha256:[0-9a-f]{64}', value) else None
+
+
+def run_check(check, inputs, image):
+    values = {'product': '/inputs/product', 'repo': '/inputs/grader', 'files': '/inputs/files'}
+    argv = [fill(arg, values) for arg in check['argv']]
     cwd = fill(check.get('cwd', '{product}'), values)
     row = {'id': check['id'], 'role': check['role'], 'argv': argv, 'cwd': cwd, 'expected_exit': check['exit']}
+    if not image:
+        return {**row, 'status': 'not_run', 'exit_code': None, 'output': 'Local hstack-grade:1 image unavailable'}
+    name = 'hstack-grade-' + uuid.uuid4().hex
+    command = ['docker', 'run', '--rm', '--pull=never', '--name', name, '--network=none', '--read-only',
+               '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=65534:65534',
+               '--pids-limit=256', '--memory=1g', '--shm-size=256m', '--tmpfs=/tmp:rw,exec,nosuid,nodev,mode=1777',
+               '--volume', f'{inputs}:/inputs:ro', '--workdir', cwd, '--env', 'HOME=/tmp',
+               '--env', 'GIT_CONFIG_COUNT=1', '--env', 'GIT_CONFIG_KEY_0=safe.directory',
+               '--env', 'GIT_CONFIG_VALUE_0=/inputs/product', '--env', 'PYTHONDONTWRITEBYTECODE=1']
+    for key, value in check.get('env', {}).items():
+        command.extend(['--env', f'{key}={fill(value, values)}'])
     try:
-        out = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=check.get('timeout', 300))
-    except (OSError, subprocess.TimeoutExpired) as error:
+        out = subprocess.run([*command, image, *argv], capture_output=True, text=True,
+                             timeout=check.get('timeout', 300))
+    except subprocess.TimeoutExpired as error:
+        subprocess.run(['docker', 'rm', '-f', name], capture_output=True, timeout=30)
         return {**row, 'status': 'failed', 'exit_code': None, 'output': str(error)}
+    except OSError as error:
+        return {**row, 'status': 'not_run', 'exit_code': None, 'output': str(error)}
     output = out.stdout + out.stderr
-    if check.get('skippable') and out.returncode == SKIP_EXIT:
+    if out.returncode in (125, 126, 127) or (check.get('skippable') and out.returncode == SKIP_EXIT):
         status = 'not_run'
     elif out.returncode == check['exit'] and re.search(check.get('output', ''), output):
         status = 'passed'
@@ -361,14 +425,40 @@ def run_check(check, values):
 def grade(case_id, product):
     case = load_cases()[case_id]
     product = Path(product).resolve()
-    with tempfile.TemporaryDirectory() as files:
+    image = local_grader_image()
+    if not product.is_dir():
+        raise ValueError(f'Missing product folder: {product}')
+    with tempfile.TemporaryDirectory() as temp:
+        inputs = Path(temp) / 'inputs'
+        inputs.mkdir()
+        snapshot = inputs / 'product'
+        shutil.copytree(product, snapshot, symlinks=True, ignore=shutil.ignore_patterns('.git'))
+        source_digest = digest(snapshot)
+        if case.get('product', {}).get('kind') == 'repo-dir':
+            # Supply only trusted baseline Git metadata to the protected-files check.
+            baseline = inputs / 'baseline'
+            build_product(case['product'], baseline)
+            shutil.move(str(baseline / '.git'), snapshot / '.git')
+            shutil.rmtree(baseline)
+        grader = inputs / 'grader/scripts/behavioral'
+        grader.mkdir(parents=True)
+        for script in ('fix-contract.test.mjs', 'hstack_compare_browser.mjs'):
+            shutil.copy(Path(__file__).with_name(script), grader)
+        files = inputs / 'files'
+        files.mkdir()
         for name, text in case.get('files', {}).items():
-            (Path(files) / name).write_text(text)
-        values = {'product': str(product), 'repo': str(ROOT), 'files': files}
-        checks = [run_check(check, values) for check in case['checks']]
+            (files / name).write_text(text)
+        # The unprivileged container reads the copy, including mode-0600 fixture files.
+        for path in inputs.rglob('*'):
+            if not path.is_symlink():
+                mode = path.stat().st_mode
+                path.chmod(0o755 if path.is_dir() or mode & 0o111 else 0o644)
+        inputs.chmod(0o755)
+        checks = [run_check(check, inputs, image) for check in case['checks']]
     failed = [c['id'] for c in checks if c['status'] == 'failed']
     missing = [c['id'] for c in checks if c['status'] == 'not_run']
-    return {'schema_version': 1, 'case': case_id, 'product': str(product), 'graded_at': now(),
+    return {'schema_version': 1, 'case': case_id, 'product': str(product), 'product_digest': source_digest,
+            'grader_image': image, 'tool': tool_identity(), 'graded_at': now(),
             'status': 'failed' if failed else 'incomplete' if missing else 'passed',
             'missed_regressions': [c['id'] for c in checks if c['role'] == 'control' and c['status'] == 'failed'],
             'missing': missing, 'checks': checks}
@@ -469,9 +559,25 @@ def tool_calls(entries):
                 calls.append({'id': block.get('id'), 'name': block.get('name'), 'text': call_text(block),
                               'subject': call_subject(block), 'owner': owner(entry), 'at': entry.get('timestamp')})
             elif entry.get('type') == 'user' and block.get('type') == 'tool_result':
-                results[block.get('tool_use_id')] = not block.get('is_error', False)
+                results[block.get('tool_use_id')] = (not block.get('is_error', False), entry.get('timestamp'),
+                                                      block.get('content', ''))
     for call in calls:
-        call['passed'] = results.get(call['id'])
+        passed, completed, output = results.get(call['id'], (None, None, ''))
+        call.update(passed=passed, completed_at=completed)
+        if call['name'] == 'Bash':
+            call['commands'] = shell_commands(call['subject'])
+            if re.search(SEAT_START, call['subject']):
+                text = output if isinstance(output, str) else '\n'.join(strings(output))
+                match = re.search(r'(?i)exit (?:code|status)[: ]+([0-9]+)', text)
+                if passed is True:
+                    call['start_status'] = 'started'
+                elif match and match[1] in ('1', '2'):
+                    call['start_status'] = 'refused'
+                else:
+                    call['start_status'] = 'unknown'
+                    request = re.search(r'"request_id"\s*:\s*"([^"]+)"', text)
+                    if request:
+                        call['request_id'] = request[1]
     return calls
 
 
@@ -519,7 +625,7 @@ REVIEW_ROLES = '|'.join(re.escape(role) for role, phase in ROLE_PHASES.items() i
 # Where a shell command starts: the line start or after ; & | ( or $(, past any VAR=value.
 COMMAND_START = r'(?:^|[;&|(`\n]|\$\()\s*(?:\w+=\S*\s+)*'
 # An Orca browser command drives a page: orca goto, click, eval, snapshot and the like, or orca tab create.
-ORCA_BROWSER = r"orca\s+'?(?:goto|click|eval|snapshot|select|fill|type|press|screenshot|reload|wait|tab'?\s+'?create)\b"
+ORCA_BROWSER = r"orca\s+'?(?:goto|click|eval|snapshot|select|fill|type|keypress|screenshot|reload|wait|tab'?\s+'?create)\b"
 TEST_RUN = COMMAND_START + (r'(?:node\b[^\n;&|]*\s--test\b|(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b'
                             r'|(?:(?:npx|bunx|yarn|pnpm(?:\s+exec)?)\s+)?(?:[\w./-]*/)?(?:jest|vitest|pytest|playwright)\b'
                             r'|python3?\s+-m\s+(?:unittest|pytest)\b|' + ORCA_BROWSER + ')')
@@ -549,9 +655,39 @@ PHASE_RULES = (
 )
 
 
+def case_matches(call, rule):
+    if call['name'] == 'Bash':
+        # Tokenize before matching so quoted examples and heredoc bodies do not become commands.
+        for command in call.get('commands', ()):
+            if re.search(rule['pattern'], command) or (rule.get('kind') == 'browser' and re.match(ORCA_BROWSER, command)):
+                return True
+        return False
+    return call['name'] != 'Read' and re.search(rule['pattern'], call['text']) is not None
+
+
+def shell_commands(script):
+    parts = []
+    for line in HEREDOC.sub(r'<<\2\3', script).replace('\\\n', ' ').splitlines():
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=';&|()')
+        lexer.whitespace_split = True
+        try:
+            tokens = list(lexer)
+        except ValueError:
+            continue
+        words = []
+        for token in [*tokens, ';']:
+            if re.fullmatch(r'[;&|()]+', token):
+                if words and '--help' not in words and '--version' not in words:
+                    parts.append(' '.join(words))
+                words = []
+            elif words or not re.match(r'\w+=', token):
+                words.append(token)
+    return parts
+
+
 def matches(call, tools, pattern, verification):
     if pattern is None:
-        return any(re.search(rule['pattern'], call['text']) for rule in verification)
+        return any(case_matches(call, rule) for rule in verification)
     return call['name'] in tools and re.search(pattern, call['subject']) is not None
 
 
@@ -597,6 +733,25 @@ def started_by(path, calls, verification):
     return classify([start], verification) if start else 'other'
 
 
+def verification_checks(calls, rules):
+    checks = []
+    for c in calls:
+        labels = [r['label'] for r in rules if case_matches(c, r)]
+        if labels:
+            checks.append({'id': c['id'], 'labels': labels, 'passed': c['passed'],
+                           'completed_at': c.get('completed_at')})
+    return checks
+
+
+def verification_counts(checks, rules):
+    counts = {r['label']: {'runs': 0, 'passed': 0} for r in rules}
+    for check in checks:
+        for label in check['labels']:
+            counts[label]['runs'] += 1
+            counts[label]['passed'] += int(check['passed'] is True)
+    return counts
+
+
 def analyze(transcripts, verification, hstack_dir):
     """Summarize one session from its main and subagent transcripts."""
     sessions = [(Path(p), read_jsonl(p)) for p in transcripts]
@@ -638,22 +793,19 @@ def analyze(transcripts, verification, hstack_dir):
                         interruptions += INTERRUPTED in text
                         base_dirs |= set(BASE_DIR.findall(text))
     calls.sort(key=lambda c: c['at'] or '')
-    paths = {}
-    for rule in verification:
-        matched = [c for c in calls if re.search(rule['pattern'], c['text'])]
-        paths[rule['label']] = {'runs': len(matched), 'passed': sum(c['passed'] is True for c in matched)}
-    checks = [c for c in calls if any(re.search(r['pattern'], c['text']) for r in verification)]
-    passing = [c for c in checks if c['passed'] is True]
-    first, last = (checks[0]['at'] if checks else None), (passing[-1]['at'] if passing else None)
+    checks = verification_checks(calls, verification)
     # Only an Agent call the review rule matches is a review. The implementer's is not.
-    agents = Counter(c['text'].removeprefix('agent:') for c in calls if c['name'] == 'Agent' and classify([c]) == 'review')
-    seats, refused, worker_starts, skills = Counter(), Counter(), 0, Counter()
+    agents = Counter(c['text'].removeprefix('agent:') for c in calls if c['name'] == 'Agent' and c['passed'] is True and classify([c]) == 'review')
+    unknown_requests = {}
+    seats, refused, unknown, worker_starts, skills = Counter(), Counter(), Counter(), 0, Counter()
     skill_call = re.compile(r'^(?:read:.*/skills/|skill:(?:hstack:)?)(' + '|'.join(REVIEW_SKILLS) + r')(?:/SKILL\.md)?$')
     for c in calls:
-        # A start that exited with an error was refused before it started anything,
-        # and wrote no run record, so it started no worker.
-        if c['name'] == 'Bash' and re.search(SEAT_START, c['subject']):
-            (refused if c['passed'] is False else seats)[seat_role(c['text'])] += 1
+        if c.get('start_status'):
+            bucket = {'started': seats, 'refused': refused, 'unknown': unknown}[c['start_status']]
+            role = seat_role(c['text'])
+            bucket[role] += 1
+            if c.get('request_id') and c['start_status'] == 'unknown':
+                unknown_requests[c['request_id']] = role
         elif c['name'] == 'Bash' and re.search(WORKER_START, c['subject']) and c['passed'] is not False:
             worker_starts += 1
         match = skill_call.search(c['text'])
@@ -662,11 +814,11 @@ def analyze(transcripts, verification, hstack_dir):
     hstack_dirs = sorted(d for d in base_dirs if HSTACK_SKILL.search(d) or d.startswith(str(hstack_dir)))
     return {
         'transcripts': [str(p) for p in transcripts],
-        'verification': paths,
-        'first_repro_at': first, 'last_verified_at': last,
-        'repro_to_verified_seconds': seconds(first, last) if first and last and last >= first else None,
+        'checks': checks, 'verification': verification_counts(checks, verification),
+        'first_repro_at': None, 'last_verified_at': None, 'repro_to_verified_seconds': None,
         'review_calls': {'agent': dict(agents), 'seat_starts': dict(seats), 'direct_worker_starts': worker_starts,
-                         'skills': dict(skills), 'refused_starts': dict(refused)},
+                         'skills': dict(skills), 'refused_starts': dict(refused), 'unknown_starts': dict(unknown),
+                         'unknown_requests': unknown_requests},
         'tokens': {k: sum(int(u.get(k) or 0) for u in usage.values()) for k in TOKEN_FIELDS} if usage else None,
         'api_messages': len(usage),
         'cost_usd': round(sum(cost), 4) if cost else None,
@@ -757,11 +909,12 @@ def started_workers(text, session, cwd):
     first = parse_time(session['started_at']) - timedelta(minutes=1)
     last = parse_time(session['ended_at']) + timedelta(minutes=1)
     workspaces = dict(RECEIPT.findall(text))
+    calls = session['review_calls']
     workers, seen = [], set()
     for path, record in seat_records(text):
         for entry in record['seats']:
             ids = [entry.get(k) for k in ('request_id', 'task_id', 'dispatch_id')]
-            if entry.get('request_id') in seen or entry.get('status') == 'failed' or not any(i and i in text for i in ids):
+            if entry.get('request_id') in seen or not any(i and i in text for i in ids):
                 continue
             try:
                 requested = parse_time(entry['requested'])
@@ -769,20 +922,34 @@ def started_workers(text, session, cwd):
                 continue
             if not first <= requested <= last:
                 continue
-            seen.add(entry.get('request_id'))
+            request = entry.get('request_id')
+            seen.add(request)
+            role = entry.get('role')
+            status = entry.get('status')
+            if role and calls.get('unknown_requests', {}).get(request) == role and status in ('started', 'failed'):
+                calls['unknown_starts'][role] -= 1
+                if not calls['unknown_starts'][role]:
+                    del calls['unknown_starts'][role]
+                bucket = calls['seat_starts'] if status == 'started' else calls['refused_starts']
+                bucket[role] = bucket.get(role, 0) + 1
+                del calls['unknown_requests'][request]
+            if status == 'failed':
+                continue
             seat = entry.get('seat') or {}
             kind, _, selector = str(entry.get('worktree') or '').partition(':')
             folder = workspaces.get(entry.get('dispatch_id')) or {'path': selector, 'current': cwd}.get(kind)
             workers.append({'role': entry.get('role'), 'cli': seat.get('cli'),
                             'seat': ' '.join(str(v) for v in (seat.get('cli'), seat.get('model'), seat.get('effort')) if v),
                             'phase': worker_phase(entry.get('role'), entry.get('task_title')),
-                            'task_title': entry.get('task_title'), 'dispatch_id': entry.get('dispatch_id'),
+                            'start_status': entry.get('status'), 'task_title': entry.get('task_title'),
+                            'dispatch_id': entry.get('dispatch_id'),
                             'worktree': entry.get('worktree'), 'cwd': folder, 'requested': entry['requested'],
                             'answered': entry.get('answered'), 'record': str(path), 'matched': False, 'reason': None,
                             'rows': []})
-    calls = session['review_calls']
-    for role in sorted(set(calls['seat_starts']) - {w['role'] for w in workers}):
-        workers.append(unrecorded(role, 'a start call ran, but no run record names this session. It may have been refused'))
+    attempted = Counter(calls['seat_starts']) + Counter(calls.get('unknown_starts', {}))
+    missing = attempted - Counter(w['role'] for w in workers)
+    for role, count in sorted(missing.items()):
+        workers.extend(unrecorded(role, 'no matching seat record') for _ in range(count))
     workers += [unrecorded('orca orchestration worker-start', 'started without hstack_seats.py, so no run record names it')
                 for _ in range(calls['direct_worker_starts'])]
     return workers
@@ -1051,6 +1218,81 @@ def snapshot_transcripts(run_dir, session):
     return [target / 'main.jsonl', *sorted((target / 'subagents').glob('*.jsonl'))]
 
 
+def codex_worker_calls(entries):
+    """Read completed shell executions; ignore incomplete submissions and unknown result formats."""
+    commands, completed = {}, {}
+    for entry in entries:
+        event = entry.get('payload') or {}
+        kind, key = event.get('type'), event.get('call_id')
+        if not key:
+            continue
+        if kind == 'function_call' and event.get('name', '').split('.')[-1] == 'exec_command':
+            try:
+                command = json.loads(event['arguments'])['cmd']
+            except (KeyError, TypeError, ValueError):
+                continue
+            commands[key] = command
+        elif kind == 'exec_command_end':
+            argv = event.get('command')
+            if not isinstance(argv, list) or not argv or not isinstance(event.get('exit_code'), int):
+                continue
+            commands[key] = argv[-1] if len(argv) >= 3 and argv[-2] in ('-c', '-lc') else shlex.join(argv)
+            completed[key] = (event['exit_code'], entry.get('timestamp'))
+        elif kind == 'function_call_output' and key in commands and key not in completed:
+            output = event.get('output', '')
+            match = re.search(r'Process exited with code (\d+)', output) if isinstance(output, str) else None
+            if match:
+                completed[key] = (int(match[1]), entry.get('timestamp'))
+    return [{'id': key, 'name': 'Bash', 'text': commands[key], 'commands': shell_commands(commands[key]),
+             'passed': code == 0, 'completed_at': at} for key, (code, at) in completed.items()]
+
+
+def include_worker_checks(session, workers, rules):
+    checks = list(session['checks'])
+    missing = []
+    for worker in workers:
+        cli, files = worker['cli'], worker.get('files', [])
+        calls = []
+        for path in files:
+            if cli == 'claude':
+                calls.extend(tool_calls(read_jsonl(path)))
+            elif cli == 'codex':
+                calls.extend(codex_worker_calls(read_jsonl(path)))
+        if not files or cli not in ('claude', 'codex') or (cli == 'codex' and not calls):
+            missing.append(worker['seat'] or worker['role'])
+        checks.extend(verification_checks(calls, rules))
+    session.update(checks=checks, verification=verification_counts(checks, rules), unmeasured_workers=missing)
+
+
+def apply_timing(session, events):
+    """Only the observer can identify a reproduction and the check proving the repair."""
+    if not isinstance(events, dict):
+        return
+    times = []
+    for phase in ('reproduced', 'verified'):
+        event = events.get(phase)
+        if not isinstance(event, dict):
+            return
+        matches = [c for c in session['checks'] if c['id'] == event.get('call_id') and c['completed_at']]
+        if len(matches) != 1 or not isinstance(event.get('observed'), str) or not event['observed'].strip():
+            return
+        times.append(matches[0]['completed_at'])
+    elapsed = seconds(*times)
+    if elapsed >= 0 and events['reproduced']['call_id'] != events['verified']['call_id']:
+        session.update(first_repro_at=times[0], last_verified_at=times[1], repro_to_verified_seconds=elapsed)
+
+
+def grade_status(run, graded):
+    if not graded:
+        return 'not run'
+    product = Path(run['product']).resolve()
+    if (graded.get('case') != run['case'] or graded.get('product') != str(product)
+            or not graded.get('product_digest') or not product.is_dir()
+            or graded['product_digest'] != digest(product)):
+        return 'unverified grade'
+    return graded['status']
+
+
 def summarize(run_dir):
     run_dir = Path(run_dir).resolve()
     run = read_json(run_dir / 'run.json')
@@ -1063,20 +1305,30 @@ def summarize(run_dir):
     first = launches[0] if launches else {}
     # Only a launch whose transcript showed the command counts as a run.
     started = first.get('status') == 'started'
+    grade_verdict = grade_status(run, graded)
     row = {'run': str(run_dir), 'case': run['case'], 'arm': run['arm'], 'hstack': run['hstack_source'],
            'product_commit': run['product_commit'], 'request_sha256': run['request_sha256'],
-           'prompt_sha256': run.get('prompt_sha256'),
+           'prompt_sha256': first.get('prompt_sha256'), 'prepared_prompt_sha256': run.get('prompt_sha256'),
+           'orca_version': first.get('orca_version'), 'role_seats': first.get('role_seats'),
+           'prepare_tool': run.get('tool'), 'grade_tool': graded.get('tool') if graded else None,
+           'grader_image': graded.get('grader_image') if graded else None,
+           'resume_conditions': [{key: entry.get(key) for key in
+                                  ('model', 'effort', 'orca_version', 'claude_version', 'role_seats', 'prompt_sha256')}
+                                 for entry in launches[1:]],
            'launch_status': first.get('status', 'unconfirmed') if launches else 'not launched',
            'launches': len(launches), 'resumes': sum(1 for entry in launches if entry.get('resume')),
            'model': first.get('model'), 'effort': first.get('effort'), 'claude_version': first.get('claude_version'),
-           'grade': graded['status'] if graded else 'not run',
-           'missed_regressions': graded['missed_regressions'] if graded else None,
+           'grade': grade_verdict,
+           'missed_regressions': graded['missed_regressions'] if graded and grade_verdict != 'unverified grade' else None,
            'decisions_changed': decisions.read_text().strip() if decisions.is_file() else '',
            'in_scratchpad': bool(SCRATCHPAD.search(run['product']))}
     transcripts = snapshot_transcripts(run_dir, first['session_id']) if started else []
     row['session'] = analyze(transcripts, case['verification'], run['hstack']) if transcripts else None
     row['workers'] = session_workers(transcripts, row['session'], run['product'],
                                      {entry['session_id'] for entry in launches}) if row['session'] else None
+    if row['session']:
+        include_worker_checks(row['session'], row['workers'], case['verification'])
+        apply_timing(row['session'], read_json(run_dir / 'verification-events.json'))
     return row
 
 
@@ -1121,11 +1373,13 @@ def describe(row):
         return dict.fromkeys(('verification', 'reviews', 'time', 'tokens', 'cost', 'pinned', 'interruptions',
                               'session_phases', 'worker_phases', 'workers', 'share'), 'not run')
     ran = [f'{label} {v["passed"]}/{v["runs"]}' for label, v in s['verification'].items() if v['runs']]
+    if s.get('unmeasured_workers'):
+        ran.append(f'{UNMEASURED}: ' + ', '.join(s['unmeasured_workers']))
     calls = s['review_calls']
     reviews = [f'Agent {k} {v}' for k, v in sorted(calls['agent'].items())]
     reviews += [f'seat {k} {v}' for k, v in sorted(calls['seat_starts'].items()) if worker_phase(k, None) == 'review']
-    reviews += [f'worker-start {calls["direct_worker_starts"]}'] if calls['direct_worker_starts'] else []
-    reviews += [f'skill {k} {v}' for k, v in sorted(calls['skills'].items())]
+    reviews += [f'{k} {v} (start unknown)' for k, v in sorted(calls['unknown_starts'].items())
+                if worker_phase(k, None) == 'review']
     tokens = s['tokens']
     return {'verification': '; '.join(ran) or 'none ran',
             'reviews': '; '.join(reviews) or '0',
@@ -1138,16 +1392,49 @@ def describe(row):
             **usage_cells(s, row.get('workers') or [])}
 
 
-def mismatches(rows):
+def mismatches(rows, table_tool=None):
     """The conditions AC-5.1 holds equal across the arms of one case."""
     problems = []
     for case in sorted({r['case'] for r in rows}):
         arms = [r for r in rows if r['case'] == case]
-        for key in ('product_commit', 'request_sha256', 'prompt_sha256', 'model', 'effort', 'claude_version'):
-            values = {str(r[key]) for r in arms if r['launches'] or key in ('product_commit', 'request_sha256', 'prompt_sha256')}
+        images = {r['grader_image'] for r in arms if r['grade'] != 'not run'}
+        if len(images) > 1:
+            problems.append(f'{case}: grader images differ across runs')
+        by_arm = {}
+        for r in arms:
+            digest_value = r['hstack'].get('digest')
+            if digest_value:
+                by_arm.setdefault(r['arm'], set()).add(digest_value)
+            else:
+                problems.append(f'{case}/{r["arm"]}: hstack digest unmeasured')
+        for arm, versions in by_arm.items():
+            if len(versions) > 1:
+                problems.append(f'{case}/{arm}: different hstack digests in repetitions')
+        if by_arm.get('current', set()) & by_arm.get('candidate', set()):
+            problems.append(f'{case}: current and candidate share an hstack digest')
+        for key in ('product_commit', 'request_sha256', 'prompt_sha256', 'model', 'effort', 'claude_version',
+                    'orca_version', 'role_seats'):
+            values = {json.dumps(r[key], sort_keys=True, ensure_ascii=False) if isinstance(r[key], dict) else str(r[key])
+                      for r in arms if r['launches'] or key in ('product_commit', 'request_sha256')}
             if len(values) > 1:
                 problems.append(f'{case}: {key} differs across arms ({", ".join(sorted(values))})')
         for r in arms:
+            if r['launches']:
+                for key in ('prompt_sha256', 'orca_version', 'role_seats'):
+                    if not r[key]:
+                        problems.append(f'{case}/{r["arm"]}: actual {key} unmeasured')
+                if r['prompt_sha256'] and r['prompt_sha256'] != r['prepared_prompt_sha256']:
+                    problems.append(f'{case}/{r["arm"]}: submitted prompt differs from prepared request')
+                for resumed in r['resume_conditions']:
+                    if resumed['prompt_sha256'] or any(resumed[k] != r[k] for k in resumed if k != 'prompt_sha256'):
+                        problems.append(f'{case}/{r["arm"]}: resume changed conditions or supplied another prompt')
+            for label in ('prepare_tool', 'grade_tool'):
+                if label == 'grade_tool' and r['grade'] == 'not run':
+                    continue
+                if table_tool and r[label] != table_tool:
+                    problems.append(f'{case}/{r["arm"]}: {label} differs from table or was not recorded')
+            if r['grade'] == 'unverified grade':
+                problems.append(f'{case}/{r["arm"]}: grade does not identify this product and its current contents')
             if r['launches'] and r['launch_status'] != 'started':
                 problems.append(f'{case}/{r["arm"]}: launch status {r["launch_status"]}, so the run reads not run. '
                                 f'Its transcript never showed {COMMAND} running')
@@ -1161,7 +1448,7 @@ def mismatches(rows):
 HEADER = ('Case', 'Arm', 'Verification run (passed/runs)', 'Extra review calls', 'Decisions changed',
           'Missed regressions', 'Grade', 'Repro to verified', 'Tokens (main + subagents)',
           'Main + subagent tokens by phase', 'Worker tokens by phase', 'Workers matched/unmatched',
-          'Review and verification share of run tokens', 'Cost', 'Interruptions', 'Resumes', 'hstack pinned')
+          'Review and verification share of run tokens', 'Cost', 'Interruptions', 'Resumes', 'hstack pinned', 'hstack version / digest')
 
 
 def table(run_dirs):
@@ -1173,12 +1460,14 @@ def table(run_dirs):
         resumes = str(row['resumes']) if row['launches'] else 'not run'
         cells = (row['case'], row['arm'], d['verification'], d['reviews'], row['decisions_changed'], missed, row['grade'],
                  d['time'], d['tokens'], d['session_phases'], d['worker_phases'], d['workers'], d['share'],
-                 d['cost'], d['interruptions'], resumes, d['pinned'])
+                 d['cost'], d['interruptions'], resumes, d['pinned'],
+                 f'{row["hstack"].get("version") or "?"} / {(row["hstack"].get("digest") or UNMEASURED)[:12]}')
         lines.append('| ' + ' | '.join(str(c).replace('|', '\\|').replace('\n', ' ') for c in cells) + ' |')
-    problems = mismatches(rows)
+    identity = tool_identity()
+    problems = mismatches(rows, identity)
     if problems:
         lines += ['', 'Condition mismatches:', ''] + [f'- {p}' for p in problems]
-    return '\n'.join(lines) + '\n', {'schema_version': 1, 'generated_at': now(), 'rows': rows, 'mismatches': problems}
+    return '\n'.join(lines) + '\n', {'schema_version': 1, 'generated_at': now(), 'tool': identity, 'rows': rows, 'mismatches': problems}
 
 
 def main():
