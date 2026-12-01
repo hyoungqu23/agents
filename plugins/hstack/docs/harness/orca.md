@@ -57,7 +57,7 @@ Leave legacy code outside the change's scope as it is.
 
 ### Mistakes that repeat
 
-When the same cause makes a mistake in two different tasks, read `<hstack>/skills/correct/SKILL.md` and follow it for that cause. Do not add another instruction to a review, a skill or a prompt. Several comments in one review count as one task. `correct` fixes the mistake class at the highest level that works: the code's structure, then types, then a lint or CI check whose error names the fix, then a test, and docs last.
+During implementation or reflection, when the same cause makes a mistake in two different tasks, read `<hstack>/skills/correct/SKILL.md` and follow it for that cause. Do not add another instruction to a review, a skill or a prompt. Several comments in one review count as one task. `correct` fixes the mistake class at the highest level that works: the code's structure, then types, then a lint or CI check whose error names the fix, then a test, and docs last.
 
 | pstack | Here |
 | --- | --- |
