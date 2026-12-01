@@ -140,19 +140,103 @@ These rows replace the Claude Code adapter's Models table and every skill's rule
 | `-fast`, and "use the nearest valid slug of the same family" when a slug is rejected | Do not apply. When `start` refuses a seat, report the refusal. Never fall back to the session model |
 | `reviewed by <model>` | The seat as the seats file writes it, such as `reviewed by codex` or `reviewed by agy gemini-4-neon-xhigh` |
 
+## Reviews
+
+hstack's unit of work is one implementer who reproduces, implements and verifies one user behavior. Another seat reviews the work only when a branch below adds it. These rules replace the pstack steps in Overrides, which start a review or a panel on their own.
+
+### What the run reports
+
+Each run ends with the verification records that the Verification section asks for and a list of extra reviews. The list starts empty. Only a branch below adds an entry, and each entry has these fields:
+
+| Field | Holds |
+| --- | --- |
+| `kind` | `single-reviewer`, `panel`, `repo-gate` or `trail-review` |
+| `reason` | The branch that added the entry (`open question`, `repo gate`, `user asked` or `hard to reverse`) and the fact behind it, such as `hard to reverse: drops the sessions table` |
+| `seat` | The seat as the seats file writes it, or the gate's name, such as `CODEOWNERS` |
+| `question` | What the review was asked |
+| `outcome` | What came back and what it changed: `no change`, `changed <files>, re-verified <verdict>`, `pending <owner>` or `unreviewed: <reason>` |
+
+The final reply gives each behavior's verification path and verdict, then the count and one line per entry. `Extra reviews: 0` is a valid count.
+
+```text
+Verification of <behavior>: <path>, <verdict>
+Extra reviews: <n>
+- <kind>, <seat>. Reason: <reason>. Question: <question>. Outcome: <outcome>.
+```
+
+### Default: no extra review
+
+A change finishes with no extra review when all of these hold:
+
+- Its success condition is clear.
+- It is reversible. No hard-to-reverse case in Exceptions applies.
+- Each user behavior it changes has a verification record whose verdict is `VERIFIED`.
+- The evidence leaves no open technical question.
+
+This path adds no entry and starts no reviewer, so a reviewer seat that is missing or broken cannot stop it. A repo gate or a review the user asked for still adds its own entry, as Exceptions says. A `FAILED` record goes back to the same implementer, as the Verification section says. A behavior without a `VERIFIED` record does not finish on this path, and a review does not replace the missing record. Report it `UNVERIFIED`, as the Verification section says.
+
+### One open question
+
+When the evidence leaves one technical question that needs an independent answer, send that question to one reviewer. A question that a run could settle is not open. Run it first, as poteto-mode's Non-negotiables say for a fork.
+
+1. List the pool with `seats --role "arena cross-judge pool"`. In file order, preflight each non-Claude seat until one passes. Keep its index for the start:
+
+   ```sh
+   python3 <hstack>/scripts/hstack_seats.py preflight --role "arena cross-judge pool" --judge-index <n>
+   ```
+
+2. Write a spec that holds only the existing evidence (the commands, their output and the paths), the expected behavior and the question. Tell the reviewer to edit nothing.
+3. Start one worker as Workers says, with `--role "arena cross-judge pool"`, `--worktree current` and the same `--index <n>`. If all eligible seats fail preflight, follow Before the first step for an unavailable review.
+4. When the answer changes code, re-verify each affected behavior on the path that verified it before. Put the new verdict in the entry's outcome.
+
+The entry's kind is `single-reviewer`. `interrogate` needs two seats at least and never runs for an open question. A second open question is a second entry with its own reviewer.
+
+### Exceptions
+
+Each of these applies in full. Its entry's reason names the exception, so a reader of the reply can tell it from a default run.
+
+| Exception | Kind | What runs |
+| --- | --- | --- |
+| A gate the repo requires: a required review, `CODEOWNERS`, a CI gate, or a review rule in the repo's agent instructions | `repo-gate` | The gate as the repo writes it. Run the CI commands that can run here and follow the review rule. Record each required reviewer or code owner as `pending <owner>`. No hstack seat replaces a person the repo requires |
+| A panel or review the user explicitly asked for, such as `/hstack:arena`, `/hstack:interrogate`, "get a second opinion" or a review of the trail | `panel`, `single-reviewer` or `trail-review` | What the user asked for, in full. A panel runs as Panels says. A second opinion is one worker from the second-opinion row in Models. A trail review is `show-me-your-work`'s cross-model review |
+| A pre-review of a hard-to-reverse change: a data migration or deletion, a public API or schema contract, auth or permissions, or infra or deploy | `panel` | pstack's one-way-door routes. `architect` runs `arena` while the design is still open, and `interrogate` reviews the change before you open its PR |
+
+### Product choices
+
+When the expected behavior depends on a product choice, the owner makes it. Give the owner a demo (a screen capture, a recording or command output) and the options. No review panel decides product intent, and handing the choice to the owner adds no entry.
+
+### Overrides
+
+| pstack text or step | Here |
+| --- | --- |
+| `playbooks/feature.md` step 4, "When the implementation admits multiple valid shapes (error handling, abstraction layer, test structure), delegate via the **arena** skill instead", marked mandatory | Alternatives of that kind do not open `arena`. The implementer picks one and records why, in the trail when there is one and in the reply's "what you chose and why" |
+| `playbooks/feature.md` step 7, "If the design is contested, `interrogate` before shipping" | Not automatic. A contested technical point is an open question for one reviewer. A split in product intent goes to the owner. `interrogate` runs only as an exception |
+| `playbooks/bug-fix.md` step 2, "an `interrogate` fan-out" | Not automatic, as for feature step 7 |
+| `poteto-mode` Non-negotiables, "Bakeoff → **arena**" | Only an exception opens `arena` |
+| `poteto-mode` Non-negotiables, "Contested design → **interrogate**" | Only an exception runs `interrogate`. A contested technical point is an open question |
+| `poteto-mode` Non-negotiables, "Long or unattended work → **show-me-your-work**" | Keep the trail. Its review follows the next row |
+| `show-me-your-work`, "Cross-model review of the trail" | Runs only as a `trail-review` exception, when the user or a repo rule asks for it. A long or unattended run alone is not a reason. The audit of the log against the transcript still runs |
+| `show-me-your-work`, the Attention section's first line, `reviewed by <model>` | When no trail review ran, write `reviewed by none (<reason>)`, such as `reviewed by none (no exception applied)`. The flags under it come from your own audit |
+| `poteto-mode` Subagents, "A second opinion is the same prompt on another vendor's model" | Holds when the user asks for a second opinion. The reviewer for an open question gets only the evidence, the expected behavior and the question |
+| `architect`, "For a large or contested design, run the **arena** skill" | Only for a hard-to-reverse design, as Exceptions says. Otherwise `architect` sketches two shapes and picks one, as its first paragraph says |
+| `figure-it-out` Phase B, "For one-way-door design decisions, run the **architect** skill (it runs **arena**)" | Unchanged. A one-way door is the hard-to-reverse exception |
+| `figure-it-out` Phase C, "Pair delegated work with a judge" | The judge is the unit's verification record. A reviewer seat joins only through a branch above |
+
 ## Workers
 
 Follow Orca's own guide for everything after a worker starts: ending your turn, being woken, reading messages, answering questions and handling escalations. Run `orca skills get orchestration` once per session before the first worker and follow it, except where this section says otherwise.
 
 ### Before the first step
 
-Before the first step of a playbook, check every role that has a `codex` or `agy` seat and that the playbook will start as a worker, including `arena cross-judge pool` when it asks for a second opinion or runs `show-me-your-work`:
+Before the first step of a playbook, check every role that has a `codex` or `agy` seat and that the playbook is certain to start as a worker. These are the playbook's own role when its seat is `codex` or `agy`, and the role of a reviewer or panel that the user's request already asks for:
 
 ```sh
 python3 <hstack>/scripts/hstack_seats.py preflight --role <role> [--role <role> ...] [--reads <path> ...]
 ```
 
-When it prints a problem, show it and stop before the first step, so no work is done that a worker would then fail to review. A playbook that starts no worker needs no preflight.
+For an explicit second opinion, use the indexed pool selection in One open question here. When no required seat can run, show the problem and stop before the first step. A playbook that starts no worker needs no preflight, and the default path in Reviews starts none.
+
+For a review discovered during the run, check its seats when the branch is reached. For a panel use Panels’ Seats step 1. If an explicit user request or repo gate cannot run, report the blocker and pause the step that requires it. A hard-to-reverse change waits for its design review before proceeding and for its pre-PR review before opening the PR. For an optional technical question with no available reviewer, record `unreviewed: <the problem>` and report the open question with the evidence.
 
 ### Starting
 
