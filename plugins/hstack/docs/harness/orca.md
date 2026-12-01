@@ -46,7 +46,61 @@ fi
 | Skill named | Here |
 | --- | --- |
 | `/deslop` from `cursor-team-kit` | Skip with the line `Skipped in hstack: /deslop. hstack has no equivalent.` |
-| `control-ui` or `control-cli` from `cursor-team-kit` | The `build:dogfood` skill when it is installed. Otherwise skip with the line |
+| `control-ui` or `control-cli` from `cursor-team-kit` | Follow Verification |
+
+## Verification
+
+hstack picks the path that runs a behavior, runs it and reports the result. The product repo owns its seed data, user journeys and domain rules.
+
+Every step that verifies or reproduces a behavior writes one record per behavior in its reply or report:
+
+| Field | Holds |
+| --- | --- |
+| Behavior | The user action and the result it should produce |
+| Path | `project`, `public-tool` or `none`, and the skill, spec, command or tool that ran |
+| Start state | The commit, and the setup, seed data and account the run used |
+| Steps | The command that ran, or the user actions in order |
+| Expected | What the user should see. For a CLI, the exit code, the output and the files it writes |
+| Observed | What the run showed, in the same terms |
+| Evidence | Where the result files, terminal output or screenshots are kept |
+| Verdict | `VERIFIED` when observed matches expected, `FAILED` when it does not, `UNVERIFIED` when no path ran to the end |
+
+### Pick the path
+
+Try these in order for the behavior you change or reproduce:
+
+1. The repo's own path for this behavior: a `verify-*` project skill, found as Project skills says, or an E2E spec, CLI invocation or test script that the repo already names in its package scripts, Makefile, README or CI workflow. Run it. Reading it is not running it. The path is `project`.
+2. If the repo has no such path, or its path stops before the behavior can be observed, record what blocked it and use a public tool that fits the program: browser automation for a web UI, a shell or PTY run for a CLI, and HTTP requests for a service. Check a CLI by its exit code, its output and the files it writes. The path is `public-tool`. Run `build:dogfood` only when the user asks for QA or dogfood.
+3. When no path can run because of the environment, a permission or the data, the path is `none` and the verdict is `UNVERIFIED`. Report each path you tried, the condition that blocked it and the behaviors left unconfirmed.
+
+A path counts only when it runs the behavior where its user meets it: the screen for a UI, the command for a CLI, the request for a service. A passing typecheck, lint or unit test is not a UI or CLI verification. Report those checks beside the record. They never change its verdict.
+
+### Act on the verdict
+
+- On `FAILED`, the implementer that wrote the change fixes it and reruns the same path. Add no reviewer for it. An implementer that runs the path itself loops before it reports. When you find `FAILED` after it reported, send it the record: `SendMessage` to an `Agent`, or a message to an Orca worker as Orca's guide says. When that implementer is gone, start a fresh one with its branch and the record.
+- `UNVERIFIED` is never a pass. Report it as `UNVERIFIED` in the reply and the PR, never as done or passed.
+- At the base commit, record a reproduction only when the observed failure matches the reported symptom. An unrelated failure or a run that never reaches the trigger leaves reproduction unconfirmed.
+
+### Fill a missing step
+
+When a missing setup step blocks the journey on either the project or public-tool path, first try to recover it from the repo. For a step you can establish, such as launching the app, seeding data, a test account, logging in, or reaching the screen or command, add only that step to the repo's existing command or README, in the same change. When the repo's description already reproduces the journey, add nothing. Do not add a profile or a `verify-*` skill. `create-verification-skill` is for a repo where several steps repeat across tasks.
+
+After you add a step, run one handoff. Start a fresh agent for the `swarm workers` role, as Models says, with none of this conversation. An Orca worker gets `--worktree new-child --name <slug>-handoff --base-branch <commit>`, where `<commit>` holds the added step. An `Agent` call gets `isolation: "worktree"` and a brief that names that commit. The brief names only the behavior, the repo files that hold the steps, the record shape above and an evidence folder outside the worktree. The agent follows only the written steps and writes its own record. The handoff passes when both agents reached the target behavior and observed the same result with the same verdict. For a bug reproduction, both must observe the reported symptom. An `UNVERIFIED` record leaves the handoff incomplete. When they differ, the written steps still miss something. Add it and run the handoff again. Removing the worktree leaves the evidence folder, and the report names it.
+
+### Steps this replaces
+
+| pstack step | Here |
+| --- | --- |
+| poteto-mode Non-negotiables, the Shipping UI / IDE / CLI line | Write a record for each behavior the change ships, with a path from Pick the path |
+| poteto-mode Subagents, "Give a fix round ... to a fresh subagent" | For a `FAILED` record, Act on the verdict decides |
+| Bug fix step 1, "Reproduce it yourself on the matching surface via the control skill" | Reproduce with Pick the path. Ask the user to reproduce only after every path ends `UNVERIFIED`. The record's blocking condition is the stated reason |
+| Bug fix step 4, "Verify on the same surface" | Rerun the path that reproduced the bug, at the fix commit. The record turns from `FAILED` to `VERIFIED`. Paste both records in the reply |
+| Feature step 5, "Verify on the matching surface" | Write a record for each behavior the feature adds, at the head commit |
+| Refactoring step 6, "a smoke run on the matching surface via the relevant control skill" | Run the same path at the base commit and at the head. The base's observed is the head's expected |
+| Prototype step 5, Runtime forensics step 1, Perf issue step 1 and Visual parity step 4, "the control skill" | Reach and drive the app with Pick the path. The playbook still names what to capture. A scratch prototype has no repo path, so start at step 2 |
+| Autopilot-full step 4, "through its control skill", and Shipping step 1, "with the matching control skill" | Each verifier writes a record for each load-bearing behavior with Pick the path. `PASS` and `PASS+NOTES` need `VERIFIED` records. A `FAILED` record posts `FAIL`. An `UNVERIFIED` record posts `UNVERIFIED`, which Shipping step 2 treats as no `PASS` |
+| figure-it-out Phase C, "VERIFIED, NOT VERIFIED, or INCONCLUSIVE" | `VERIFIED`, `FAILED` or `UNVERIFIED`. For a Phase C experiment that made no progress, record `FAILED`, revert it and test the next hypothesis. For an implementation defect, repair and rerun the same path. INCONCLUSIVE is `UNVERIFIED` |
+| figure-it-out Phase E, "Check the whole against the Phase A predicate on the real product" | Write a record for each behavior in the predicate, at the final commit. An `UNVERIFIED` record leaves the predicate open |
 
 ## Seats
 
