@@ -179,14 +179,14 @@ This path adds no entry and starts no reviewer, so a reviewer seat that is missi
 
 When the evidence leaves one technical question that needs an independent answer, send that question to one reviewer. A question that a run could settle is not open. Run it first, as poteto-mode's Non-negotiables say for a fork.
 
-1. Check the reviewer's seat right before the start, as Before the first step says:
+1. List the pool with `seats --role "arena cross-judge pool"`. In file order, preflight each non-Claude seat until one passes. Keep its index for the start:
 
    ```sh
-   python3 <hstack>/scripts/hstack_seats.py preflight --role "arena cross-judge pool"
+   python3 <hstack>/scripts/hstack_seats.py preflight --role "arena cross-judge pool" --judge-index <n>
    ```
 
 2. Write a spec that holds only the existing evidence (the commands, their output and the paths), the expected behavior and the question. Tell the reviewer to edit nothing.
-3. Start one worker as Workers says, with `--role "arena cross-judge pool"`, `--worktree current` and no `--index`. This is the second-opinion row in Models.
+3. Start one worker as Workers says, with `--role "arena cross-judge pool"`, `--worktree current` and the same `--index <n>`. If all eligible seats fail preflight, follow Before the first step for an unavailable review.
 4. When the answer changes code, re-verify each affected behavior on the path that verified it before. Put the new verdict in the entry's outcome.
 
 The entry's kind is `single-reviewer`. `interrogate` needs two seats at least and never runs for an open question. A second open question is a second entry with its own reviewer.
@@ -234,9 +234,9 @@ Before the first step of a playbook, check every role that has a `codex` or `agy
 python3 <hstack>/scripts/hstack_seats.py preflight --role <role> [--role <role> ...] [--reads <path> ...]
 ```
 
-When it prints a problem, show it and stop before the first step. A playbook that starts no worker needs no preflight, and the default path in Reviews starts none.
+For an explicit second opinion, use the indexed pool selection in One open question here. When no required seat can run, show the problem and stop before the first step. A playbook that starts no worker needs no preflight, and the default path in Reviews starts none.
 
-When a Reviews branch needs a reviewer or a panel, check its role right before the start, not before the first step. For a panel, Panels' Seats step 1 is that check. When it prints a problem, start nothing for that entry and go on with the run. Set the entry's outcome to `unreviewed: <the problem>` and report the question as unreviewed next to the verification evidence. Never drop the entry, and never report it as reviewed.
+For a review discovered during the run, check its seats when the branch is reached. For a panel use Panels’ Seats step 1. If an explicit user request or repo gate cannot run, report the blocker and pause the step that requires it. A hard-to-reverse change waits for its design review before proceeding and for its pre-PR review before opening the PR. For an optional technical question with no available reviewer, record `unreviewed: <the problem>` and report the open question with the evidence.
 
 ### Starting
 

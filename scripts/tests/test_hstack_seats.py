@@ -144,6 +144,15 @@ class Fixture(unittest.TestCase):
 
 
 class SeatsFileTests(Fixture):
+    def test_unused_invalid_panel_does_not_block_another_role(self):
+        self.write_seats('interrogate reviewers: codex\n')
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(seats.main(['validate', '--offline']), 1)
+            self.assertEqual(seats.main(['seats', '--role', 'bug-fix']), 0)
+            self.assertEqual(seats.main(['preflight', '--role', 'bug-fix']), 0)
+            self.assertEqual(self.start(role='bug-fix'), 0)
+            self.assertEqual(self.start(role='interrogate reviewers'), 2)
+
     def test_defaults_cover_every_role_and_pass(self):
         roles, problems = seats.read_seats()
         self.assertEqual(problems, [])
@@ -404,9 +413,9 @@ class StartTests(Fixture):
                                          'path:/tmp/login-codex-adversary-b']), 2)
         self.assertEqual(len(self.starts()), 2)
 
-    def test_bad_seats_file_refuses_every_start(self):
+    def test_bad_role_refuses_its_start(self):
         self.write_seats('bug-fix: codex high\n')
-        self.assertEqual(self.start(index='1'), 2)
+        self.assertEqual(self.start(role='bug-fix'), 2)
         self.assertEqual(self.starts(), [])
 
     def test_missing_seat_index_is_refused(self):

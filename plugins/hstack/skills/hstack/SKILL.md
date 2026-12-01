@@ -9,7 +9,6 @@ disable-model-invocation: true
 hstack is pstack for Claude Code, with other vendors' seats run as Orca workers.
 
 1. Read [the Claude Code adapter](../../docs/harness/claude-code.md), then [the Orca adapter](../../docs/harness/orca.md). The Orca adapter wins where the two disagree.
-2. Run `python3 <hstack>/scripts/hstack_seats.py validate --offline`, with `<hstack>` the folder two levels above this file. It checks the seats file only. When it fails, show what it printed, tell the user to run `/hstack:setup-pstack`, and stop.
-3. Read [poteto-mode](../poteto-mode/SKILL.md) and follow it with the user's request. Once a playbook is matched, check the workers it will start as the Orca adapter's "Before the first step" says.
+2. Read [poteto-mode](../poteto-mode/SKILL.md) and follow it with the user's request. Once a playbook is matched, look up each role it uses with `python3 <hstack>/scripts/hstack_seats.py seats --role <role>` and follow the Orca adapter's "Before the first step". If a required role is invalid, show its diagnostic and point to `/hstack:setup-pstack`. Setup checks the complete seats file.
 
 When the matched playbook is Autonomous run, Autopilot-full, Autopilot-stack, Babysit or Shipping, tell the user once that hstack has not yet checked that playbook with Orca workers, then follow it.
