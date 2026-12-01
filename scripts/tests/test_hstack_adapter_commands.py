@@ -34,13 +34,6 @@ def shell_blocks(text):
     return blocks
 
 
-def block(name):
-    found = [commands for _, commands in shell_blocks(ADAPTER.read_text()) if CASES[name] in commands]
-    if len(found) != 1:
-        raise AssertionError(f'orca.md has {len(found)} {name} blocks, expected one')
-    return found[0]
-
-
 def fill(commands, **values):
     for name, value in values.items():
         commands = commands.replace(f'<{name}>', str(value))
@@ -90,12 +83,12 @@ def link_problems(command, project):
 def seat_from_scope(test, top, cwd, run_dir):
     """Freeze the scope from cwd as Panels' Worktrees says, and copy it into seat a."""
     snapshot = run_dir / 'run-scope'
-    result = sh(fill(block('scope snapshot'), base='cat <snapshot>/head', paths='.',
+    result = sh(fill(test.block('scope snapshot'), base='cat <snapshot>/head', paths='.',
                      snapshot=snapshot), cwd)
     test.assertEqual(result.returncode, 0, result.stderr)
     seat = run_dir / 'seat-a'
     git(top, 'worktree', 'add', '-q', '--detach', str(seat), (snapshot / 'head').read_text().strip())
-    result = sh(fill(block('seat copy'), worktree=seat, snapshot=snapshot, letter='a'), top)
+    result = sh(fill(test.block('seat copy'), worktree=seat, snapshot=snapshot, letter='a'), top)
     test.assertEqual(result.returncode, 0, result.stderr)
     return snapshot, seat
 
@@ -114,24 +107,28 @@ def new_repo(run_dir, files, forced=()):
 
 
 class AdapterShellBlockTests(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.run_dir = Path(directory.name).resolve()
+    def block(self, name):
+        found = [(line, body) for line, body in self.blocks if CASES[name] in body]
+        self.assertEqual(len(found), 1, name)
+        line, body = found[0]
+        self.exercised.add(line)
+        return body
 
     def test_every_block_that_runs_git_or_links_has_a_case(self):
-        for line, commands in shell_blocks(ADAPTER.read_text()):
+        self.blocks = shell_blocks(ADAPTER.read_text())
+        self.exercised = set()
+        for check in (self.check_skill_link, self.check_scope_copy, self.check_worker_changes):
+            with self.subTest(check=check.__name__), tempfile.TemporaryDirectory() as temp:
+                self.run_dir = Path(temp).resolve()
+                check()
+        for line, commands in self.blocks:
             if CHANGES_GIT_OR_LINKS.search(PLACEHOLDER.sub('', commands)):
-                cases = [name for name, marker in CASES.items() if marker in commands]
-                with self.subTest(line=line):
-                    self.assertEqual(len(cases), 1,
-                                     f'orca.md:{line} runs git, ln or rsync, and no test runs it. '
-                                     f'Add a case for it to scripts/tests/{Path(__file__).name}.')
+                self.assertIn(line, self.exercised, f'orca.md:{line} needs an executable test case')
 
-    def test_skill_link_works_in_a_category_folder_and_on_a_rerun(self):
-        self.assertEqual(link_problems(block('skill link'), self.run_dir), [])
+    def check_skill_link(self):
+        self.assertEqual(link_problems(self.block('skill link'), self.run_dir), [])
 
-    def test_scope_frozen_from_a_subfolder_reaches_the_seat(self):
+    def check_scope_copy(self):
         top = new_repo(self.run_dir, {'dir/file': 'base\n'})
         (top / 'dir/file').write_text('edited\n')
         (top / 'dir/new.txt').write_text('new\n')
@@ -140,7 +137,7 @@ class AdapterShellBlockTests(unittest.TestCase):
                          ['M\tdir/file', 'A\tdir/new.txt'])
         self.assertEqual((seat / 'dir/file').read_text(), 'edited\n')
 
-    def test_comparison_lists_the_workers_changes_and_keeps_its_index(self):
+    def check_worker_changes(self):
         top = new_repo(self.run_dir, {'.gitignore': '*.env\n', 'a.txt': 'base\n',
                                       'local.env': 'tracked though ignored\n'}, forced=['local.env'])
         snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
@@ -150,8 +147,14 @@ class AdapterShellBlockTests(unittest.TestCase):
         git(seat, 'add', '-f', 'forced.env')
         index = Path(git(seat, 'rev-parse', '--path-format=absolute', '--git-path', 'index').strip())
         before = index.read_bytes()
-        result = sh(fill(block('seat comparison'), worktree=seat, snapshot=snapshot, letter='a'), top)
+        ignored = seat / 'worker.env'
+        ignored.write_text('worker-only setting\n')
+        # find -newer uses a strict comparison on filesystems with coarse timestamps.
+        os.utime(snapshot / 'a.tree', (1, 1))
+        result = sh(fill(self.block('seat comparison'), worktree=seat, snapshot=snapshot, letter='a'), top)
+        self.assertEqual(result.returncode, 0, result.stderr)
         listed = result.stdout.splitlines()
+        self.assertIn(str(ignored), listed)
         problems = [f'It missed {entry!r}.' for entry in ('M\ta.txt', 'A\tnew.txt') if entry not in listed]
         if index.read_bytes() != before:
             problems.append("It changed the seat worktree's own index. "

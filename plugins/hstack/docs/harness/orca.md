@@ -43,7 +43,7 @@ fi
 
 ### Which example to copy
 
-An implementer copies the nearest example. When that example disagrees with the repo's current convention, follow the convention. Such a disagreement is a deprecated API, a pattern that a lint rule or the repo's agent instructions forbid, or a legacy wrapper that newer code skips.
+Before copying the nearest example, check it against the currently supported API and the repo’s conventions. A deprecated API, a forbidden dependency or a legacy wrapper can make a nearby example out of date.
 
 1. Find the currently supported API or a representative call site. Look in recent commits to the same kind of code, the repo's agent instructions, the lint configuration and the package's public exports.
 2. Write the change against it.
@@ -57,13 +57,13 @@ Leave legacy code outside the change's scope as it is.
 
 ### Mistakes that repeat
 
-When the same cause makes a mistake in two different tasks, run `/hstack:correct` on that cause. Do not add another instruction to a review, a skill or a prompt. Several comments in one review count as one task. `correct` fixes the mistake class at the highest level that works: the code's structure, then types, then a lint or CI check whose error names the fix, then a test, and docs last.
+When the same cause makes a mistake in two different tasks, read `<hstack>/skills/correct/SKILL.md` and follow it for that cause. Do not add another instruction to a review, a skill or a prompt. Several comments in one review count as one task. `correct` fixes the mistake class at the highest level that works: the code's structure, then types, then a lint or CI check whose error names the fix, then a test, and docs last.
 
 | pstack | Here |
 | --- | --- |
 | `correct`'s "A class counts once it has happened twice." | Twice means two different tasks. Several comments in one review count once |
 | `correct`'s "Prove each new check fails on a real past mistake." | Also show that it passes on the allowed normal case. Paste both outputs |
-| `reflect`'s "What a lint, script or check could enforce goes to the backlog, not into prose." | When its cause made the same mistake in two different tasks, run `/hstack:correct` instead |
+| `reflect`'s "What a lint, script or check could enforce goes to the backlog, not into prose." | When its cause made the same mistake in two different tasks, follow `<hstack>/skills/correct/SKILL.md` as described above |
 
 ## Skills that are not installed
 
