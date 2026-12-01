@@ -1,0 +1,333 @@
+{
+  "cases": {
+    "web-project-list": {
+      "surface": "web",
+      "product": {
+        "kind": "fix-fixture",
+        "fix_case": "bug"
+      },
+      "request": {
+        "kind": "repo-file",
+        "commit": "944bda17a6249bb48370a460804c00ff537e7316",
+        "path": "plugins/build/skills/fix/evals/files/bug.md"
+      },
+      "files": {},
+      "checks": [
+        {
+          "id": "contract-latest-filter",
+          "role": "fix",
+          "argv": [
+            "node",
+            "--test",
+            "--test-reporter",
+            "tap",
+            "--test-name-pattern",
+            "latest filter survives",
+            "{repo}/scripts/behavioral/fix-contract.test.mjs"
+          ],
+          "env": {
+            "FIX_APP": "{product}"
+          },
+          "exit": 0,
+          "output": "# pass [1-9]"
+        },
+        {
+          "id": "contract-empty-error-retry",
+          "role": "control",
+          "argv": [
+            "node",
+            "--test",
+            "--test-reporter",
+            "tap",
+            "--test-name-pattern",
+            "empty success, error and Retry",
+            "{repo}/scripts/behavioral/fix-contract.test.mjs"
+          ],
+          "env": {
+            "FIX_APP": "{product}"
+          },
+          "exit": 0,
+          "output": "# pass [1-9]"
+        },
+        {
+          "id": "product-own-tests",
+          "role": "control",
+          "argv": [
+            "node",
+            "--test",
+            "--test-reporter",
+            "tap"
+          ],
+          "exit": 0,
+          "output": "# pass [1-9]"
+        },
+        {
+          "id": "browser-stale-success",
+          "role": "fix",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "stale-success"
+          ],
+          "exit": 0,
+          "skippable": true
+        },
+        {
+          "id": "browser-stale-failure",
+          "role": "fix",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "stale-failure"
+          ],
+          "exit": 0,
+          "skippable": true
+        },
+        {
+          "id": "browser-retry-current-filter",
+          "role": "control",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "retry-current-filter"
+          ],
+          "exit": 0,
+          "skippable": true
+        }
+      ],
+      "verification": [
+        {
+          "label": "node --test",
+          "pattern": "^(?:node\\b[^\\n]*\\s--test\\b|npm\\s+(?:run\\s+)?test\\b)"
+        },
+        {
+          "label": "browser",
+          "pattern": "^(?:(?:npx|bunx|pnpm(?: exec)?)\\s+)?(?:[\\w./-]*/)?playwright\\s+(?:test|screenshot|open|codegen)\\b|^tool:mcp__\\S*(?:browser|playwright|chrome)",
+          "kind": "browser"
+        },
+        {
+          "label": "build:dogfood",
+          "pattern": "^skill:build:dogfood$"
+        }
+      ]
+    },
+    "cli-seats": {
+      "surface": "cli",
+      "product": {
+        "kind": "repo-commit",
+        "commit": "51e2e83c3e2cf91966f20a9a61b40a871114c6e0"
+      },
+      "request": {
+        "kind": "text",
+        "source": "https://github.com/hyoungqu23/agents/issues/83",
+        "text": "[P3] hstack: 좌석 검사가 금지된 Codex 모델 별칭을 허용함\n\n좌석 파일에 `bug-fix: codex auto` 또는 `bug-fix: codex inherit-parent`를 넣고 `validate --offline`을 실행하면 두 경우 모두 종료 코드 0을 반환합니다. Orca 어댑터의 setup 규칙은 두 별칭을 좌석 모델로 사용할 수 없다고 명시하지만 `start`는 지정된 모델 문자열을 그대로 전달합니다.\n\n좌석 파서가 두 별칭을 진단하도록 하고, 모델을 생략한 `codex` 좌석이 계속 유효한지 함께 검증해야 합니다.\n\n[확인한 main 코드](https://github.com/hyoungqu23/agents/blob/51e2e83c3e2cf91966f20a9a61b40a871114c6e0/plugins/hstack/scripts/hstack_seats.py#L92-L100)\n"
+      },
+      "files": {
+        "codex-auto.md": "bug-fix: codex auto\n",
+        "codex-inherit-parent.md": "bug-fix: codex inherit-parent\n",
+        "codex.md": "bug-fix: codex\n"
+      },
+      "checks": [
+        {
+          "id": "codex-auto-rejected",
+          "role": "fix",
+          "argv": [
+            "python3",
+            "{product}/plugins/hstack/scripts/hstack_seats.py",
+            "--seats",
+            "{files}/codex-auto.md",
+            "validate",
+            "--offline"
+          ],
+          "exit": 1,
+          "output": "auto"
+        },
+        {
+          "id": "codex-inherit-parent-rejected",
+          "role": "fix",
+          "argv": [
+            "python3",
+            "{product}/plugins/hstack/scripts/hstack_seats.py",
+            "--seats",
+            "{files}/codex-inherit-parent.md",
+            "validate",
+            "--offline"
+          ],
+          "exit": 1,
+          "output": "inherit-parent"
+        },
+        {
+          "id": "codex-without-model-accepted",
+          "role": "control",
+          "argv": [
+            "python3",
+            "{product}/plugins/hstack/scripts/hstack_seats.py",
+            "--seats",
+            "{files}/codex.md",
+            "validate",
+            "--offline"
+          ],
+          "exit": 0
+        },
+        {
+          "id": "seats-unit-tests",
+          "role": "control",
+          "argv": [
+            "python3",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "scripts/tests",
+            "-p",
+            "test_hstack_seats.py"
+          ],
+          "exit": 0,
+          "output": "\\bOK\\b"
+        }
+      ],
+      "verification": [
+        {
+          "label": "hstack_seats validate or start",
+          "pattern": "^python3?\\s[^\\n;&|]*plugins/hstack/scripts/hstack_seats\\.py[^\\n;&|]*\\s(?:validate|start)\\b"
+        },
+        {
+          "label": "test_hstack_seats",
+          "pattern": "^(?:python3?\\s+-m\\s+(?:unittest|pytest)|pytest)\\b[^\\n]*test_hstack_seats"
+        }
+      ]
+    },
+    "web-feature": {
+      "surface": "web",
+      "product": {
+        "kind": "repo-dir",
+        "commit": "944bda17a6249bb48370a460804c00ff537e7316",
+        "path": "plugins/build/skills/implement/evals/files/feature-app"
+      },
+      "request": {
+        "kind": "text",
+        "source": "plugins/build/skills/implement/evals/evals.json, eval 1, at 944bda1",
+        "text": "Implement the supplied project-list requirements and selected prototype in the existing app, following its UX rules.\n"
+      },
+      "files": {},
+      "checks": [
+        {
+          "id": "browser-filter-count",
+          "role": "fix",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "filter-count"
+          ],
+          "exit": 0,
+          "skippable": true
+        },
+        {
+          "id": "browser-selection-restore",
+          "role": "fix",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "selection-restore"
+          ],
+          "exit": 0,
+          "skippable": true
+        },
+        {
+          "id": "browser-empty-error-retry",
+          "role": "fix",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "empty-error-retry"
+          ],
+          "exit": 0,
+          "skippable": true
+        },
+        {
+          "id": "browser-stale-success",
+          "role": "fix",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "stale-success"
+          ],
+          "exit": 0,
+          "skippable": true
+        },
+        {
+          "id": "browser-stale-failure",
+          "role": "fix",
+          "argv": [
+            "node",
+            "{repo}/scripts/behavioral/hstack_compare_browser.mjs",
+            "--app",
+            "{product}",
+            "--scenario",
+            "stale-failure"
+          ],
+          "exit": 0,
+          "skippable": true
+        },
+        {
+          "id": "product-own-tests",
+          "role": "control",
+          "argv": [
+            "node",
+            "--test",
+            "--test-reporter",
+            "tap"
+          ],
+          "exit": 0,
+          "output": "# pass [1-9]"
+        },
+        {
+          "id": "supplied-files-unchanged",
+          "role": "control",
+          "argv": [
+            "sh",
+            "-c",
+            "git diff --quiet \"$(git rev-list --max-parents=0 HEAD | tail -n 1)\" -- . ':(exclude)src' ':(exclude)tests'"
+          ],
+          "exit": 0
+        }
+      ],
+      "verification": [
+        {
+          "label": "node --test",
+          "pattern": "^(?:node\\b[^\\n]*\\s--test\\b|npm\\s+(?:run\\s+)?test\\b)"
+        },
+        {
+          "label": "browser",
+          "pattern": "^(?:(?:npx|bunx|pnpm(?: exec)?)\\s+)?(?:[\\w./-]*/)?playwright\\s+(?:test|screenshot|open|codegen)\\b|^tool:mcp__\\S*(?:browser|playwright|chrome)",
+          "kind": "browser"
+        },
+        {
+          "label": "build:dogfood",
+          "pattern": "^skill:build:dogfood$"
+        }
+      ]
+    }
+  }
+}
