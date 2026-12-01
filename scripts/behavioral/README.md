@@ -327,9 +327,10 @@ matched/unmatched counts the workers whose session was found and the workers tha
 read `미측정`. The share column divides review tokens and verification tokens by every
 measured token of the run, workers included. hstack pinned is `yes` when every
 hstack skill the session loaded came from the run's own copy, read from the
-transcript's `Base directory for this skill:` lines. Below the table, `table` lists
-differences in submitted prompts, host versions, role settings and the hstack digest
-within each arm. Equal digests across arms are flagged. Prepare, grade and table record
+transcript's `Base directory for this skill:` lines. For each case, `table` compares
+submitted prompts, host versions and effective role settings across runs in both arms.
+Role settings include the defaults supplied by each hstack copy. Repetitions in one
+arm must share an hstack digest, and equal digests across arms are flagged. Prepare, grade and table record
 the harness commit, dirty state, tool and case hashes; grade also records the image ID.
 Older runs missing identity evidence are marked explicitly.
 
@@ -422,7 +423,12 @@ subagent, read from the subagent's `.meta.json`. `PHASE_RULES` in
   so it loads the installed hstack. Its spec and `worker.md` path come from the run's copy.
 - Command matches identify observed tool calls. Read the transcript before you accept
   that it checked the reported behavior.
-- The worker verification reader recognizes Claude tool calls and Codex shell completions. agy verification is unmeasured.
+- The worker verification reader recognizes Claude tool calls and completed Codex commands.
+  It reads `CommandExecution` items from `item_completed` events using the item ID,
+  exit code and completion timestamp. Older exec tool results and `exec_command_end`
+  events are also supported. A command ID seen in both formats counts once. agy verification is unmeasured.
+- Reading the arena or interrogate skill contributes to review preparation tokens.
+  Only an actual reviewer dispatch or confirmed review seat start contributes to the confirmed review count.
 - `scripts/tests/test_hstack_compare.py` feeds the tool synthetic transcripts and
   session files. It tests the tool, not model behavior.
 

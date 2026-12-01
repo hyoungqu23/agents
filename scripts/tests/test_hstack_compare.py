@@ -518,6 +518,43 @@ class TableTests(unittest.TestCase):
         self.assertEqual(session['unmeasured_workers'], ['agy'])
         self.assertIn('미측정: agy', compare.describe({'session': session})['verification'])
 
+    def test_codex_command_items_reach_the_table_and_observation_clock(self):
+        run = self.run_dir('candidate', session='coordinator')
+        worker = self.root / 'worker.jsonl'
+        argv = ['/bin/zsh', '-lc', 'orca keypress --key Tab']
+        first = '2026-11-30T10:00:04Z'
+        last = '2026-11-30T10:04:04Z'
+
+        def event(kind, at, **fields):
+            return {'type': 'event_msg', 'timestamp': at, 'payload': {'type': kind, **fields}}
+
+        def item(key, state, code):
+            return {'type': 'CommandExecution', 'id': key, 'status': state, 'command': argv, 'exit_code': code}
+
+        write_jsonl(worker, [
+            event('item_started', first, item=item('before', 'in_progress', None)),
+            event('item_completed', first, item=item('before', 'failed', 1)),
+            event('item_completed', last, item=item('after', 'completed', 0)),
+            event('exec_command_end', last, call_id='after', command=argv, exit_code=0),
+            event('item_completed', last, item=item('unfinished', 'in_progress', None)),
+            event('item_completed', last, item=item('unreported', 'completed', None)),
+            event('item_completed', last, item={'type': 'AgentMessage', 'id': 'note'}),
+        ])
+        compare.write_json(run / 'verification-events.json', {
+            'reproduced': {'call_id': 'before', 'observed': 'focus lost'},
+            'verified': {'call_id': 'after', 'observed': 'focus retained'}})
+        workers = [{'cli': 'codex', 'role': 'bug-fix', 'seat': 'codex', 'matched': True,
+                    'reason': None, 'rows': [], 'files': [str(worker)]}]
+        with mock.patch.object(compare, 'session_workers', return_value=workers):
+            markdown, data = compare.table([run])
+        session = data['rows'][0]['session']
+        self.assertEqual(session['verification']['browser'], {'runs': 2, 'passed': 1})
+        self.assertEqual(session['unmeasured_workers'], [])
+        self.assertEqual((session['first_repro_at'], session['last_verified_at']), (first, last))
+        self.assertEqual(session['repro_to_verified_seconds'], 240)
+        self.assertIn('browser 1/2', markdown)
+        self.assertIn('| 240 s |', markdown)
+
     def test_a_launch_that_never_showed_the_command_reads_not_run(self):
         failed = self.run_dir('candidate', session='s-7', status='failed_to_start')
         unconfirmed = self.run_dir('current', session='s-8', status=None)
@@ -545,17 +582,27 @@ class GradeTests(unittest.TestCase):
     def test_isolation_and_check_status(self):
         check = {'id': 'probe', 'role': 'fix', 'argv': ['python3', 'probe.py'], 'exit': 1, 'output': 'bad'}
         for actual, output, expected in [(1, 'bad', 'passed'), (1, 'other', 'failed'), (0, 'bad', 'failed'),
-                                         (77, '', 'not_run'), (125, 'no local image', 'not_run')]:
+                                         (77, '', 'not_run'), (125, '', 'failed'), (126, '', 'failed'),
+                                         (127, '', 'failed')]:
+            response = json.dumps({'exit_code': actual, 'output': output})
             with self.subTest(actual=actual, output=output), mock.patch.object(
-                    subprocess, 'run', return_value=subprocess.CompletedProcess([], actual, output, '')) as run:
+                    subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, response, '')) as run:
                 row = compare.run_check({**check, 'skippable': True}, Path('/tmp/fixture'), 'example-image')
                 self.assertEqual(row['status'], expected)
+                self.assertEqual(row['exit_code'], actual)
                 argv = run.call_args.args[0]
                 self.assertEqual(argv[:3], ['docker', 'run', '--rm'])
                 for flag in ('--network=none', '--read-only', '--cap-drop=ALL', '--pull=never'):
                     self.assertIn(flag, argv)
-                self.assertEqual(argv[-3:], ['example-image', 'python3', 'probe.py'])
+                self.assertEqual(argv[-6:], ['example-image', 'python3', '-I',
+                                             '/inputs/grader/scripts/behavioral/hstack_grade_command.py',
+                                             'python3', 'probe.py'])
                 self.assertIn('/tmp/fixture:/inputs:ro', argv)
+        for docker_exit in (125, 126, 127):
+            with self.subTest(docker_exit=docker_exit), mock.patch.object(
+                    subprocess, 'run', return_value=subprocess.CompletedProcess([], docker_exit, '', 'could not start')):
+                row = compare.run_check(check, Path('/tmp/fixture'), 'example-image')
+                self.assertEqual((row['status'], row['exit_code']), ('not_run', None))
 
     def test_grade_is_bound_to_snapshot_and_distinguishes_missing_checks(self):
         cases = {'demo': {'files': {'seat.md': 'test'}, 'checks': [

@@ -104,7 +104,7 @@ def digest(root):
 def tool_identity():
     folder = Path(__file__).parent
     files = ('hstack_compare.py', 'hstack_compare_cases.json', 'hstack_compare_browser.mjs',
-             'fix-contract.test.mjs', 'hstack-grade.Dockerfile', 'fix.py', 'implementation.py')
+             'fix-contract.test.mjs', 'hstack-grade.Dockerfile', 'hstack_grade_command.py', 'fix.py', 'implementation.py')
     return {'commit': git('rev-parse', 'HEAD'), 'dirty': bool(git('status', '--porcelain')),
             'cases_sha256': hashlib.sha256(CASES.read_bytes()).hexdigest(),
             'tool_sha256': hashlib.sha256(b''.join(hashlib.sha256((folder / f).read_bytes()).digest()
@@ -405,21 +405,31 @@ def run_check(check, inputs, image):
     for key, value in check.get('env', {}).items():
         command.extend(['--env', f'{key}={fill(value, values)}'])
     try:
-        out = subprocess.run([*command, image, *argv], capture_output=True, text=True,
+        runner = '/inputs/grader/scripts/behavioral/hstack_grade_command.py'
+        out = subprocess.run([*command, image, 'python3', '-I', runner, *argv], capture_output=True, text=True,
                              timeout=check.get('timeout', 300))
     except subprocess.TimeoutExpired as error:
         subprocess.run(['docker', 'rm', '-f', name], capture_output=True, timeout=30)
         return {**row, 'status': 'failed', 'exit_code': None, 'output': str(error)}
     except OSError as error:
         return {**row, 'status': 'not_run', 'exit_code': None, 'output': str(error)}
-    output = out.stdout + out.stderr
-    if out.returncode in (125, 126, 127) or (check.get('skippable') and out.returncode == SKIP_EXIT):
+    if out.returncode:
+        status = 'not_run' if out.returncode in (125, 126, 127) else 'failed'
+        return {**row, 'status': status, 'exit_code': None, 'output': (out.stdout + out.stderr)[-4000:]}
+    try:
+        result = json.loads(out.stdout)
+        code, output = result['exit_code'], result['output']
+        if type(code) is not int or not isinstance(output, str):
+            raise ValueError('unexpected result fields')
+    except (ValueError, TypeError, KeyError) as error:
+        return {**row, 'status': 'failed', 'exit_code': None, 'output': f'Invalid grader result: {error}'}
+    if check.get('skippable') and code == SKIP_EXIT:
         status = 'not_run'
-    elif out.returncode == check['exit'] and re.search(check.get('output', ''), output):
+    elif code == check['exit'] and re.search(check.get('output', ''), output):
         status = 'passed'
     else:
         status = 'failed'
-    return {**row, 'status': status, 'exit_code': out.returncode, 'output': output[-4000:]}
+    return {**row, 'status': status, 'exit_code': code, 'output': output[-4000:]}
 
 
 def grade(case_id, product):
@@ -442,7 +452,7 @@ def grade(case_id, product):
             shutil.rmtree(baseline)
         grader = inputs / 'grader/scripts/behavioral'
         grader.mkdir(parents=True)
-        for script in ('fix-contract.test.mjs', 'hstack_compare_browser.mjs'):
+        for script in ('fix-contract.test.mjs', 'hstack_compare_browser.mjs', 'hstack_grade_command.py'):
             shutil.copy(Path(__file__).with_name(script), grader)
         files = inputs / 'files'
         files.mkdir()
@@ -1222,19 +1232,32 @@ def codex_worker_calls(entries):
     """Read completed shell executions; ignore incomplete submissions and unknown result formats."""
     commands, completed = {}, {}
     for entry in entries:
-        event = entry.get('payload') or {}
+        event = entry.get('payload')
+        if not isinstance(event, dict):
+            continue
         kind, key = event.get('type'), event.get('call_id')
-        if not key:
+        if kind == 'item_completed':
+            item = event.get('item')
+            if (entry.get('type') != 'event_msg' or not isinstance(item, dict) or item.get('type') != 'CommandExecution'
+                    or item.get('status') not in ('completed', 'failed')):
+                continue
+            event, key = item, item.get('id')
+        if not isinstance(key, str) or not key:
+            continue
+        if kind != 'item_completed' and key in completed:
+            # A tool result or compatibility event can repeat a completed command.
             continue
         if kind == 'function_call' and event.get('name', '').split('.')[-1] == 'exec_command':
             try:
                 command = json.loads(event['arguments'])['cmd']
             except (KeyError, TypeError, ValueError):
                 continue
-            commands[key] = command
-        elif kind == 'exec_command_end':
+            if isinstance(command, str):
+                commands[key] = command
+        elif kind in ('item_completed', 'exec_command_end'):
             argv = event.get('command')
-            if not isinstance(argv, list) or not argv or not isinstance(event.get('exit_code'), int):
+            if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv)
+                    or type(event.get('exit_code')) is not int):
                 continue
             commands[key] = argv[-1] if len(argv) >= 3 and argv[-2] in ('-c', '-lc') else shlex.join(argv)
             completed[key] = (event['exit_code'], entry.get('timestamp'))
