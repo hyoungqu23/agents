@@ -119,7 +119,7 @@ def parse_role(role, value):
     return seats, problems
 
 
-def read_seats(path=None):
+def read_seats(path=None, selected=None):
     """Return ({role: {'seats': [...], 'source': ...}}, problems)."""
     named = path is not None
     path = Path(path) if named else seats_file()
@@ -139,6 +139,8 @@ def read_seats(path=None):
                 continue
             role, colon, value = line.partition(':')
             role = role.strip()
+            if selected is not None and role not in selected:
+                continue
             if not colon or role not in ROLES:
                 problems.append(f'{path.name}:{number}: unknown role "{role}"')
             elif role in lines:
@@ -147,6 +149,8 @@ def read_seats(path=None):
                 lines[role] = value.strip()
     roles = {}
     for role in ROLES:
+        if selected is not None and role not in selected:
+            continue
         value = lines.get(role, DEFAULTS[role])
         seats, found = parse_role(role, value)
         problems += found
@@ -405,7 +409,10 @@ def outcome(returncode, receipt):
 
 
 def start(args):
-    roles, problems = read_seats(args.seats)
+    selected = {args.role}
+    if args.fallback:
+        selected.add('agy fallback')
+    roles, problems = read_seats(args.seats, selected)
     if args.role not in roles:
         problems.append(f'unknown role "{args.role}"')
     if problems:
@@ -531,6 +538,7 @@ def main(argv=None):
     parser.add_argument('--seats', type=Path, help='seats file (default ~/.config/hstack/seats.md)')
     commands = parser.add_subparsers(dest='command', required=True)
     listed = commands.add_parser('seats')
+    listed.add_argument('--role', action='append', choices=ROLES, help='list only the selected roles')
     listed.add_argument('--defaults', action='store_true',
                         help="hstack's defaults, whatever the seats file says")
     check = commands.add_parser('validate')
@@ -569,10 +577,13 @@ def main(argv=None):
     if args.command == 'seats' and args.defaults:
         # setup-pstack needs them again after its first run wrote every role.
         print(json.dumps({role: {'seats': parse_role(role, DEFAULTS[role])[0],
-                                 'source': 'default'} for role in ROLES}, indent=2))
+                                 'source': 'default'} for role in ROLES if not args.role or role in args.role}, indent=2))
         return 0
-    roles, problems = read_seats(args.seats)
+    selected = getattr(args, 'role', None)
+    roles, problems = read_seats(args.seats, selected)
     if args.command == 'seats':
+        for problem in problems:
+            print(problem, file=sys.stderr)
         print(json.dumps(roles, indent=2))
         return 1 if problems else 0
     if args.command == 'validate':

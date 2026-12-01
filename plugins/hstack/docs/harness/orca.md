@@ -96,7 +96,7 @@ Every step that verifies or reproduces a behavior writes one record per behavior
 Try these in order for the behavior you change or reproduce:
 
 1. The repo's own path for this behavior: a `verify-*` project skill, found as Project skills says, or an E2E spec, CLI invocation or test script that the repo already names in its package scripts, Makefile, README or CI workflow. Run it. Reading it is not running it. The path is `project`.
-2. When the repo has no such path, use a public tool that fits the program: browser automation for a web UI, a shell or PTY run for a CLI, and HTTP requests for a service. Check a CLI by its exit code, its output and the files it writes. The path is `public-tool`. Run `build:dogfood` only when the user asks for QA or dogfood.
+2. If the repo has no such path, or its path stops before the behavior can be observed, record what blocked it and use a public tool that fits the program: browser automation for a web UI, a shell or PTY run for a CLI, and HTTP requests for a service. Check a CLI by its exit code, its output and the files it writes. The path is `public-tool`. Run `build:dogfood` only when the user asks for QA or dogfood.
 3. When no path can run because of the environment, a permission or the data, the path is `none` and the verdict is `UNVERIFIED`. Report each path you tried, the condition that blocked it and the behaviors left unconfirmed.
 
 A path counts only when it runs the behavior where its user meets it: the screen for a UI, the command for a CLI, the request for a service. A passing typecheck, lint or unit test is not a UI or CLI verification. Report those checks beside the record. They never change its verdict.
@@ -105,13 +105,13 @@ A path counts only when it runs the behavior where its user meets it: the screen
 
 - On `FAILED`, the implementer that wrote the change fixes it and reruns the same path. Add no reviewer for it. An implementer that runs the path itself loops before it reports. When you find `FAILED` after it reported, send it the record: `SendMessage` to an `Agent`, or a message to an Orca worker as Orca's guide says. When that implementer is gone, start a fresh one with its branch and the record.
 - `UNVERIFIED` is never a pass. Report it as `UNVERIFIED` in the reply and the PR, never as done or passed.
-- A reproduction is a record at the base commit whose verdict is `FAILED`. A `VERIFIED` record there means that path did not reproduce the bug.
+- At the base commit, record a reproduction only when the observed failure matches the reported symptom. An unrelated failure or a run that never reaches the trigger leaves reproduction unconfirmed.
 
 ### Fill a missing step
 
-When a missing step blocks the repo's path, such as launching the app, seeding data, a test account, logging in, or reaching the screen or command, add only that step to the repo's existing command or README, in the same change. When the repo's description already reproduces the journey, add nothing. Do not add a profile or a `verify-*` skill. `create-verification-skill` is for a repo where several steps repeat across tasks.
+When a missing setup step blocks the journey on either the project or public-tool path, first try to recover it from the repo. For a step you can establish, such as launching the app, seeding data, a test account, logging in, or reaching the screen or command, add only that step to the repo's existing command or README, in the same change. When the repo's description already reproduces the journey, add nothing. Do not add a profile or a `verify-*` skill. `create-verification-skill` is for a repo where several steps repeat across tasks.
 
-After you add a step, run one handoff. Start a fresh agent for the `swarm workers` role, as Models says, with none of this conversation. An Orca worker gets `--worktree new-child --name <slug>-handoff --base-branch <commit>`, where `<commit>` holds the added step. An `Agent` call gets `isolation: "worktree"` and a brief that names that commit. The brief names only the behavior, the repo files that hold the steps, the record shape above and an evidence folder outside the worktree. The agent follows only the written steps and writes its own record. The handoff passes when its observed and verdict match yours. When they differ, the written steps still miss something. Add it and run the handoff again. Removing the worktree leaves the evidence folder, and the report names it.
+After you add a step, run one handoff. Start a fresh agent for the `swarm workers` role, as Models says, with none of this conversation. An Orca worker gets `--worktree new-child --name <slug>-handoff --base-branch <commit>`, where `<commit>` holds the added step. An `Agent` call gets `isolation: "worktree"` and a brief that names that commit. The brief names only the behavior, the repo files that hold the steps, the record shape above and an evidence folder outside the worktree. The agent follows only the written steps and writes its own record. The handoff passes when both agents reached the target behavior and observed the same result with the same verdict. For a bug reproduction, both must observe the reported symptom. An `UNVERIFIED` record leaves the handoff incomplete. When they differ, the written steps still miss something. Add it and run the handoff again. Removing the worktree leaves the evidence folder, and the report names it.
 
 ### Steps this replaces
 
@@ -125,7 +125,7 @@ After you add a step, run one handoff. Start a fresh agent for the `swarm worker
 | Refactoring step 6, "a smoke run on the matching surface via the relevant control skill" | Run the same path at the base commit and at the head. The base's observed is the head's expected |
 | Prototype step 5, Runtime forensics step 1, Perf issue step 1 and Visual parity step 4, "the control skill" | Reach and drive the app with Pick the path. The playbook still names what to capture. A scratch prototype has no repo path, so start at step 2 |
 | Autopilot-full step 4, "through its control skill", and Shipping step 1, "with the matching control skill" | Each verifier writes a record for each load-bearing behavior with Pick the path. `PASS` and `PASS+NOTES` need `VERIFIED` records. A `FAILED` record posts `FAIL`. An `UNVERIFIED` record posts `UNVERIFIED`, which Shipping step 2 treats as no `PASS` |
-| figure-it-out Phase C, "VERIFIED, NOT VERIFIED, or INCONCLUSIVE" | `VERIFIED`, `FAILED` or `UNVERIFIED`. NOT VERIFIED is `FAILED`, and INCONCLUSIVE is `UNVERIFIED` |
+| figure-it-out Phase C, "VERIFIED, NOT VERIFIED, or INCONCLUSIVE" | `VERIFIED`, `FAILED` or `UNVERIFIED`. For a Phase C experiment that made no progress, record `FAILED`, revert it and test the next hypothesis. For an implementation defect, repair and rerun the same path. INCONCLUSIVE is `UNVERIFIED` |
 | figure-it-out Phase E, "Check the whole against the Phase A predicate on the real product" | Write a record for each behavior in the predicate, at the final commit. An `UNVERIFIED` record leaves the predicate open |
 
 ## Seats
@@ -205,14 +205,14 @@ This path adds no entry and starts no reviewer, so a reviewer seat that is missi
 
 When the evidence leaves one technical question that needs an independent answer, send that question to one reviewer. A question that a run could settle is not open. Run it first, as poteto-mode's Non-negotiables say for a fork.
 
-1. Check the reviewer's seat right before the start, as Before the first step says:
+1. List the pool with `seats --role "arena cross-judge pool"`. In file order, preflight each non-Claude seat until one passes. Keep its index for the start:
 
    ```sh
-   python3 <hstack>/scripts/hstack_seats.py preflight --role "arena cross-judge pool"
+   python3 <hstack>/scripts/hstack_seats.py preflight --role "arena cross-judge pool" --judge-index <n>
    ```
 
 2. Write a spec that holds only the existing evidence (the commands, their output and the paths), the expected behavior and the question. Tell the reviewer to edit nothing.
-3. Start one worker as Workers says, with `--role "arena cross-judge pool"`, `--worktree current` and no `--index`. This is the second-opinion row in Models.
+3. Start one worker as Workers says, with `--role "arena cross-judge pool"`, `--worktree current` and the same `--index <n>`. If all eligible seats fail preflight, follow Before the first step for an unavailable review.
 4. When the answer changes code, re-verify each affected behavior on the path that verified it before. Put the new verdict in the entry's outcome.
 
 The entry's kind is `single-reviewer`. `interrogate` needs two seats at least and never runs for an open question. A second open question is a second entry with its own reviewer.
@@ -260,9 +260,9 @@ Before the first step of a playbook, check every role that has a `codex` or `agy
 python3 <hstack>/scripts/hstack_seats.py preflight --role <role> [--role <role> ...] [--reads <path> ...]
 ```
 
-When it prints a problem, show it and stop before the first step. A playbook that starts no worker needs no preflight, and the default path in Reviews starts none.
+For an explicit second opinion, use the indexed pool selection in One open question here. When no required seat can run, show the problem and stop before the first step. A playbook that starts no worker needs no preflight, and the default path in Reviews starts none.
 
-When a Reviews branch needs a reviewer or a panel, check its role right before the start, not before the first step. For a panel, Panels' Seats step 1 is that check. When it prints a problem, start nothing for that entry and go on with the run. Set the entry's outcome to `unreviewed: <the problem>` and report the question as unreviewed next to the verification evidence. Never drop the entry, and never report it as reviewed.
+For a review discovered during the run, check its seats when the branch is reached. For a panel use Panels’ Seats step 1. If an explicit user request or repo gate cannot run, report the blocker and pause the step that requires it. A hard-to-reverse change waits for its design review before proceeding and for its pre-PR review before opening the PR. For an optional technical question with no available reviewer, record `unreviewed: <the problem>` and report the open question with the evidence.
 
 ### Starting
 
