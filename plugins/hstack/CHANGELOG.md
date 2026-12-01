@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 - 2026-11-30
+
+- A step that verifies or reproduces a behavior runs the repo's own path first: a `verify-*` project skill, or an E2E spec, CLI command or test script the repo already names. If that path is absent or blocked before the behavior can be observed, it checks the behavior with a public tool, such as a browser for a web UI or a shell for a CLI, and runs `build:dogfood` only when you ask for QA or dogfood. When nothing can run, it reports `UNVERIFIED` with the paths it tried. Each attempt is one record whose verdict is `VERIFIED`, `FAILED` or `UNVERIFIED`. A typecheck or unit test never verifies a UI or CLI behavior, and a `FAILED` record goes back to the same implementer. A missing launch, seed or login step is added to the repo's existing command or README, and a fresh agent follows it once.
+- One implementer reproduces, implements and verifies a behavior. A reversible change with a `VERIFIED` record finishes with no extra review and starts no worker, so it no longer depends on a reviewer seat. Alternatives in error handling, abstraction or test structure no longer open `arena`, and a long run alone no longer sends the trail to another vendor. One open technical question goes to one reviewer from `arena cross-judge pool`. A repo gate, a review the user asked for and a hard-to-reverse change still get theirs, and the reply names each with its reason. Preflight checks only the roles a playbook is certain to start.
+- The implementer checks the current convention before copying a nearby example, follows the supported API and cites the evidence. A mistake whose cause repeats in two tasks goes to `/hstack:correct`.
+- A test runs the adapter's `git`, `ln` and `rsync` blocks on the Git states that broke them before, and fails when a new block has no case.
+
 ## 0.5.2 - 2026-11-30
 
 - Sync with `cursor/plugins` at `4d5593e` (upstream version 0.15.49).

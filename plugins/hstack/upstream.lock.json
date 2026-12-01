@@ -202,9 +202,10 @@
     },
     {
       "upstream": "harness/pstack/claude-code/skills/correct/SKILL.md",
-      "status": "verbatim",
+      "status": "patched",
       "upstream_blob": "c45e06f48a0982ae19f92c6e83a8cd05988097a3",
-      "path": "skills/correct/SKILL.md"
+      "path": "skills/correct/SKILL.md",
+      "applied_blob": "c379f87bff834f42e7cbdc3d32326f8a0867a854"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/create-formal-verification-skill/SKILL.md",
