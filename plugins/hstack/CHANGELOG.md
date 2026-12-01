@@ -7,6 +7,10 @@
 - The implementer checks the current convention before copying a nearby example, follows the supported API and cites the evidence. A mistake whose cause repeats in two tasks goes to `/hstack:correct`.
 - A test runs the adapter's `git`, `ln` and `rsync` blocks on the Git states that broke them before, and fails when a new block has no case.
 
+## 0.5.2 - 2026-11-30
+
+- Sync with `cursor/plugins` at `4d5593e` (upstream version 0.15.49).
+
 ## 0.5.1 - 2026-11-22
 
 - A project skill that a skill writes, such as `verify-<app>` from `create-verification-skill`, goes in `.agents/skills/`, where Codex and agy read it, and is linked into `.claude/skills/` for Claude Code. The link works for a skill in a category folder, and linking again leaves an existing link alone. `maintain-verification-skill` looks for its target in both places.
