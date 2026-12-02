@@ -4,7 +4,7 @@
 
 - The panel snapshot, the seat copy and arena's Phase E no longer depend on your Git configuration. Color, an external diff tool, a `diff=` driver or textconv in `.gitattributes`, `diff.context`, a submodule diff setting or `apply.whitespace` could leave a seat or your checkout without part of the change, or with a line in the wrong place, while `apply` still succeeded.
 - The seat copy checks every file under the scope, mode and content, against what the snapshot staged from your checkout, and stops when one differs. Phase E checks that its patch rebuilds the candidate's tree before it touches your checkout, and stops on a submodule the candidate moved, which `git apply` cannot bring into a checkout.
-- Listing what a seat changed copies its index with its time, so a same-size edit made in the second the index was written is no longer missed. The list and Phase D also show a submodule the seat moved when `.gitmodules` says `ignore = all`, so Phase E stops on it instead of leaving it behind.
+- Listing what a seat changed copies its index with its time, so a same-size edit made in the second the index was written is no longer missed. The list and Phase D also show a submodule the seat moved when `.gitmodules` says `ignore = all`, so Phase E stops on it instead of leaving it behind. A file that a sparse checkout leaves off the disk, in your checkout or in the seat, is no longer staged as deleted, so the seat copy no longer fails on it and Phase E no longer deletes it from your checkout.
 - The adapter test runs the panel blocks under those settings, and fails when the change list includes a file older than the seat copy.
 
 ## 0.6.0 - 2026-11-30

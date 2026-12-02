@@ -2,6 +2,7 @@
 
 Every block in orca.md that runs git, ln or rsync needs a case here.
 """
+import itertools
 import os
 import re
 import shutil
@@ -128,6 +129,14 @@ def edit_in_the_index_second(worktree, text):
     os.utime(worktree / 'a.txt', (then, then))
 
 
+def sparse_checkout(worktree, mode):
+    """Leave omit/ off the disk in worktree, by patterns or by cone, with or without a sparse index."""
+    if mode == 'patterns':
+        git(worktree, 'sparse-checkout', 'set', '--no-cone', '/keep/')
+    else:
+        git(worktree, 'sparse-checkout', 'set', '--cone', *(['--sparse-index'] if mode == 'sparse index' else []), 'keep')
+
+
 def link_problems(command, project):
     """What goes wrong when command links .agents/skills/<path> into .claude/skills/<path>."""
     problems = []
@@ -230,7 +239,8 @@ class AdapterShellBlockTests(unittest.TestCase):
                       self.check_untracked_only_scope, self.check_broken_patch_stops_the_seat,
                       self.check_attributes_outside_paths, self.check_submodule_commit, self.check_worker_changes,
                       self.check_edit_in_the_index_second, self.check_candidate_patch_under_user_settings,
-                      self.check_broken_patch_stops_phase_e, self.check_submodule_move_stops_phase_e):
+                      self.check_broken_patch_stops_phase_e, self.check_submodule_move_stops_phase_e,
+                      self.check_sparse_checkouts, self.check_submodule_not_checked_out):
             with self.subTest(check=check.__name__), tempfile.TemporaryDirectory() as temp:
                 self.run_dir = Path(temp).resolve()
                 check()
@@ -444,6 +454,51 @@ class AdapterShellBlockTests(unittest.TestCase):
                 self.assertIn('\tsub', result.stdout, 'Phase E did not name the moved submodule')
                 self.assertEqual(files_in(top), before, 'Phase E changed the checkout before it stopped')
                 self.assertEqual(git(top / 'sub', 'rev-parse', 'HEAD').strip(), first)
+
+
+    def check_sparse_checkouts(self):
+        """A file a sparse checkout leaves off the disk is neither copied as deleted nor deleted by Phase E."""
+        for side, mode in itertools.product(('yours', 'the seat'), ('patterns', 'cone', 'sparse index')):
+            with self.subTest(sparse=side, mode=mode), tempfile.TemporaryDirectory() as temp:
+                run_dir = Path(temp).resolve()
+                top = new_repo(run_dir, {'keep/main': 'kept\n', 'omit/untouched': 'untouched\n', 'top.txt': 'top\n'})
+                if side == 'yours':
+                    sparse_checkout(top, mode)
+                    (top / 'keep/main').write_text('yours\n')
+                    _, seat = seat_from_scope(self, top, top, run_dir)
+                    self.assertEqual((seat / 'keep/main').read_text(), 'yours\n')
+                    continue
+                snapshot, seat = seat_from_scope(self, top, top, run_dir)
+                sparse_checkout(seat, mode)
+                (seat / 'keep/main').write_text('candidate\n')
+                result = sh(fill(self.block('seat comparison'), worktree=seat, snapshot=snapshot, letter='a'), top)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual([line for line in result.stdout.splitlines() if '\t' in line], ['M\tkeep/main'])
+                result = sh(fill(self.block('candidate patch'), worktree=seat, snapshot=snapshot, letter='a'), top)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(files_in(top), {'keep/main': b'candidate\n', 'omit/untouched': b'untouched\n',
+                                                 'top.txt': b'top\n'})
+
+    def check_submodule_not_checked_out(self):
+        """A seat's submodule is usually an empty folder; that is no change to list or to stop on."""
+        source = self.run_dir / 'source'
+        source.mkdir()
+        (source / 'x').write_text('1\n')
+        git(source, 'init', '-q')
+        git(source, 'add', 'x')
+        git(source, 'commit', '-q', '-m', 'one')
+        top = new_repo(self.run_dir, {'a.txt': 'base\n'})
+        git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(source), 'sub')
+        git(top, 'commit', '-q', '-m', 'add sub')
+        snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
+        self.assertEqual(list((seat / 'sub').iterdir()), [])
+        (seat / 'a.txt').write_text('candidate\n')
+        result = sh(fill(self.block('seat comparison'), worktree=seat, snapshot=snapshot, letter='a'), top)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line for line in result.stdout.splitlines() if '\t' in line], ['M\ta.txt'])
+        result = sh(fill(self.block('candidate patch'), worktree=seat, snapshot=snapshot, letter='a'), top)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((top / 'a.txt').read_text(), 'candidate\n')
 
 
 if __name__ == '__main__':

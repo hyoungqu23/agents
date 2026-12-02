@@ -341,14 +341,14 @@ Freeze the scope once, before the first seat, so every seat starts from the same
    git ls-files --others --exclude-standard -z -- <paths> > <snapshot>/untracked &&
    rsync -a --from0 --files-from=<snapshot>/untracked ./ <snapshot>/files/ &&
    cp -p "$(git rev-parse --path-format=absolute --git-path index)" <snapshot>/scope.index &&
-   GIT_INDEX_FILE=<snapshot>/scope.index git ls-files -z -- <paths> | GIT_INDEX_FILE=<snapshot>/scope.index git update-index -z --add --remove --stdin &&
+   GIT_INDEX_FILE=<snapshot>/scope.index git ls-files -z -- <paths> | GIT_INDEX_FILE=<snapshot>/scope.index git update-index -z --add --remove --ignore-skip-worktree-entries --stdin &&
    GIT_INDEX_FILE=<snapshot>/scope.index git add -f --pathspec-from-file=<snapshot>/untracked --pathspec-file-nul &&
    GIT_INDEX_FILE=<snapshot>/scope.index git ls-files -s -z -- <paths> > <snapshot>/scope.files
    ```
 
    `<base>` is `git merge-base <base branch> "$(cat <snapshot>/head)"` when the scope is the branch, or `cat <snapshot>/head` when it is only uncommitted work. When the block fails, report the command and its output and start no seat. A symbolic link whose target is missing is known to fail here.
 
-   Keep the diff options. Without them your Git configuration decides what the patch holds: color, an external diff tool, or a `diff=` driver or textconv in `.gitattributes` writes text that `apply` skips without an error, a `diff.context` of 0 makes `apply` put an added line at the end of its file, and a submodule setting can drop a submodule's new commit. `--ignore-submodules=dirty` leaves out uncommitted work inside a submodule, which a patch cannot carry. The last four lines stage the scope in a copy of your index, so your own index stays as it is, and save each file's mode and object in `scope.files`, which the seat copy checks against. `cp -p` keeps the index's time, for the reason Verify gives. `update-index` stages a submodule's new commit even when `.gitmodules` tells `git add` to ignore it, as the patch does.
+   Keep the diff options. Without them your Git configuration decides what the patch holds: color, an external diff tool, or a `diff=` driver or textconv in `.gitattributes` writes text that `apply` skips without an error, a `diff.context` of 0 makes `apply` put an added line at the end of its file, and a submodule setting can drop a submodule's new commit. `--ignore-submodules=dirty` leaves out uncommitted work inside a submodule, which a patch cannot carry. The last four lines stage the scope in a copy of your index, so your own index stays as it is, and save each file's mode and object in `scope.files`, which the seat copy checks against. `cp -p` keeps the index's time, for the reason Verify gives. `update-index` stages a submodule's new commit even when `.gitmodules` tells `git add` to ignore it, as the patch does. `--ignore-skip-worktree-entries` keeps a file that a sparse checkout leaves off the disk from being staged as deleted; the patch leaves it alone too.
 
 Then, for each seat:
 
@@ -381,12 +381,12 @@ Write the spec as Workers says. Leave out `--instructions`: a panel worker follo
 
 Rerun each reported command yourself in that seat's worktree, where its repros are, after the worker reports. Read the output yourself; a worker's description of its output is not evidence.
 
-First list what the worker changed in its worktree since it was given the scope, without touching its Git state. The first four lines compare through a separate index, so the worktree's own index stays as the worker left it, and it covers commits, deletions and untracked files. The separate index starts as a copy of the worktree's own index, so a tracked file that `.gitignore` matches is not reported as deleted, and a file the worker added with `git add -f` is reported. `cp -p` keeps the index's time, without which Git misses a file edited in the same second as the index was written and left the same size. `update-index` stages a submodule's new commit that `.gitmodules` tells `git add` to ignore, and `--ignore-submodules=dirty` shows it, so the list and Phase E see it. The diff still compares with what the seat was given. The last line lists every file written since, ignored files such as `.env.local` included:
+First list what the worker changed in its worktree since it was given the scope, without touching its Git state. The first four lines compare through a separate index, so the worktree's own index stays as the worker left it, and it covers commits, deletions and untracked files. The separate index starts as a copy of the worktree's own index, so a tracked file that `.gitignore` matches is not reported as deleted, and a file the worker added with `git add -f` is reported. `cp -p` keeps the index's time, without which Git misses a file edited in the same second as the index was written and left the same size. `update-index` stages a submodule's new commit that `.gitmodules` tells `git add` to ignore, and `--ignore-submodules=dirty` shows it, so the list and Phase E see it. `--ignore-skip-worktree-entries` keeps a file that the seat's sparse checkout leaves off the disk from being listed, and brought into your checkout, as deleted. The diff still compares with what the seat was given. The last line lists every file written since, ignored files such as `.env.local` included:
 
 ```sh
 cp -p "$(git -C <worktree> rev-parse --path-format=absolute --git-path index)" <snapshot>/<letter>.index &&
 GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> add -A &&
-GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> ls-files -z | GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> update-index -z --add --remove --stdin &&
+GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> ls-files -z | GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> update-index -z --add --remove --ignore-skip-worktree-entries --stdin &&
 GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> diff --cached --no-color --ignore-submodules=dirty --name-status "$(cat <snapshot>/<letter>.tree)"
 find <worktree> -newer <snapshot>/<letter>.tree -type f -not -path '<worktree>/.git'
 ```
