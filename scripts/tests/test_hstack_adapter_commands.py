@@ -100,6 +100,19 @@ def git_that_drops(run_dir, path):
     return shim
 
 
+def git_that_fails(run_dir, words):
+    """A git first on PATH that fails when its arguments hold words, as an interrupted or broken git could."""
+    shim = run_dir / 'shim'
+    shim.mkdir()
+    real = shutil.which('git')
+    (shim / 'git').write_text(
+        '#!/bin/sh\n'
+        f'case " $* " in *"{words}"*) echo "git: failing on purpose" >&2; exit 1 ;; esac\n'
+        f'exec "{real}" "$@"\n')
+    (shim / 'git').chmod(0o755)
+    return shim
+
+
 def broken_patch(run_dir, how):
     """Settings under which a patch comes out wrong with every pinned option in place."""
     if how == 'loses b.txt':
@@ -240,7 +253,9 @@ class AdapterShellBlockTests(unittest.TestCase):
                       self.check_attributes_outside_paths, self.check_submodule_commit, self.check_worker_changes,
                       self.check_edit_in_the_index_second, self.check_candidate_patch_under_user_settings,
                       self.check_broken_patch_stops_phase_e, self.check_submodule_move_stops_phase_e,
-                      self.check_sparse_checkouts, self.check_submodule_not_checked_out):
+                      self.check_sparse_checkouts, self.check_submodule_not_checked_out,
+                      self.check_untracked_names_are_not_patterns, self.check_unreadable_change_stops_phase_e,
+                      self.check_failing_git_stops_the_block):
             with self.subTest(check=check.__name__), tempfile.TemporaryDirectory() as temp:
                 self.run_dir = Path(temp).resolve()
                 check()
@@ -499,6 +514,57 @@ class AdapterShellBlockTests(unittest.TestCase):
         result = sh(fill(self.block('candidate patch'), worktree=seat, snapshot=snapshot, letter='a'), top)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((top / 'a.txt').read_text(), 'candidate\n')
+
+
+    def check_untracked_names_are_not_patterns(self):
+        """An untracked file whose name looks like a pattern is staged by that name only."""
+        top = new_repo(self.run_dir, {'.gitignore': 'draft1.txt\n', 'notes.md': 'notes\n'})
+        (top / 'draft[12].txt').write_text('draft\n')
+        (top / 'draft1.txt').write_text('ignored\n')
+        (top / ':notes.md').write_text('colon\n')
+        _, seat = seat_from_scope(self, top, top, self.run_dir)
+        self.assertEqual(git(seat, 'diff', '--cached', '--name-only', 'HEAD').splitlines(),
+                         [':notes.md', 'draft[12].txt'])
+
+    def check_unreadable_change_stops_phase_e(self):
+        """When Verify cannot stage the worker's change, it fails and leaves Phase E no index to apply."""
+        top = new_repo(self.run_dir, {'a.txt': 'a\n', 'b.txt': 'b\n'})
+        snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
+        (seat / 'a.txt').write_text('staged\n')
+        git(seat, 'add', 'a.txt')
+        (seat / 'b.txt').write_text('changed\n')
+        # A repository without a commit, left behind as a repro, makes git add -A fail.
+        (seat / 'repro').mkdir()
+        git(seat / 'repro', 'init', '-q')
+        result = sh(fill(self.block('seat comparison'), worktree=seat, snapshot=snapshot, letter='a'), top)
+        self.assertNotEqual(result.returncode, 0, 'Verify hid the failure of git add -A')
+        self.assertFalse((snapshot / 'a.index').exists(), 'Verify kept an index that misses b.txt')
+        before = files_in(top)
+        result = sh(fill(self.block('candidate patch'), worktree=seat, snapshot=snapshot, letter='a'), top)
+        self.assertNotEqual(result.returncode, 0, 'Phase E ran without the index Verify writes')
+        self.assertEqual(files_in(top), before, 'Phase E changed the checkout')
+
+    def check_failing_git_stops_the_block(self):
+        """A git command that fails on the left of a pipe would let its block go on without its output."""
+        for name, words in (('scope snapshot', ' ls-files -z '), ('seat comparison', ' ls-files -z '),
+                            ('candidate patch', ' --raw ')):
+            with self.subTest(block=name), tempfile.TemporaryDirectory() as temp:
+                run_dir = Path(temp).resolve()
+                failing = git_that_fails(run_dir, words)
+                if name == 'scope snapshot':
+                    top = new_repo(run_dir, SCOPE_FILES)
+                    edit_scope(top)
+                    result = sh(fill(self.block(name), base='cat <snapshot>/head', paths='.',
+                                     snapshot=run_dir / 'run-scope'), top, path=failing)
+                    self.assertNotEqual(result.returncode, 0, f'the snapshot went on past a failing git{words}')
+                    continue
+                top, snapshot, seat = self.candidate(run_dir)
+                before = files_in(top)
+                result = sh(fill(self.block(name), worktree=seat, snapshot=snapshot, letter='a'), top, path=failing)
+                self.assertNotEqual(result.returncode, 0, f'{name} went on past a failing git{words}')
+                self.assertEqual(files_in(top), before)
+                if name == 'seat comparison':
+                    self.assertFalse((snapshot / 'a.index').exists(), 'Verify kept a partial index')
 
 
 if __name__ == '__main__':

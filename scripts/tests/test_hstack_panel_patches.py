@@ -56,7 +56,6 @@ class PanelPatchTests(unittest.TestCase):
         commands = patch_commands()
         self.assertEqual(len(commands), 2)
         git_env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-        old_commit, new_commit = '1' * 40, '2' * 40
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             tool = root / 'summary-tool'
@@ -76,6 +75,9 @@ class PanelPatchTests(unittest.TestCase):
 
                     repo.mkdir()
                     git('init', '-q')
+                    # Commit ids as long as this repository's hash, which a user's init.defaultObjectFormat sets.
+                    width = len(git('hash-object', '--stdin', data=b'').strip())
+                    old_commit, new_commit = '1' * width, '2' * width
                     (repo / '.gitattributes').write_text('*.ipynb diff=notebook\n*.conv diff=upper\n')
                     for file in ('a.txt', 'nb.ipynb', 'data.conv'):
                         (repo / file).write_text('base\n')
