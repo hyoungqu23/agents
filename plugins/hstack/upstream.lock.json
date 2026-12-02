@@ -18,7 +18,7 @@
     "README.md": "UPSTREAM-README.md"
   },
   "inject": {
-    "after": "In Claude Code, read [the Claude Code adapter](../../docs/harness/claude-code.md) once per session before you follow this skill. It maps the Cursor names in pstack skills to Claude Code.",
+    "anchor": "(../../docs/harness/claude-code.md)",
     "line": "Then read [the Orca adapter](../../docs/harness/orca.md) once per session before you follow this skill. It overrides the Claude Code adapter where the two disagree."
   },
   "external_skills": [
