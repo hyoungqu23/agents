@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1 - 2026-12-02
+
+- The panel snapshot, the seat copy and arena's Phase E no longer depend on your Git configuration. Color, an external diff tool, a `diff=` driver or textconv in `.gitattributes`, `diff.context`, a submodule diff setting or `apply.whitespace` could leave a seat or your checkout without part of the change, or with a line in the wrong place, while `apply` still succeeded.
+- The seat copy checks every file under the scope, mode and content, against what the snapshot staged from your checkout, and stops when one differs. Phase E checks that its patch rebuilds the candidate's tree before it touches your checkout, and stops on a submodule the candidate moved, which `git apply` cannot bring into a checkout.
+- Listing what a seat changed copies its index with its time, so a same-size edit made in the second the index was written is no longer missed. The list and Phase D also show a submodule the seat moved when `.gitmodules` says `ignore = all`, so Phase E stops on it instead of leaving it behind.
+- The adapter test runs the panel blocks under those settings, and fails when the change list includes a file older than the seat copy.
+
 ## 0.6.0 - 2026-11-30
 
 - A step that verifies or reproduces a behavior runs the repo's own path first: a `verify-*` project skill, or an E2E spec, CLI command or test script the repo already names. If that path is absent or blocked before the behavior can be observed, it checks the behavior with a public tool, such as a browser for a web UI or a shell for a CLI, and runs `build:dogfood` only when you ask for QA or dogfood. When nothing can run, it reports `UNVERIFIED` with the paths it tried. Each attempt is one record whose verdict is `VERIFIED`, `FAILED` or `UNVERIFIED`. A typecheck or unit test never verifies a UI or CLI behavior, and a `FAILED` record goes back to the same implementer. A missing launch, seed or login step is added to the repo's existing command or README, and a fresh agent follows it once.
