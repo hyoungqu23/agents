@@ -130,8 +130,8 @@ jobs:
               commit -q -m "hstack: 원문 ${{ steps.upstream.outputs.latest }} 반영"
 
       # validate.sh and load-check.sh need the Codex validator and the Claude
-      # CLI, so they stay in validate.yml. These checks only show, before
-      # anyone approves that run, whether the lock and the files agree.
+      # CLI, so they stay in validate.yml. Record these checks against the
+      # imported files before anyone approves that run.
       - name: Run the light checks and record them in the body
         if: steps.changed.outputs.changed == 'true'
         env:
@@ -161,6 +161,8 @@ jobs:
           }
           record '잠금 파일과 원문·폴더 대조 (`import_upstream.py check --source`)' \
             python3 scripts/import_upstream.py check --plugin "$PLUGIN" --source "$SOURCE"
+          record 'Orca 어댑터 표의 인용과 원문 단계 대조' \
+            python3 -m unittest scripts/tests/test_hstack_step_quotes.py
           record '잠금 파일, 원문 형식 참조, 설명, 설치 후 링크 테스트' \
             python3 -m unittest scripts/tests/test_upstream_import.py \
               scripts/tests/test_skill_frontmatter.py scripts/tests/test_review_skill_install.py
