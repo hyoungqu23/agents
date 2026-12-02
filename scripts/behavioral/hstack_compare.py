@@ -560,16 +560,55 @@ def owners(entries):
     return owner
 
 
+def unquoted(script):
+    """The script as long as it was, with quoted and escaped characters turned into x and
+    comments into spaces, so only the shell's own operators are left; None when a quote
+    never closes, which the shell refuses to run."""
+    out, quote, i = [], None, 0
+    while i < len(script):
+        char = script[i]
+        if quote == "'":
+            quote = None if char == "'" else quote
+            out.append('x')
+        elif quote == '"':
+            if char == '\\' and i + 1 < len(script):
+                out.append('x')
+                i += 1
+            quote = None if char == '"' else quote
+            out.append('x')
+        elif char == '\\' and i + 1 < len(script):
+            # A line continuation joins the lines; any other escape is a literal character.
+            out.append('  ' if script[i + 1] == '\n' else 'xx')
+            i += 1
+        elif char in '\'"':
+            quote = char
+            out.append('x')
+        elif char == '#' and (i == 0 or script[i - 1] in ' \t\n;&|()'):
+            end = script.find('\n', i)
+            end = len(script) if end == -1 else end
+            out.append(' ' * (end - i))
+            i = end - 1
+        else:
+            out.append(char)
+        i += 1
+    return None if quote else ''.join(out)
+
+
 def start_exit_reading(subject):
     """How much of the call's exit code is start's own, read without its status line.
 
     'any' when nothing runs after start, so every exit code is start's, whatever a
     redirection did with its output. 'zero' when only && commands follow: a 0 means
     start's was 0 too, but another code may be a later command's. None otherwise: a
-    pipe such as | head, or ; || & or a later line, hides start's exit code.
+    pipe such as | head, or ; || & or a later line, hides start's exit code, and so does
+    a quote that never closes. Operators inside quotes, escapes and comments are text.
     """
-    found = re.search(SEAT_START, subject)
-    rest = re.sub(r'\d*[<>]&\d*-?|&>>?', ' ', subject[found.end():].replace('\\\n', ' '))
+    script = HEREDOC.sub(r'<<\2\3', subject)
+    found = re.search(SEAT_START, script)
+    plain = unquoted(script)
+    if found is None or plain is None:
+        return None
+    rest = re.sub(r'\d*[<>]&\d*-?|&>>?', ' ', plain[found.end():])
     if re.search(r'\||;|(?<!&)&(?!&)|\n\s*[^\s#]', rest):
         return None
     return 'zero' if '&&' in rest else 'any'
@@ -623,9 +662,14 @@ def seconds(start, end):
 
 def seat_role(command):
     try:
-        words = shlex.split(command)
+        # Operators are words of their own, so 'role'; does not take the ; along.
+        lexer = shlex.shlex(HEREDOC.sub(r'<<\2\3', command), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
     except ValueError:
-        words = command.split()
+        # A quote that never closes elsewhere still leaves a quoted role readable.
+        found = re.search(r"--role(?:=|\s+)(?:'([^']*)'|\"([^\"]*)\"|([^\s;&|()]+))", command)
+        return next((part for part in found.groups() if part is not None), 'unknown') if found else 'unknown'
     for i, word in enumerate(words):
         if word == '--role' and i + 1 < len(words):
             return words[i + 1]

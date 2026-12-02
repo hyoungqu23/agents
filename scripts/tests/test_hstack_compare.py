@@ -190,6 +190,26 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(calls['seat_starts'], {'interrogate reviewers': 2})
         self.assertEqual(calls['unknown_starts'], {'interrogate reviewers': 2})
 
+    def test_operators_in_quotes_escapes_and_comments_are_text(self):
+        start = "python3 hstack_seats.py start --role 'interrogate reviewers'"
+        events = []
+        for call_id, command, error in (('a', f"{start} --task-title 'A; B'", False),
+                                        ('b', f'{start} --task-title "A | B" # note; more', False),
+                                        ('c', f'{start} --task-title A\\;B', False),
+                                        ('d', f'{start}; echo done', False),
+                                        ('e', f"{start} --task-title 'A; B", True)):
+            pair = bash(call_id, command, '2026-11-30T10:00:00Z', error=error)
+            pair[1]['message']['content'][0]['content'] = 'Exit code 2' if error else '{'
+            events.extend(pair)
+        calls = self.analyze(events)['review_calls']
+        # A quote that never closes is the shell's error, not start's.
+        self.assertEqual((calls['seat_starts'], calls['unknown_starts'], calls['refused_starts']),
+                         ({'interrogate reviewers': 3}, {'interrogate reviewers': 2}, {}))
+        heredoc = "cat > spec.md <<'EOF'\nDon't; stop\nEOF\n" + start
+        multiline = f"{start} --task-title 'line one\nline two'"
+        self.assertEqual([compare.start_exit_reading(c) for c in (heredoc, multiline, f'{start} \\\n --x y')],
+                         ['any', 'any', 'any'])
+
     def test_seat_start_exit_code_counts_only_when_it_is_starts(self):
         # A later command's failure says nothing about start; a redirection does not hide its code.
         events = []
