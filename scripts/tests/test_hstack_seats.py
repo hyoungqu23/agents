@@ -1,5 +1,6 @@
 """hstack's seats file and worker launcher, against stand-ins for orca, agy, codex and claude."""
 import contextlib
+import datetime
 import importlib.util
 import io
 import json
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 from concurrent.futures import ThreadPoolExecutor
 import unittest
 import unittest.mock
@@ -46,6 +48,8 @@ elif args[:2] == ['orchestration', 'worker-start']:
     record = Path(os.environ['FAKE_RECORD'])
     # The launcher must have written the request before calling.
     request = sys.argv[sys.argv.index('--retry-request') + 1]
+    if os.environ.get('FAKE_SEEN'):
+        Path(os.environ['FAKE_SEEN']).write_text(record.read_text())
     if request not in record.read_text():
         print(json.dumps({'ok': False, 'error': {'message': 'request not recorded first'}}))
         sys.exit(1)
@@ -79,6 +83,13 @@ elif args[:2] == ['orchestration', 'worker-start']:
     print(json.dumps({'ok': True, 'result': {'dispatchId': 'ctx_1', 'taskId': 'task_1',
                                               'runId': args[args.index('--run') + 1] if '--run' in args else 'run_1',
                                               'state': 'ready', 'terminal': 'term_1'}}))
+elif args[:2] == ['orchestration', 'request-show']:
+    # Orca keeps a receipt only when FAKE_REQUEST says it does.
+    shown = {'requestId': args[args.index('--request') + 1], 'method': 'orchestration.workerStart',
+             'state': os.environ.get('FAKE_REQUEST', 'absent')}
+    if shown['state'] in ('completed', 'pending') and 'FAKE_RECEIPT' in os.environ:
+        shown['receipt'] = json.loads(os.environ['FAKE_RECEIPT'])
+    print(json.dumps({'ok': True, 'result': shown}))
 '''
 AGY = '''#!/bin/sh
 echo "Fetching available models..."
@@ -129,17 +140,26 @@ class Fixture(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
+    def orca_calls(self, verb):
+        return [call for call in map(json.loads, self.calls.read_text().splitlines())
+                if call[:2] == ['orchestration', verb]]
+
     def starts(self):
-        return [json.loads(line) for line in self.calls.read_text().splitlines()
-                if json.loads(line)[:2] == ['orchestration', 'worker-start']]
+        return self.orca_calls('worker-start')
 
     def start(self, *extra, role='arena runners', index='0', spec=True):
+        return self.start_output(*extra, role=role, index=index, spec=spec)[0]
+
+    def start_output(self, *extra, role='arena runners', index='0', spec=True):
+        """start's exit code and what it printed to stdout."""
         arguments = ['start', '--role', role, '--task-title', 'Review', '--worktree', 'current',
                      '--record', str(self.record)]
         arguments += ['--index', index] if index is not None else []
         arguments += ['--spec-file', str(self.spec)] if spec else []
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            return seats.main(arguments + list(extra))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+            code = seats.main(arguments + list(extra))
+        return code, output.getvalue()
 
 
 
@@ -392,7 +412,7 @@ class StartTests(Fixture):
         for name in ('hstack-codex', 'try-gemini', 'Opus-run'):
             with self.subTest(name=name):
                 self.assertEqual(self.start('--name', name, index='1'), 2)
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(seats.main(['start', '--role', 'arena runners', '--index', '1',
                                          '--spec-file', str(self.spec), '--record',
                                          str(self.record), '--worktree', 'path:/tmp/codex-try']), 2)
@@ -406,7 +426,7 @@ class StartTests(Fixture):
                                          'path:/work/neon-db/candidate-a']), 0)
         self.assertEqual(len(self.starts()), 2)
         # interrogate's adversaries are named the same way.
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(seats.main(['start', '--role', 'interrogate reviewers', '--index', '1',
                                          '--spec-file', str(self.spec), '--record',
                                          str(self.record), '--worktree',
@@ -459,6 +479,8 @@ class StartTests(Fixture):
             ({'ok': False, 'result': {'state': {'phase': 'x'}, 'status': ['a']},
               'error': {'code': 'bad'}}, 'failed'),
             ({'ok': False, 'result': {'state': 'ready'}}, 'started'),
+            # A worker Orca still starts is live, even when --keep-open then failed.
+            ({'ok': True, 'result': {'state': 'starting', 'dispatchId': 'ctx_1'}}, 'started'),
         ]
         for receipt, expected in cases:
             with self.subTest(receipt=receipt):
@@ -536,6 +558,393 @@ class StartTests(Fixture):
         record = json.loads(self.record.read_text())
         self.assertEqual([e['seat']['cli'] for e in record['seats']], ['claude', 'codex'])
         self.assertEqual(len({e['request_id'] for e in record['seats']}), 2)
+
+
+READY = {'dispatchId': 'ctx_2', 'taskId': 'task_2', 'runId': 'run_1', 'state': 'ready',
+         'terminal': 'term_2'}
+FAILED = {'dispatchId': 'ctx_2', 'taskId': 'task_2', 'runId': 'run_1', 'state': 'failed',
+          'failedStage': 'agent_readiness'}
+# Orca still waits for the worker's agent; it reads this start as a live worker.
+STARTING = {'dispatchId': 'ctx_2', 'taskId': 'task_2', 'runId': 'run_1', 'state': 'starting'}
+UNSETTLED = {'dispatchId': 'ctx_3', 'taskId': 'task_3', 'runId': 'run_1', 'state': 'outcome_unknown'}
+
+
+class UnknownStartTests(Fixture):
+    """A start whose outcome is unknown may have started a worker, so no start goes around it."""
+
+    def lose_seat_one(self):
+        """Seat 0 starts and makes the Run; seat 1 loses its response. Seat 1's request id."""
+        self.assertEqual(self.start(index='0'), 0)
+        os.environ['FAKE_START'] = 'garbled'
+        self.assertEqual(self.start(index='1'), 3)
+        os.environ['FAKE_START'] = 'ready'
+        return json.loads(self.record.read_text())['seats'][1]['request_id']
+
+    def keep_receipt(self, receipt):
+        os.environ['FAKE_REQUEST'] = 'completed'
+        os.environ['FAKE_RECEIPT'] = json.dumps(receipt)
+
+    def test_unknown_seat_gets_no_new_request_once_the_record_has_a_run(self):
+        lost = self.lose_seat_one()
+        code, output = self.start_output(index='1')
+        self.assertEqual(code, 2)
+        self.assertEqual(len(self.starts()), 2)
+        self.assertEqual(output.splitlines()[-1], f'HSTACK_START status=refused exit=2 request={lost}')
+        # It asked Orca about the earlier request instead.
+        self.assertEqual([call[call.index('--request') + 1] for call in self.orca_calls('request-show')],
+                         [lost, lost])
+        record = json.loads(self.record.read_text())
+        self.assertEqual([(e['index'], e['status']) for e in record['seats']],
+                         [(0, 'started'), (1, 'unknown')])
+        # Another seat of the Run still starts.
+        self.assertEqual(self.start(index='2'), 0)
+        self.assertEqual(len(self.starts()), 3)
+
+    def test_unknown_fallback_gets_no_second_fallback(self):
+        retry = ('--fallback', '--task', 'task_9', '--retry-of', 'ctx_9')
+        self.assertEqual(self.start(index='0'), 0)
+        os.environ['FAKE_START'] = 'garbled'
+        self.assertEqual(self.start(*retry, index='2', spec=False), 3)
+        os.environ['FAKE_START'] = 'ready'
+        self.assertEqual(self.start(*retry, index='2', spec=False), 2)
+        self.assertEqual(len(self.starts()), 2)
+
+    def test_unknown_seat_takes_the_receipt_orca_kept_and_starts_nothing(self):
+        for receipt, status in ((READY, 'started'), (FAILED, 'failed')):
+            with self.subTest(status=status):
+                self.record.unlink(missing_ok=True)
+                self.calls.write_text('')
+                os.environ.pop('FAKE_REQUEST', None)
+                lost = self.lose_seat_one()
+                self.keep_receipt(receipt)
+                code, output = self.start_output(index='1')
+                self.assertEqual((code, len(self.starts())), (2, 2))
+                self.assertEqual(output.splitlines()[-1],
+                                 f'HSTACK_START status=refused exit=2 request={lost}')
+                entry = json.loads(self.record.read_text())['seats'][1]
+                self.assertEqual((entry['request_id'], entry['status'], entry['dispatch_id'],
+                                  entry['recovered']), (lost, status, 'ctx_2', 'request-show'))
+                # Settled, the seat takes a new request when start is asked again.
+                self.assertEqual(self.start(index='1'), 0)
+                self.assertEqual(len(self.starts()), 3)
+
+    def test_first_lost_start_gives_the_record_its_run_from_orca(self):
+        os.environ['FAKE_START'] = 'garbled'
+        self.assertEqual(self.start(index='1'), 3)
+        os.environ['FAKE_START'] = 'ready'
+        self.keep_receipt(READY)
+        self.assertEqual(self.start(index='0'), 2)
+        self.assertEqual(json.loads(self.record.read_text())['run_id'], 'run_1')
+        self.assertEqual(self.start(index='0'), 0)
+        last = self.starts()[-1]
+        self.assertEqual(last[last.index('--run') + 1], 'run_1')
+
+    def test_record_holds_the_start_as_starting_until_its_deadline(self):
+        seen = self.root / 'seen.json'
+        os.environ['FAKE_SEEN'] = str(seen)
+        self.assertEqual(self.start('--timeout-ms', '60000', index='1'), 0)
+        [during] = json.loads(seen.read_text())['seats']
+        requested = datetime.datetime.fromisoformat(during['requested'])
+        deadline = datetime.datetime.fromisoformat(during['deadline'])
+        # The call's wait (60 s plus Orca's 120 s) and the time to write the answer.
+        self.assertEqual((during['status'], (deadline - requested).total_seconds(), during['pid']),
+                         ('starting', 300, os.getpid()))
+        [after] = json.loads(self.record.read_text())['seats']
+        self.assertEqual(after['status'], 'started')
+
+    def test_a_start_still_starting_blocks_its_seat_only_after_its_deadline(self):
+        moment = datetime.datetime.now(datetime.timezone.utc)
+        later = (moment + datetime.timedelta(minutes=10)).isoformat(timespec='seconds')
+        earlier = (moment - datetime.timedelta(minutes=1)).isoformat(timespec='seconds')
+        ended = subprocess.Popen([sys.executable, '-c', ''])
+        ended.wait()
+        alive = os.getpid()
+        # A start whose process ended can no longer answer, deadline or not. The last
+        # case is a record written before starts were marked starting.
+        for status, deadline, pid, code in (('starting', later, alive, 0),
+                                            ('starting', later, ended.pid, 2),
+                                            ('starting', earlier, alive, 2),
+                                            ('starting', None, alive, 2), ('unknown', None, None, 2)):
+            with self.subTest(status=status, deadline=deadline, pid=pid):
+                self.record.unlink(missing_ok=True)
+                self.calls.write_text('')
+                self.assertEqual(self.start(index='0'), 0)
+                record = json.loads(self.record.read_text())
+                earlier_start = {'request_id': '0b7f7a52-7a3c-4f43-9d0f-3c3a8d1d2e11',
+                                 'role': 'arena runners', 'index': 1, 'fallback': False,
+                                 'run_id': 'run_1', 'requested': moment.isoformat(timespec='seconds'),
+                                 'status': status}
+                if deadline:
+                    earlier_start['deadline'] = deadline
+                if pid:
+                    earlier_start['pid'] = pid
+                record['seats'].append(earlier_start)
+                self.record.write_text(json.dumps(record))
+                self.assertEqual(self.start(index='1'), code)
+                self.assertEqual(len(self.starts()), 1 + (code == 0))
+                kept = json.loads(self.record.read_text())['seats'][1]['status']
+                # One cut off before its answer is unknown from then on.
+                self.assertEqual(kept, 'starting' if code == 0 else 'unknown')
+
+    def test_call_that_ends_without_an_answer_leaves_its_seat_unknown(self):
+        call = subprocess.run
+
+        def ending(error):
+            def run(command, *args, **kwargs):
+                if command[:3] == ['orca', 'orchestration', 'worker-start']:
+                    raise error
+                return call(command, *args, **kwargs)
+            return run
+
+        for error in (subprocess.TimeoutExpired('orca', 900), OSError('orca is gone'),
+                      KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                self.record.unlink(missing_ok=True)
+                self.calls.write_text('')
+                self.assertEqual(self.start(index='0'), 0)
+                with unittest.mock.patch.object(seats.subprocess, 'run', side_effect=ending(error)):
+                    code, output = self.start_output(index='1')
+                lost = json.loads(self.record.read_text())['seats'][1]
+                self.assertEqual((code, lost['status']), (3, 'unknown'))
+                self.assertEqual(output.splitlines()[-1],
+                                 f'HSTACK_START status=unknown exit=3 request={lost["request_id"]}')
+                self.assertEqual(self.start(index='1'), 2)
+                self.assertEqual(len(self.starts()), 1)
+
+    def test_a_worker_orca_still_starts_is_live_in_its_answer_and_in_recovery(self):
+        for path, code in (('answer', 0), ('recovery', 2)):
+            with self.subTest(path=path):
+                self.record.unlink(missing_ok=True)
+                self.calls.write_text('')
+                os.environ.pop('FAKE_REQUEST', None)
+                os.environ['FAKE_START'] = 'ready'
+                if path == 'answer':
+                    self.assertEqual(self.start(index='0'), 0)
+                    os.environ['FAKE_START'] = 'garbled'
+                else:
+                    self.lose_seat_one()
+                self.keep_receipt(STARTING)
+                self.assertEqual(self.start(index='1'), code)
+                os.environ['FAKE_START'] = 'ready'
+                entry = json.loads(self.record.read_text())['seats'][1]
+                self.assertEqual((entry['status'], entry['dispatch_id'], entry['task_id']),
+                                 ('started', 'ctx_2', 'task_2'))
+
+    def test_ids_orca_kept_are_recorded_while_the_outcome_stays_unknown(self):
+        for path, code in (('answer', 3), ('recovery', 2)):
+            with self.subTest(path=path):
+                self.record.unlink(missing_ok=True)
+                self.calls.write_text('')
+                os.environ.pop('FAKE_REQUEST', None)
+                os.environ['FAKE_START'] = 'ready'
+                if path == 'answer':
+                    self.assertEqual(self.start(index='0'), 0)
+                    os.environ['FAKE_START'] = 'garbled'
+                else:
+                    self.lose_seat_one()
+                self.keep_receipt(UNSETTLED)
+                self.assertEqual(self.start(index='1'), code)
+                os.environ['FAKE_START'] = 'ready'
+                entry = json.loads(self.record.read_text())['seats'][1]
+                self.assertEqual((entry['status'], entry['dispatch_id'], entry['task_id']),
+                                 ('unknown', 'ctx_3', 'task_3'))
+
+    def test_call_that_times_out_reads_the_receipt_orca_kept(self):
+        call = subprocess.run
+
+        def timing_out(command, *args, **kwargs):
+            if command[:3] == ['orca', 'orchestration', 'worker-start']:
+                raise subprocess.TimeoutExpired('orca', 900)
+            return call(command, *args, **kwargs)
+
+        self.keep_receipt(READY)
+        with unittest.mock.patch.object(seats.subprocess, 'run', side_effect=timing_out):
+            self.assertEqual(self.start(index='1'), 0)
+        [entry] = json.loads(self.record.read_text())['seats']
+        self.assertEqual((entry['status'], entry['dispatch_id']), ('started', 'ctx_2'))
+        self.assertEqual(len(self.orca_calls('request-show')), 1)
+
+    def test_recovery_needs_no_check_for_a_new_worker(self):
+        lost = self.lose_seat_one()
+        # Seat 1 runs on codex, which Orca no longer offers.
+        os.environ['FAKE_AGENTS'] = 'claude,antigravity'
+        self.keep_receipt(READY)
+        code, output = self.start_output(index='1')
+        self.assertEqual((code, output.splitlines()[-1]),
+                         (2, f'HSTACK_START status=refused exit=2 request={lost}'))
+        self.assertEqual(json.loads(self.record.read_text())['seats'][1]['status'], 'started')
+        # A new worker on that seat still needs the checks.
+        code, output = self.start_output(index='1')
+        self.assertEqual((code, output.splitlines()[-1]),
+                         (2, 'HSTACK_START status=refused exit=2 request=none'))
+        self.assertEqual(len(self.starts()), 2)
+
+    def test_another_runs_start_leaves_the_record_alone(self):
+        self.lose_seat_one()
+        self.keep_receipt(READY)
+        before, asked = self.record.read_text(), len(self.orca_calls('request-show'))
+        code, output = self.start_output('--run', 'run_other', index='1')
+        self.assertEqual((code, output.splitlines()[-1]),
+                         (2, 'HSTACK_START status=refused exit=2 request=none'))
+        self.assertEqual((self.record.read_text(), len(self.orca_calls('request-show'))),
+                         (before, asked))
+
+    def test_recovery_needs_no_spec_file(self):
+        lost = self.lose_seat_one()
+        self.keep_receipt(READY)
+        # The spec that started it may be gone by the time the start is recovered.
+        self.spec.unlink()
+        code, output = self.start_output(index='1')
+        self.assertEqual((code, output.splitlines()[-1]),
+                         (2, f'HSTACK_START status=refused exit=2 request={lost}'))
+        self.assertEqual(json.loads(self.record.read_text())['seats'][1]['status'], 'started')
+
+    def test_a_pending_start_keeps_the_dispatch_orca_accepted(self):
+        for path, code in (('answer', 3), ('recovery', 2)):
+            with self.subTest(path=path):
+                self.record.unlink(missing_ok=True)
+                self.calls.write_text('')
+                os.environ.pop('FAKE_REQUEST', None)
+                os.environ['FAKE_START'] = 'ready'
+                if path == 'answer':
+                    self.assertEqual(self.start(index='0'), 0)
+                    os.environ['FAKE_START'] = 'garbled'
+                else:
+                    self.lose_seat_one()
+                os.environ.update(FAKE_REQUEST='pending',
+                                  FAKE_RECEIPT=json.dumps({'accepted': {'dispatchId': 'ctx_4'}}))
+                self.assertEqual(self.start(index='1'), code)
+                os.environ['FAKE_START'] = 'ready'
+                entry = json.loads(self.record.read_text())['seats'][1]
+                self.assertEqual((entry['status'], entry['dispatch_id']), ('unknown', 'ctx_4'))
+
+    def test_deadline_counts_from_when_the_request_is_written(self):
+        class Clock(datetime.datetime):
+            ahead = datetime.timedelta(0)
+
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.datetime.now(tz) + cls.ahead
+
+        locked = seats.locked
+
+        @contextlib.contextmanager
+        def slow_binding(path):
+            with locked(path):
+                # Another start held the binding lock for 400 seconds.
+                if path.name.endswith('.binding'):
+                    Clock.ahead += datetime.timedelta(seconds=400)
+                yield
+
+        seen = self.root / 'seen.json'
+        os.environ['FAKE_SEEN'] = str(seen)
+        clock = types.SimpleNamespace(datetime=Clock, timezone=datetime.timezone,
+                                      timedelta=datetime.timedelta)
+        with unittest.mock.patch.object(seats, 'datetime', clock), \
+                unittest.mock.patch.object(seats, 'locked', slow_binding):
+            self.assertEqual(self.start('--timeout-ms', '1000', index='1'), 0)
+            [during] = json.loads(seen.read_text())['seats']
+            # While its call runs, a start of the same seat must not read it as cut off.
+            self.assertFalse(seats.unconfirmed(during))
+
+    def test_failed_seat_starts_again(self):
+        os.environ['FAKE_START'] = 'failed'
+        self.assertEqual(self.start(index='1'), 1)
+        os.environ['FAKE_START'] = 'ready'
+        self.assertEqual(self.start(index='1'), 0)
+        self.assertEqual(len(self.starts()), 2)
+
+    def test_lost_answer_is_read_from_the_receipt_orca_kept(self):
+        # Orca reads its receipt after a timeout only for a start without --retry-request.
+        os.environ['FAKE_START'] = 'timeout'
+        self.keep_receipt(READY)
+        self.assertEqual(self.start(index='1'), 0)
+        [entry] = json.loads(self.record.read_text())['seats']
+        self.assertEqual((entry['status'], entry['dispatch_id'], entry['recovered']),
+                         ('started', 'ctx_2', 'request-show'))
+        self.assertEqual(len(self.starts()), 1)
+
+
+class AfterTheAnswerTests(Fixture):
+    """Once Orca answered, a worker may run, so no failure after that reads as "did not start"."""
+
+    def test_record_that_cannot_be_written_after_the_answer_is_unknown(self):
+        orca = self.root / 'bin/orca'
+        orca.write_text(orca.read_text().replace(
+            "    mode = os.environ.get('FAKE_START', 'ready')\n",
+            "    mode = os.environ.get('FAKE_START', 'ready')\n"
+            "    record.write_text('{\"seats\": [ edited by hand')\n"))
+        result = subprocess.run([sys.executable, str(SCRIPT), 'start', '--role', 'arena runners',
+                                 '--index', '1', '--spec-file', str(self.spec),
+                                 '--record', str(self.record), '--worktree', 'current'],
+                                capture_output=True, text=True,
+                                env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+        [call] = self.starts()
+        request = call[call.index('--retry-request') + 1]
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1],
+                         f'HSTACK_START status=unknown exit=3 request={request}')
+        self.assertIn(request, result.stderr)
+
+    def test_output_that_cannot_be_written_after_the_answer_is_unknown(self):
+        class Closed(io.StringIO):
+            def write(self, text):
+                raise BrokenPipeError(32, 'Broken pipe')
+
+        with contextlib.redirect_stdout(Closed()), contextlib.redirect_stderr(io.StringIO()):
+            code = seats.main(['start', '--role', 'arena runners', '--index', '1',
+                               '--spec-file', str(self.spec), '--record', str(self.record),
+                               '--worktree', 'current'])
+        self.assertEqual(code, 3)
+        [entry] = json.loads(self.record.read_text())['seats']
+        self.assertEqual(entry['status'], 'started')
+
+    def test_stdout_that_takes_no_writes_after_the_answer_still_exits_3(self):
+        readonly = self.root / 'readonly'
+        readonly.write_text('')
+        with open(readonly, 'rb') as stdout:
+            result = subprocess.run([sys.executable, str(SCRIPT), 'start', '--role', 'arena runners',
+                                     '--index', '1', '--spec-file', str(self.spec),
+                                     '--record', str(self.record), '--worktree', 'current'],
+                                    stdout=stdout, stderr=subprocess.PIPE, text=True,
+                                    env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+        self.assertEqual(result.returncode, 3, result.stderr)
+        [entry] = json.loads(self.record.read_text())['seats']
+        self.assertEqual(entry['status'], 'started')
+
+    def test_closed_stdout_keeps_the_outcome(self):
+        command = ' '.join(f"'{word}'" for word in (
+            sys.executable, str(SCRIPT), 'start', '--role', 'arena runners', '--index', '1',
+            '--spec-file', str(self.spec), '--record', str(self.record), '--worktree', 'current'))
+        result = subprocess.run(['sh', '-c', command + ' 1>&-'], capture_output=True, text=True,
+                                env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [entry] = json.loads(self.record.read_text())['seats']
+        self.assertEqual(entry['status'], 'started')
+        # Files opened while fd 1 was free took no output.
+        self.assertEqual(Path(entry['spec']).read_text(), 'Do the task.\n')
+
+    def test_last_line_names_the_outcome_and_the_request(self):
+        for mode, code, status in (('ready', 0, 'started'), ('failed', 1, 'failed'),
+                                   ('garbled', 3, 'unknown')):
+            with self.subTest(mode=mode):
+                self.record.unlink(missing_ok=True)
+                os.environ['FAKE_START'] = mode
+                got, output = self.start_output(index='1')
+                call = self.starts()[-1]
+                request = call[call.index('--retry-request') + 1]
+                self.assertEqual((got, output.splitlines()[-1]),
+                                 (code, f'HSTACK_START status={status} exit={code} request={request}'))
+        # Refused before a request was written, by start or by its argument parser.
+        self.assertEqual(self.start_output(index='3'),
+                         (2, 'HSTACK_START status=refused exit=2 request=none\n'))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as stop:
+            seats.main(['start', '--role', 'arena runners'])
+        self.assertEqual((stop.exception.code, output.getvalue()),
+                         (2, 'HSTACK_START status=refused exit=2 request=none\n'))
+
 
 
 class CommandLineTests(unittest.TestCase):

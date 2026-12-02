@@ -560,6 +560,21 @@ def owners(entries):
     return owner
 
 
+def start_exit_reading(subject):
+    """How much of the call's exit code is start's own, read without its status line.
+
+    'any' when nothing runs after start, so every exit code is start's, whatever a
+    redirection did with its output. 'zero' when only && commands follow: a 0 means
+    start's was 0 too, but another code may be a later command's. None otherwise: a
+    pipe such as | head, or ; || & or a later line, hides start's exit code.
+    """
+    found = re.search(SEAT_START, subject)
+    rest = re.sub(r'\d*[<>]&\d*-?|&>>?', ' ', subject[found.end():].replace('\\\n', ' '))
+    if re.search(r'\||;|(?<!&)&(?!&)|\n\s*[^\s#]', rest):
+        return None
+    return 'zero' if '&&' in rest else 'any'
+
+
 def tool_calls(entries):
     """Every tool call, calls made inside REPL included, and whether its result was an error."""
     results, calls, owner = {}, [], owners(entries)
@@ -579,9 +594,18 @@ def tool_calls(entries):
             if re.search(SEAT_START, call['subject']):
                 text = output if isinstance(output, str) else '\n'.join(strings(output))
                 match = re.search(r'(?i)exit (?:code|status)[: ]+([0-9]+)', text)
-                if passed is True:
+                line = START_LINE.findall(text)
+                # Without start's own line, the exit code decides only when it is start's.
+                reading = start_exit_reading(call['subject'])
+                if line:
+                    # start's own last line, which a pipe such as | tail keeps when it hides the exit code.
+                    status, request = line[-1]
+                    call['start_status'] = {'started': 'started', 'unknown': 'unknown'}.get(status, 'refused')
+                    if status == 'unknown' and request != 'none':
+                        call['request_id'] = request
+                elif passed is True and reading:
                     call['start_status'] = 'started'
-                elif match and match[1] in ('1', '2'):
+                elif match and match[1] in ('1', '2') and reading == 'any':
                     call['start_status'] = 'refused'
                 else:
                     call['start_status'] = 'unknown'
@@ -631,6 +655,8 @@ TASK_PHASES = (
 )
 # A start call names its role. One without --role only printed help.
 SEAT_START = r'hstack_seats\.py\b[^\n]*\sstart\b(?:[^\n]|\\\n)*?--role\b'
+# The line hstack_seats.py start ends its output with.
+START_LINE = re.compile(r'HSTACK_START status=(\w+) exit=\d+ request=(\S+)')
 REVIEW_ROLES = '|'.join(re.escape(role) for role, phase in ROLE_PHASES.items() if phase == 'review')
 # Where a shell command starts: the line start or after ; & | ( or $(, past any VAR=value.
 COMMAND_START = r'(?:^|[;&|(`\n]|\$\()\s*(?:\w+=\S*\s+)*'
@@ -948,10 +974,12 @@ def started_workers(text, session, cwd):
             seat = entry.get('seat') or {}
             kind, _, selector = str(entry.get('worktree') or '').partition(':')
             folder = workspaces.get(entry.get('dispatch_id')) or {'path': selector, 'current': cwd}.get(kind)
+            # A start still marked starting when the session is read never had its answer written.
             workers.append({'role': entry.get('role'), 'cli': seat.get('cli'),
                             'seat': ' '.join(str(v) for v in (seat.get('cli'), seat.get('model'), seat.get('effort')) if v),
                             'phase': worker_phase(entry.get('role'), entry.get('task_title')),
-                            'start_status': entry.get('status'), 'task_title': entry.get('task_title'),
+                            'start_status': 'unknown' if status == 'starting' else status,
+                            'task_title': entry.get('task_title'),
                             'dispatch_id': entry.get('dispatch_id'),
                             'worktree': entry.get('worktree'), 'cwd': folder, 'requested': entry['requested'],
                             'answered': entry.get('answered'), 'record': str(path), 'matched': False, 'reason': None,
