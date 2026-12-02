@@ -318,7 +318,11 @@ and matched workers. The table marks unavailable worker evidence as `미측정`.
 Extra review calls count review Agent dispatches and review seat starts. Skill opens
 and direct worker starts of unknown role remain separate diagnostics in `table.json`.
 Seat exit 1 or 2 records a failed or refused start. Exit 3 or a missing outcome
-remains unknown until a matching request record confirms the outcome. Tokens add each
+remains unknown until a matching request record confirms the outcome. When the
+output keeps the `HSTACK_START` line that `start` prints last, its status decides
+instead of the exit code, which a pipe such as `| tail` hides. Without that line, the
+exit code counts only when it is start's: nothing runs after start, or an `&&` chain
+ends 0. Any other start reads unknown. Tokens add each
 API message once across the main transcript and its subagent transcripts, and the
 cell names the cache reads and output inside that total. The two
 phase columns split those tokens, and the tokens of the Orca workers the session

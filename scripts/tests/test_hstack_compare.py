@@ -175,6 +175,73 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(calls['unknown_starts'], {'interrogate reviewers': 1})
         self.assertEqual(calls['seat_starts'], {})
 
+    def test_seat_start_whose_exit_code_was_hidden_reads_unknown(self):
+        # Output from before start printed its status line, or a pipe that dropped it.
+        events = []
+        start = "python3 hstack_seats.py start --role 'interrogate reviewers'"
+        for call_id, command, output in (('a', f'{start} | head -1', '{'),
+                                         ('b', f'{start} ; echo done', 'done'),
+                                         ('c', f'cd /work && {start}', '{"request_id": "req-1"}'),
+                                         ('d', f'{start} 2>&1', '{"request_id": "req-2"}')):
+            pair = bash(call_id, command, '2026-11-30T10:00:00Z')
+            pair[1]['message']['content'][0]['content'] = output
+            events.extend(pair)
+        calls = self.analyze(events)['review_calls']
+        self.assertEqual(calls['seat_starts'], {'interrogate reviewers': 2})
+        self.assertEqual(calls['unknown_starts'], {'interrogate reviewers': 2})
+
+    def test_operators_in_quotes_escapes_and_comments_are_text(self):
+        start = "python3 hstack_seats.py start --role 'interrogate reviewers'"
+        events = []
+        for call_id, command, error in (('a', f"{start} --task-title 'A; B'", False),
+                                        ('b', f'{start} --task-title "A | B" # note; more', False),
+                                        ('c', f'{start} --task-title A\\;B', False),
+                                        ('d', f'{start}; echo done', False),
+                                        ('e', f"{start} --task-title 'A; B", True)):
+            pair = bash(call_id, command, '2026-11-30T10:00:00Z', error=error)
+            pair[1]['message']['content'][0]['content'] = 'Exit code 2' if error else '{'
+            events.extend(pair)
+        calls = self.analyze(events)['review_calls']
+        # A quote that never closes is the shell's error, not start's.
+        self.assertEqual((calls['seat_starts'], calls['unknown_starts'], calls['refused_starts']),
+                         ({'interrogate reviewers': 3}, {'interrogate reviewers': 2}, {}))
+        heredoc = "cat > spec.md <<'EOF'\nDon't; stop\nEOF\n" + start
+        multiline = f"{start} --task-title 'line one\nline two'"
+        self.assertEqual([compare.start_exit_reading(c) for c in (heredoc, multiline, f'{start} \\\n --x y')],
+                         ['any', 'any', 'any'])
+
+    def test_seat_start_exit_code_counts_only_when_it_is_starts(self):
+        # A later command's failure says nothing about start; a redirection does not hide its code.
+        events = []
+        start = "python3 hstack_seats.py start --role 'interrogate reviewers'"
+        for call_id, command, code in (('a', f'{start} >/dev/null && false', 1),
+                                       ('b', f'{start} >/dev/null', 2),
+                                       ('c', f'{start} >/dev/null && echo ok', 0)):
+            pair = bash(call_id, command, '2026-11-30T10:00:00Z', error=code != 0)
+            pair[1]['message']['content'][0]['content'] = f'Exit code {code}' if code else 'ok'
+            events.extend(pair)
+        calls = self.analyze(events)['review_calls']
+        self.assertEqual((calls['seat_starts'], calls['refused_starts'], calls['unknown_starts']),
+                         ({'interrogate reviewers': 1}, {'interrogate reviewers': 1},
+                          {'interrogate reviewers': 1}))
+
+    def test_seat_start_status_comes_from_the_line_a_pipe_keeps(self):
+        # | tail makes every start exit 0; the last line still says what happened.
+        events = []
+        for call_id, line in (('a', 'HSTACK_START status=unknown exit=3 request=req-7'),
+                              ('b', 'HSTACK_START status=failed exit=1 request=req-8'),
+                              ('c', 'HSTACK_START status=refused exit=2 request=none'),
+                              ('d', 'HSTACK_START status=started exit=0 request=req-9')):
+            pair = bash(call_id, "python3 hstack_seats.py start --role 'interrogate reviewers' | tail -15",
+                        '2026-11-30T10:00:00Z')
+            pair[1]['message']['content'][0]['content'] = f'{{"request_id": "{call_id}"}}\n{line}'
+            events.extend(pair)
+        calls = self.analyze(events)['review_calls']
+        self.assertEqual(calls['seat_starts'], {'interrogate reviewers': 1})
+        self.assertEqual(calls['refused_starts'], {'interrogate reviewers': 2})
+        self.assertEqual(calls['unknown_starts'], {'interrogate reviewers': 1})
+        self.assertEqual(calls['unknown_requests'], {'req-7': 'interrogate reviewers'})
+
     def test_review_calls_by_kind(self):
         seats = '/run/hstack/scripts/hstack_seats.py'
         result = self.analyze([
@@ -391,6 +458,18 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(cells['worker_phases'].startswith(compare.UNMEASURED + ': interrogate reviewers agy gemini-x'))
         self.assertEqual(cells['share'], f'review 100%, verification 0% ({compare.UNMEASURED}: '
                                          'interrogate reviewers agy gemini-x, arena runners, interrogate reviewers)')
+
+    def test_a_start_left_starting_reads_unknown(self):
+        # Its answer was never written, so the session ended without knowing it.
+        runs = self.home / '.local/state/hm2/hstack/runs'
+        runs.mkdir(parents=True)
+        compare.write_json(runs / 'r.json', {'seats': [{
+            'request_id': 'req-1', 'role': 'interrogate reviewers', 'seat': {'cli': 'codex'},
+            'worktree': 'current', 'requested': '2026-11-30T10:00:00+00:00', 'status': 'starting'}]})
+        session = {'started_at': '2026-11-30T09:59:00Z', 'ended_at': '2026-11-30T10:30:00Z',
+                   'review_calls': {'seat_starts': {}, 'direct_worker_starts': 0}}
+        [worker] = compare.started_workers('req-1', session, '/product')
+        self.assertEqual(worker['start_status'], 'unknown')
 
 
 class LaunchCheckTests(unittest.TestCase):

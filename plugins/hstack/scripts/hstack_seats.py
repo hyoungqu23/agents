@@ -13,10 +13,17 @@ agy takes a Google model id that carries its own effort and nothing else.
 the preflight first and calls nothing when a check fails, and it writes the
 request id to the run record before the call, so a lost response can be
 looked up with `orca orchestration request-show` instead of starting a second
-worker.
+worker. The entry reads `starting` until Orca answers. A start that ended
+without an answer is `unknown`, and so is one still `starting` after its
+deadline or after its process ended, so no answer will come. While a
+seat's start is unknown, `start` sends that seat no new request: it asks Orca
+about the earlier one, records what Orca kept, and refuses. A start still
+waiting for its answer does not stop another start of its seat.
 
 Exit codes: 0 done, 1 the worker did not start, 2 refused before starting,
-3 the start's outcome is unknown.
+3 the start's outcome is unknown. The last line `start` prints to stdout says
+the same for a reader that lost the exit code to a pipe:
+`HSTACK_START status=<started|failed|refused|unknown> exit=<code> request=<id|none>`.
 """
 import argparse
 import contextlib
@@ -29,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 import uuid
 from pathlib import Path
 
@@ -60,6 +68,13 @@ PANEL_RUNNERS = ('arena runners', 'interrogate reviewers')
 VENDOR_WORDS = re.compile(r'claude|codex|agy|gemini|gpt|openai|anthropic|google|opus|fable|sonnet'
                           r'|haiku|neon|argon|hydrogen|flash', re.I)
 REPORT_RULES = ('command(orca orchestration send)', 'command(orca orchestration check)')
+# start's exit codes, as the last line of its output names them.
+STATUSES = {0: 'started', 1: 'failed', 2: 'refused', 3: 'unknown'}
+# Time a start may take after its call returns: one request-show and the record write.
+ANSWER_SECONDS = 120
+# Orca's own reading of a start (isLiveWorkerStart): a worker that is ready, or starting
+# while Orca waits for its agent to type the task in, is live. Starting it again makes two.
+LIVE_STATES = ('ready', 'starting')
 
 
 def home():
@@ -343,7 +358,10 @@ def pick_seat(roles, args):
 
 
 def checked_arguments(args):
-    """What is wrong with the arguments, before anything is written."""
+    """What is wrong with the arguments for a new worker, before anything is written.
+
+    None of these name the seat, so recovering an earlier start does not wait for them.
+    """
     problems = []
     if args.timeout_ms is not None and args.timeout_ms <= 0:
         problems.append('--timeout-ms must be a positive number of milliseconds')
@@ -395,12 +413,12 @@ def outcome(returncode, receipt):
     states = set(strings(receipt, {'disposition', 'state', 'outcome', 'status', 'code'}))
     if 'outcome_unknown' in states:
         return 'unknown'
-    # A worker that reached ready has started, even if a later step such as
-    # --keep-open failed and made the command exit 1. Only the worker's own
-    # state counts, not a nested step's.
+    # A live worker has started, even if a later step such as --keep-open failed
+    # and made the command exit 1. Only the worker's own state counts, not a
+    # nested step's.
     result = receipt.get('result')
     state = result.get('state') if isinstance(result, dict) else receipt.get('state')
-    if (returncode == 0 and receipt.get('ok', True)) or state == 'ready':
+    if (returncode == 0 and receipt.get('ok', True)) or state in LIVE_STATES:
         return 'started'
     # Refused before acting, such as a bad argument, or a start Orca saw fail.
     if receipt.get('error') or 'failed' in states:
@@ -408,7 +426,120 @@ def outcome(returncode, receipt):
     return 'unknown'
 
 
+def answer_fields(status, receipt, run_id=None, task_id=None):
+    """The record fields that an answer from Orca fills in."""
+    return {'status': status, 'answered': now(),
+            'run_id': find(receipt, 'runId', 'run_id') or run_id,
+            'task_id': find(receipt, 'taskId', 'task_id') or task_id,
+            'dispatch_id': find(receipt, 'dispatchId', 'dispatch_id'),
+            'worker': find(receipt, 'terminal'),
+            'stage': find(receipt, 'failedStage', 'stage') if status != 'started' else None}
+
+
+def known_ids(fields):
+    """The ids an answer names, which a record keeps even when the outcome stays unknown."""
+    return {key: fields[key] for key in ('run_id', 'task_id', 'dispatch_id', 'worker')
+            if fields.get(key)}
+
+
+def unconfirmed(entry):
+    """Whether a start's outcome is unknown: it ended without an answer, or it is still
+    starting after its process ended or its deadline passed, so no answer will come."""
+    status = entry.get('status')
+    if status != 'starting':
+        return status == 'unknown'
+    try:
+        overdue = datetime.datetime.fromisoformat(entry['deadline']) <= \
+            datetime.datetime.now(datetime.timezone.utc)
+    except (KeyError, TypeError, ValueError):
+        return True
+    return overdue or gone(entry.get('pid'))
+
+
+def gone(pid):
+    """Whether no process has this id, so the start it ran can no longer write its answer.
+
+    A reused id only looks alive, which leaves the deadline to decide.
+    """
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:  # alive, but another user's
+        return False
+    return False
+
+
+def mark_unknown(record, request, error):
+    """Record that a start ended without a written answer, if nothing else did."""
+    def ended(data):
+        for seen in data['seats']:
+            if seen.get('request_id') == request and seen.get('status') == 'starting':
+                seen.update(status='unknown', ended=now(),
+                            error=(str(error) or type(error).__name__)[-2000:])
+    # The record may be what failed; the deadline still marks the start unknown then.
+    with contextlib.suppress(Exception):
+        update_record(record, ended)
+
+
+def kept_answer(entry):
+    """What Orca kept for an earlier start, as record fields, or a sentence saying why it cannot tell.
+
+    request-show only reads, so it is safe after any lost response. A replay with
+    --retry-request is not: Orca runs it as a new start when the receipt is gone, and
+    an absent receipt does not prove that nothing started.
+    """
+    try:
+        answer = run('orca', 'orchestration', 'request-show', '--request', entry['request_id'],
+                     '--environment', 'local', '--json', timeout=30)
+        shown = json.loads(answer.stdout).get('result')
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired) as error:
+        return f'Orca could not be asked: {error}'
+    if not isinstance(shown, dict):
+        return f'Orca gave no answer: {(answer.stdout or answer.stderr).strip()[-300:]}'
+    state, receipt, method = shown.get('state'), shown.get('receipt'), shown.get('method')
+    if method not in (None, 'orchestration.workerStart'):
+        return 'Orca kept no worker-start receipt for it'
+    if state == 'pending' and isinstance(receipt, dict):
+        # Still running or cut off. Its receipt may already name the Dispatch Orca
+        # accepted (receipt.accepted.dispatchId), which the record keeps.
+        return {**answer_fields('unknown', receipt, entry.get('run_id'), entry.get('task_id')),
+                'reason': 'Orca reports the request pending'}
+    if state != 'completed':
+        return f'Orca reports the request {state}'
+    if not isinstance(receipt, dict):
+        return 'Orca kept no worker-start receipt for it'
+    # Read the receipt as the start's own answer would have been read.
+    live = receipt.get('state') in LIVE_STATES
+    status = outcome(0 if live else 1, {'ok': live, 'result': receipt})
+    return {**answer_fields(status, receipt, entry.get('run_id'), entry.get('task_id')),
+            'recovered': 'request-show'}
+
+
+def start_line(code, request):
+    """The last line of start's output, which a pipe that hides the exit code keeps."""
+    return f'HSTACK_START status={STATUSES[code]} exit={code} request={request or "none"}'
+
+
 def start(args):
+    # Once the start may have reached Orca, no failure can mean it did not start.
+    attempt = {'request': None, 'sent': False}
+    try:
+        code = start_checked(args, attempt)
+    except Exception:  # every failure still ends with the status line
+        traceback.print_exc()
+        code = 3 if attempt['sent'] else 2
+    try:
+        print(start_line(code, attempt['request']), flush=True)
+    except (OSError, ValueError):
+        if attempt['sent']:
+            code = 3
+    return code
+
+
+def start_checked(args, attempt):
     selected = {args.role}
     if args.fallback:
         selected.add('agy fallback')
@@ -421,24 +552,79 @@ def start(args):
     if isinstance(picked, str):
         return refuse([picked])
     index, seat = picked
+    # Orca takes only a UUID here.
+    request = str(uuid.uuid4())
+    record = Path(args.record) if args.record else state_dir() / f'hstack-{request}.json'
+    same_seat = seat_matcher(args.role, index, args.fallback)
+    data = peek(record)
+    # A start that names another Run must not touch this record, not even to recover it.
+    if args.run and data.get('run_id') and args.run != data['run_id']:
+        return refuse([f'{record} belongs to Run {data["run_id"]}, not {args.run}'])
+    # An earlier start in the way comes before the checks for a new worker. Asking Orca
+    # about it needs only the record and the seat: no spec, Task, name, agent, model or
+    # read rule, any of which may have changed since that start.
+    blocking = in_the_way(data, same_seat, bound=False)
+    if blocking:
+        return recover(record, blocking, same_seat, attempt)
     refused = checked_arguments(args) + preflight([seat], args.reads)
     if refused:
         return refuse(refused)
 
     with contextlib.ExitStack() as binding:
-        return start_worker(args, seat, index, binding)
+        return start_worker(args, seat, index, binding, attempt, request, record, same_seat)
 
 
-def start_worker(args, seat, index, binding):
-    # Orca takes only a UUID here.
-    request = str(uuid.uuid4())
-    record = Path(args.record) if args.record else state_dir() / f'hstack-{request}.json'
+def seat_matcher(role, index, fallback):
+    """Whether a record entry is this seat: its role, its index and whether it is the fallback."""
+    def same_seat(seen):
+        return (seen.get('role'), seen.get('index'), bool(seen.get('fallback'))) == \
+            (role, index, bool(fallback))
+    return same_seat
+
+
+def peek(record):
+    """The record as it is now, without waiting for a start in progress; empty when unreadable."""
+    try:
+        data = json.loads(record.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def in_the_way(data, same_seat, bound):
+    """Earlier starts that keep this one from sending a request.
+
+    A start whose outcome is unknown may have started a worker. Until Orca says what
+    happened, its seat gets no new request. A start still waiting for its answer stops
+    nothing: a seat such as swarm workers runs several at once. A record without a Run
+    gets no request while any start is unknown, since that start may have made the Run.
+    Every start holds the binding lock until its answer is written, so under that lock
+    (bound) one still starting there was cut off.
+    """
+    seats = [seen for seen in data.get('seats') or [] if isinstance(seen, dict)]
+    if data.get('run_id'):
+        return [seen for seen in seats if same_seat(seen) and unconfirmed(seen)]
+    if bound:
+        return [seen for seen in seats if seen.get('status') in ('unknown', 'starting')]
+    return [seen for seen in seats if unconfirmed(seen)]
+
+
+class Unconfirmed(Exception):
+    """Earlier starts whose outcome is unknown, which this start must not go around."""
+
+    def __init__(self, entries):
+        super().__init__(f'{len(entries)} unconfirmed starts')
+        self.entries = entries
+
+
+def start_worker(args, seat, index, binding, attempt, request, record, same_seat):
     command = ['orca', 'orchestration', 'worker-start', '--environment', 'local',
                '--agent', CLIS[seat['cli']], '--worktree', args.worktree,
                '--retry-request', request, '--json']
+    wait = args.timeout_ms / 1000 + 120 if args.timeout_ms else 900
     entry = {'request_id': request, 'role': args.role, 'index': index, 'seat': seat,
              'fallback': args.fallback, 'worktree': args.worktree, 'name': args.name,
-             'run_id': args.run, 'requested': now(), 'status': 'unknown'}
+             'run_id': args.run, 'status': 'starting', 'pid': os.getpid()}
     if args.task:
         # Another attempt at the same Task keeps Orca's retry chain and its breaker.
         command += ['--task', args.task, '--retry-of', args.retry_of]
@@ -471,8 +657,15 @@ def start_worker(args, seat, index, binding):
         known = data.get('run_id')
         if args.run and known and args.run != known:
             raise ValueError(f'{record} belongs to Run {known}, not {args.run}')
-        if not known and any(seen['status'] == 'unknown' for seen in data['seats']):
-            raise ValueError(f'{record} has an unconfirmed start; recover its Run before continuing')
+        blocking = in_the_way(data, same_seat, bound=True)
+        if blocking:
+            raise Unconfirmed(blocking)
+        # Counted from now, not from before the wait for the binding lock: past the
+        # deadline, a start still marked starting has stopped without an answer.
+        requested = datetime.datetime.now(datetime.timezone.utc)
+        deadline = requested + datetime.timedelta(seconds=wait + ANSWER_SECONDS)
+        entry.update(requested=requested.isoformat(timespec='seconds'),
+                     deadline=deadline.isoformat(timespec='seconds'))
         entry['run_id'] = data['run_id'] = known or args.run
         data['seats'].append(entry)
 
@@ -481,38 +674,69 @@ def start_worker(args, seat, index, binding):
         # starts must wait for that response before claiming this record.
         binding.enter_context(locked(record.with_name(record.name + '.binding')))
         update_record(record, request_first)
+    except Unconfirmed as blocked:
+        if not args.task:
+            spec.unlink(missing_ok=True)
+        return recover(record, blocked.entries, same_seat, attempt)
     except (OSError, ValueError, AttributeError) as error:
         if not args.task:
             spec.unlink(missing_ok=True)
         return refuse([str(error)])
+    attempt['request'] = request
     if entry['run_id']:
         binding.close()
         command += ['--run', entry['run_id']]
 
-    wait = args.timeout_ms / 1000 + 120 if args.timeout_ms else 900
+    attempt['sent'] = True
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=wait)
-    except (subprocess.TimeoutExpired, OSError) as error:
+    except KeyboardInterrupt as error:
+        # Stopped by hand: leave asking Orca to Resuming.
+        mark_unknown(record, request, error)
         print(json.dumps({'record': str(record), 'request_id': request, 'status': 'unknown',
-                          'error': str(error)}, ensure_ascii=False))
+                          'error': type(error).__name__}, ensure_ascii=False))
         return 3
+    except Exception as error:  # the call ended without an answer, so ask what Orca kept
+        result = error
     try:
-        receipt = json.loads(result.stdout)
+        return answered(args, record, entry, result)
+    except Exception as error:  # Orca answered, so the worker may run whatever failed here
+        mark_unknown(record, request, error)
+        with contextlib.suppress(OSError, ValueError):
+            print(f'Orca answered start {request}, but recording or printing the answer failed: '
+                  f'{type(error).__name__}: {error}. Treat it as unknown and look it up as '
+                  'Resuming in the Orca adapter says.', file=sys.stderr)
+        return 3
+
+
+def answered(args, record, entry, result):
+    """Record and print Orca's answer to a start, or the error that ended its call
+    without one; the exit code it means."""
+    request = entry['request_id']
+    lost = result if isinstance(result, Exception) else None
+    stdout = '' if lost else result.stdout
+    try:
+        receipt = json.loads(stdout)
     except json.JSONDecodeError:
         receipt = None
-    status = outcome(result.returncode, receipt)
-    found = {'status': status, 'answered': now(),
-             'run_id': find(receipt, 'runId', 'run_id') or entry['run_id'],
-             'task_id': find(receipt, 'taskId', 'task_id') or args.task,
-             'dispatch_id': find(receipt, 'dispatchId', 'dispatch_id'),
-             'worker': find(receipt, 'terminal'),
-             'stage': find(receipt, 'failedStage', 'stage') if status != 'started' else None}
+    status = 'unknown' if lost else outcome(result.returncode, receipt)
+    found = answer_fields(status, receipt, entry['run_id'], args.task)
+    if lost:
+        found['error'] = (str(lost) or type(lost).__name__)[-2000:]
     if status == 'started' and result.returncode != 0:
         found['warning'] = (find(receipt, 'message', 'lastError')
                             or 'the worker started but the command reported an error')
         # Orca writes why and how to recover there.
         if result.stderr.strip():
             found['stderr'] = result.stderr.strip()[-2000:]
+    if status == 'unknown':
+        # Orca reads its own receipt after a timeout only for a start sent without
+        # --retry-request. This start always sends one, so it asks once itself.
+        kept = kept_answer(entry)
+        if isinstance(kept, dict) and kept['status'] != 'unknown':
+            status, found = kept['status'], {**found, **kept}
+        elif isinstance(kept, dict):
+            found.update(known_ids(kept))
 
     def answer(data):
         for seen in data['seats']:
@@ -521,9 +745,61 @@ def start_worker(args, seat, index, binding):
         data['run_id'] = data.get('run_id') or found['run_id']
     update_record(record, answer)
     print(json.dumps({'record': str(record), 'request_id': request, **found,
-                      'receipt': receipt if receipt is not None else result.stdout[-2000:]},
-                     ensure_ascii=False, indent=2))
+                      'receipt': receipt if receipt is not None else stdout[-2000:]},
+                     ensure_ascii=False, indent=2), flush=True)
     return {'started': 0, 'failed': 1}.get(status, 3)
+
+
+def recover(record, entries, same_seat, attempt):
+    """Ask Orca about earlier starts whose outcome is unknown, record what it kept, start nothing.
+
+    start cannot tell a second try at the same worker from another worker on a seat
+    that takes several, so it never starts one here, even when Orca settles them all.
+    """
+    answers = [(seen, kept_answer(seen)) for seen in entries]
+    kept_by_request = {seen['request_id']: kept for seen, kept in answers if isinstance(kept, dict)}
+    settled = {request: kept for request, kept in kept_by_request.items()
+               if kept['status'] != 'unknown'}
+    asked = {seen['request_id'] for seen in entries}
+
+    def fill(data):
+        for seen in data['seats']:
+            request = seen.get('request_id')
+            if request not in asked or seen.get('status') not in ('unknown', 'starting'):
+                continue
+            if request in settled:
+                seen.update(settled[request])
+            else:
+                # Cut off before its answer was written, so it is no longer starting,
+                # but the ids Orca kept for it are known.
+                seen['status'] = 'unknown'
+                seen.update(known_ids(kept_by_request.get(request, {})))
+        data['run_id'] = data.get('run_id') or next(
+            (kept['run_id'] for kept in kept_by_request.values() if kept.get('run_id')), None)
+    update_record(record, fill)
+    problems, open_requests = [], []
+    for seen, kept in answers:
+        request = seen['request_id']
+        where = (f'seat {seen.get("index")} of {seen.get("role")}'
+                 + (' (agy fallback)' if seen.get('fallback') else ''))
+        if not same_seat(seen):
+            where = f'{record} has no Run yet, and {where}'
+        status = kept['status'] if request in settled else 'unknown'
+        if status == 'started':
+            problems.append(f'{where}: its earlier start {request} started, as Orca\'s receipt says, '
+                            'and the record now says so. Start this seat again only for another worker')
+        elif status == 'failed':
+            stage = f' at {kept["stage"]}' if kept.get('stage') else ''
+            problems.append(f'{where}: its earlier start {request} did not start{stage}, and the '
+                            'record now says so. start can start this seat again')
+        else:
+            open_requests.append(request)
+            why = kept if isinstance(kept, str) else kept.get('reason', 'Orca\'s receipt does not say')
+            problems.append(f'{where}: its earlier start {request} is still unconfirmed ({why}). '
+                            'Do not start it again; resume it as the Orca adapter\'s Resuming says')
+    attempt['request'] = (open_requests or list(settled))[0]
+    return refuse(['this start sent nothing, because an earlier start in its way has an unknown outcome',
+                   *problems])
 
 
 def refuse(problems):
@@ -570,7 +846,13 @@ def main(argv=None):
     begin.add_argument('--keep-open', action='store_true')
     begin.add_argument('--reads', nargs='*', default=[], help='paths an agy seat will read')
     begin.add_argument('--record', help='run record file; one is created when omitted')
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as stop:
+        # A start that cannot read its arguments still ends with the line a script reads.
+        if stop.code == 2 and 'start' in (sys.argv[1:] if argv is None else argv):
+            print(start_line(2, None))
+        raise
 
     if args.command == 'start':
         return start(args)
@@ -624,4 +906,16 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    code = main()
+    try:
+        # With stdout closed (1>&-), Python sets sys.stdout to None and print writes nothing.
+        if sys.stdout is not None:
+            sys.stdout.flush()
+    except OSError:
+        # A reader that closed the pipe early, or a stdout that takes no writes, must not
+        # turn the exit code into 120 when Python flushes it again on the way out.
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):
+            os._exit(code)
+    sys.exit(code)
