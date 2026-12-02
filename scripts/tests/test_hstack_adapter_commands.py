@@ -1,26 +1,17 @@
-"""Run the Orca adapter's shell blocks on the Git states that broke them before.
-
-Every block in orca.md that runs git, ln or rsync needs a case here.
-"""
+"""Exercise the documented panel CLI and the adapter skill-link command."""
 import itertools
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 ADAPTER = Path(__file__).resolve().parents[2] / 'plugins/hstack/docs/harness/orca.md'
-# Each block this file runs, by a marker that appears in that block only.
-CASES = {
-    'skill link': 'ln -s',
-    'scope snapshot': 'mkdir <snapshot>',
-    'seat copy': 'apply --index',
-    'seat comparison': '--name-status',
-    'candidate patch': 'base.patch',
-}
+PANEL = ADAPTER.parents[2] / 'scripts/hstack_panel.py'
 PLACEHOLDER = re.compile(r'<[^<>\n]*>')
 CHANGES_GIT_OR_LINKS = re.compile(r'\b(git|ln|rsync)\b')
 # A scope whose files .gitattributes sends through the diff drivers in user_settings.
@@ -172,27 +163,35 @@ def link_problems(command, project):
     return problems
 
 
+def panel(command, cwd, snapshot, seat=None, *, paths=(), base_branch=None, **settings):
+    args = [sys.executable, str(PANEL), command]
+    if seat is not None:
+        args.extend(['a', '--worktree', str(seat)])
+    args.extend(['--snapshot', str(snapshot)])
+    if base_branch:
+        args.extend(['--base-branch', base_branch])
+    if paths:
+        args.extend(['--', *paths])
+    return subprocess.run(args, cwd=cwd, env=environment(**settings), capture_output=True, text=True)
+
+
 def freeze_scope(test, cwd, run_dir, paths='.', **settings):
-    """Run Panels' scope snapshot from cwd and return the snapshot folder."""
-    snapshot = run_dir / 'run-scope'
-    result = sh(fill(test.block('scope snapshot'), base='cat <snapshot>/head', paths=paths,
-                     snapshot=snapshot), cwd, **settings)
+    snapshot = run_dir / 'run scope'
+    result = panel('snapshot', cwd, snapshot, paths=[paths], **settings)
     test.assertEqual(result.returncode, 0, result.stderr)
     return snapshot
 
 
-def copy_into_seat(test, top, snapshot, run_dir, paths='.', **settings):
-    """Create seat a at the saved commit and run Panels' seat copy into it."""
-    seat = run_dir / 'seat-a'
+def copy_into_seat(top, snapshot, run_dir, **settings):
+    seat = run_dir / 'seat a'
     git(top, 'worktree', 'add', '-q', '--detach', str(seat), (snapshot / 'head').read_text().strip())
-    return seat, sh(fill(test.block('seat copy'), worktree=seat, snapshot=snapshot, letter='a', paths=paths),
-                    top, **settings)
+    return seat, panel('seed', top, snapshot, seat, **settings)
 
 
 def seat_from_scope(test, top, cwd, run_dir, paths='.', **settings):
     """Freeze the scope from cwd as Panels' Worktrees says, and copy it into seat a."""
     snapshot = freeze_scope(test, cwd, run_dir, paths, **settings)
-    seat, result = copy_into_seat(test, top, snapshot, run_dir, paths, **settings)
+    seat, result = copy_into_seat(top, snapshot, run_dir, **settings)
     test.assertEqual(result.returncode, 0, result.stderr)
     return snapshot, seat
 
@@ -237,36 +236,62 @@ def edit_as_candidate(seat):
     (seat / 'keep.txt').rename(seat / 'moved.txt')
 
 
-class AdapterShellBlockTests(unittest.TestCase):
-    def block(self, name):
-        found = [(line, body) for line, body in self.blocks if CASES[name] in body]
-        self.assertEqual(len(found), 1, name)
-        line, body = found[0]
-        self.exercised.add(line)
-        return body
+class PanelCommandTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.run_dir = Path(directory.name).resolve()
 
-    def test_every_block_that_runs_git_or_links_has_a_case(self):
-        self.blocks = shell_blocks(ADAPTER.read_text())
-        self.exercised = set()
-        for check in (self.check_skill_link, self.check_scope_copy, self.check_scope_copy_under_user_settings,
-                      self.check_untracked_only_scope, self.check_broken_patch_stops_the_seat,
-                      self.check_attributes_outside_paths, self.check_submodule_commit, self.check_worker_changes,
-                      self.check_edit_in_the_index_second, self.check_candidate_patch_under_user_settings,
-                      self.check_broken_patch_stops_phase_e, self.check_submodule_move_stops_phase_e,
-                      self.check_sparse_checkouts, self.check_submodule_not_checked_out,
-                      self.check_untracked_names_are_not_patterns, self.check_unreadable_change_stops_phase_e,
-                      self.check_failing_git_stops_the_block):
-            with self.subTest(check=check.__name__), tempfile.TemporaryDirectory() as temp:
-                self.run_dir = Path(temp).resolve()
-                check()
-        for line, commands in self.blocks:
-            if CHANGES_GIT_OR_LINKS.search(PLACEHOLDER.sub('', commands)):
-                self.assertIn(line, self.exercised, f'orca.md:{line} needs an executable test case')
+    def test_adapter_commands(self):
+        blocks = [command for _, command in shell_blocks(ADAPTER.read_text())]
+        links = [block for block in blocks if 'ln -s' in block]
+        self.assertEqual(len(links), 1)
+        self.assertEqual(link_problems(links[0], self.run_dir), [])
+        git_blocks = [block for block in blocks if CHANGES_GIT_OR_LINKS.search(PLACEHOLDER.sub('', block))]
+        self.assertEqual(git_blocks, links)
+        calls = [block for block in blocks if 'hstack_panel.py' in block]
+        self.assertEqual([block.split()[2] for block in calls], ['snapshot', 'seed', 'changed', 'patch'])
+        self.assertTrue(all(len(block.splitlines()) == 1 for block in calls))
 
-    def check_skill_link(self):
-        self.assertEqual(link_problems(self.block('skill link'), self.run_dir), [])
+    def test_documented_commands_with_spaces(self):
+        top = new_repo(self.run_dir / 'project with spaces',
+                       {'scope dir/old name': 'old', 'outside': 'keep', '.gitignore': '*.ignored'})
+        first = git(top, 'rev-parse', 'HEAD')
+        git(top, 'commit', '-q', '--allow-empty', '-m', 'new head')
+        scope = top / 'scope dir'
+        (scope / 'old name').unlink()
+        (scope / 'new name').write_text('untracked')
+        (scope / 'forced.ignored').write_text('forced')
+        git(top, 'add', '-f', 'scope dir/forced.ignored')
+        (top / 'outside').write_text('local change')
+        snap = self.run_dir / 'saved scope'
+        seat = self.run_dir / 'seat a'
+        blocks = {body.split()[2]: body for _, body in shell_blocks(ADAPTER.read_text()) if 'hstack_panel.py' in body}
 
-    def check_scope_copy(self):
+        def documented(name, **extra):
+            command = fill(blocks[name], hstack=PANEL.parents[1], snapshot=snap,
+                           worktree=seat, letter='a', path='scope dir')
+            if name == 'snapshot':
+                command = command.replace(' -- ', ' --base-branch HEAD^ -- ')
+            result = sh(command, scope, **extra)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        documented('snapshot')
+        self.assertEqual((snap / 'base').read_text(), first)
+        git(top, 'worktree', 'add', '-q', '--detach', str(seat), (snap / 'head').read_text().strip())
+        documented('seed')
+        self.assertEqual(files_in(seat / 'scope dir'), files_in(scope))
+        self.assertEqual((seat / 'outside').read_text(), 'keep')
+        (seat / 'scope dir/new name').write_text('candidate')
+        documented('changed')
+        diff = subprocess.check_output([sys.executable, str(PANEL), 'changed', 'a', '--snapshot', str(snap),
+                                        '--worktree', str(seat), '--diff'], env=environment())
+        self.assertIn(b'+candidate', diff)
+        documented('patch')
+        self.assertEqual((scope / 'new name').read_text(), 'candidate')
+        self.assertEqual((top / 'outside').read_text(), 'local change')
+
+    def test_scope_copy(self):
         top = new_repo(self.run_dir, {'dir/file': 'base\n'})
         (top / 'dir/file').write_text('edited\n')
         (top / 'dir/new.txt').write_text('new\n')
@@ -275,7 +300,7 @@ class AdapterShellBlockTests(unittest.TestCase):
                          ['M\tdir/file', 'A\tdir/new.txt'])
         self.assertEqual((seat / 'dir/file').read_text(), 'edited\n')
 
-    def check_scope_copy_under_user_settings(self):
+    def test_scope_copy_under_user_settings(self):
         for name, setting in user_settings(self.run_dir).items():
             with self.subTest(setting=name), tempfile.TemporaryDirectory() as temp:
                 run_dir = Path(temp).resolve()
@@ -287,25 +312,25 @@ class AdapterShellBlockTests(unittest.TestCase):
                 self.assertEqual(files_in(seat), files_in(top))
                 self.assertEqual(git(seat, 'diff', '--name-only'), '', 'the seat left changes unstaged')
 
-    def check_untracked_only_scope(self):
+    def test_untracked_only_scope(self):
         top = new_repo(self.run_dir, {'a.txt': 'base\n'})
         (top / 'new.txt').write_text('new\n')
         snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
         self.assertEqual((snapshot / 'tracked.patch').read_text(), '')
         self.assertEqual(git(seat, 'diff', '--cached', '--name-status', 'HEAD').splitlines(), ['A\tnew.txt'])
 
-    def check_broken_patch_stops_the_seat(self):
+    def test_broken_patch_stops_the_seat(self):
         for how in ('loses b.txt', 'has no context'):
             with self.subTest(patch=how), tempfile.TemporaryDirectory() as temp:
                 run_dir = Path(temp).resolve()
                 top = new_repo(run_dir, SCOPE_FILES)
                 edit_scope(top)
                 snapshot = freeze_scope(self, top, run_dir, **broken_patch(run_dir, how))
-                _, result = copy_into_seat(self, top, snapshot, run_dir)
+                _, result = copy_into_seat(top, snapshot, run_dir)
                 self.assertNotEqual(result.returncode, 0, f'the seat copy passed a patch that {how}')
                 self.assertFalse((snapshot / 'a.tree').exists(), 'the seat copy went on after the check failed')
 
-    def check_attributes_outside_paths(self):
+    def test_attributes_outside_paths(self):
         """A .gitattributes change outside <paths> changes how Git shows a file, not what the seat gets."""
         top = new_repo(self.run_dir, {'.gitattributes': '', 'dir/file': 'base\n'})
         (top / 'dir/file').write_text('edited\n')
@@ -314,7 +339,7 @@ class AdapterShellBlockTests(unittest.TestCase):
         self.assertEqual((seat / 'dir/file').read_text(), 'edited\n')
         self.assertEqual((seat / '.gitattributes').read_text(), '')
 
-    def check_submodule_commit(self):
+    def test_submodule_commit(self):
         """A submodule's new commit reaches the seat, even one .gitmodules tells git add to ignore,
         and its uncommitted work does not fail the check."""
         config = self.run_dir / 'gitconfig'
@@ -342,7 +367,7 @@ class AdapterShellBlockTests(unittest.TestCase):
                 self.assertEqual(git(seat, 'rev-parse', ':sub'), git(sub, 'rev-parse', 'HEAD'),
                                  "the seat did not get the submodule's commit")
 
-    def check_worker_changes(self):
+    def test_worker_changes(self):
         top = new_repo(self.run_dir, {'.gitignore': '*.env\n', 'a.txt': 'base\n', 'gone.txt': 'gone\n',
                                       'local.env': 'tracked though ignored\n'}, forced=['local.env'])
         snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
@@ -362,7 +387,7 @@ class AdapterShellBlockTests(unittest.TestCase):
         before = index.read_bytes()
         ignored = seat / 'worker.env'
         ignored.write_text('worker-only setting\n')
-        result = sh(fill(self.block('seat comparison'), worktree=seat, snapshot=snapshot, letter='a'), top)
+        result = panel('changed', top, snapshot, seat)
         self.assertEqual(result.returncode, 0, result.stderr)
         listed = result.stdout.splitlines()
         self.assertIn(str(ignored), listed)
@@ -383,7 +408,7 @@ class AdapterShellBlockTests(unittest.TestCase):
                             'List only files newer than <snapshot>/<letter>.tree.')
         self.assertEqual(problems, [], result.stdout + result.stderr)
 
-    def check_edit_in_the_index_second(self):
+    def test_edit_in_the_index_second(self):
         """A same-size edit made in the second an index was written still counts, in your checkout
         when the scope is frozen and in a seat when its changes are listed."""
         config = self.run_dir / 'gitconfig'
@@ -393,7 +418,7 @@ class AdapterShellBlockTests(unittest.TestCase):
         snapshot, seat = seat_from_scope(self, top, top, self.run_dir, config=config)
         self.assertEqual((seat / 'a.txt').read_text(), 'two\n')
         edit_in_the_index_second(seat, 'six\n')
-        result = sh(fill(self.block('seat comparison'), worktree=seat, snapshot=snapshot, letter='a'), top,
+        result = panel('changed', top, snapshot, seat,
                     config=config)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('M\ta.txt', result.stdout.splitlines(),
@@ -406,34 +431,32 @@ class AdapterShellBlockTests(unittest.TestCase):
         (top / 'untracked.txt').write_text('untracked\n')
         snapshot, seat = seat_from_scope(self, top, top, run_dir)
         edit_as_candidate(seat)
-        result = sh(fill(self.block('seat comparison'), worktree=seat, snapshot=snapshot, letter='a'), top)
+        result = panel('changed', top, snapshot, seat)
         self.assertEqual(result.returncode, 0, result.stderr)
         return top, snapshot, seat
 
-    def check_candidate_patch_under_user_settings(self):
+    def test_candidate_patch_under_user_settings(self):
         for name, setting in user_settings(self.run_dir).items():
             with self.subTest(setting=name), tempfile.TemporaryDirectory() as temp:
                 run_dir = Path(temp).resolve()
                 config = run_dir / 'gitconfig'
                 config.write_text(setting)
                 top, snapshot, seat = self.candidate(run_dir)
-                result = sh(fill(self.block('candidate patch'), worktree=seat, snapshot=snapshot, letter='a'),
-                            top, config=config)
+                result = panel('patch', top, snapshot, seat, config=config)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(files_in(top), files_in(seat))
 
-    def check_broken_patch_stops_phase_e(self):
+    def test_broken_patch_stops_phase_e(self):
         for how in ('loses b.txt', 'has no context'):
             with self.subTest(patch=how), tempfile.TemporaryDirectory() as temp:
                 run_dir = Path(temp).resolve()
                 top, snapshot, seat = self.candidate(run_dir)
                 before = files_in(top)
-                result = sh(fill(self.block('candidate patch'), worktree=seat, snapshot=snapshot, letter='a'),
-                            top, **broken_patch(run_dir, how))
+                result = panel('patch', top, snapshot, seat, **broken_patch(run_dir, how))
                 self.assertNotEqual(result.returncode, 0, f'Phase E applied a patch that {how}')
                 self.assertEqual(files_in(top), before, 'Phase E changed the checkout before the check failed')
 
-    def check_submodule_move_stops_phase_e(self):
+    def test_submodule_move_stops_phase_e(self):
         """A candidate's submodule move is listed, even one .gitmodules tells git add to ignore, and
         Phase E stops on it before it applies anything, since git apply skips a submodule in a checkout."""
         for ignore in ('', 'all'):
@@ -460,18 +483,18 @@ class AdapterShellBlockTests(unittest.TestCase):
                 git(seat, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init')
                 git(seat / 'sub', 'checkout', '-q', second)
                 (seat / 'a.txt').write_text('candidate\n')
-                result = sh(fill(self.block('seat comparison'), worktree=seat, snapshot=snapshot, letter='a'), top)
+                result = panel('changed', top, snapshot, seat)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('M\tsub', result.stdout.splitlines(), 'The change list missed the submodule')
                 before = files_in(top)
-                result = sh(fill(self.block('candidate patch'), worktree=seat, snapshot=snapshot, letter='a'), top)
+                result = panel('patch', top, snapshot, seat)
                 self.assertNotEqual(result.returncode, 0, 'Phase E went on past a moved submodule')
                 self.assertIn('\tsub', result.stdout, 'Phase E did not name the moved submodule')
                 self.assertEqual(files_in(top), before, 'Phase E changed the checkout before it stopped')
                 self.assertEqual(git(top / 'sub', 'rev-parse', 'HEAD').strip(), first)
 
 
-    def check_sparse_checkouts(self):
+    def test_sparse_checkouts(self):
         """A file a sparse checkout leaves off the disk is neither copied as deleted nor deleted by Phase E."""
         for side, mode in itertools.product(('yours', 'the seat'), ('patterns', 'cone', 'sparse index')):
             with self.subTest(sparse=side, mode=mode), tempfile.TemporaryDirectory() as temp:
@@ -486,15 +509,15 @@ class AdapterShellBlockTests(unittest.TestCase):
                 snapshot, seat = seat_from_scope(self, top, top, run_dir)
                 sparse_checkout(seat, mode)
                 (seat / 'keep/main').write_text('candidate\n')
-                result = sh(fill(self.block('seat comparison'), worktree=seat, snapshot=snapshot, letter='a'), top)
+                result = panel('changed', top, snapshot, seat)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual([line for line in result.stdout.splitlines() if '\t' in line], ['M\tkeep/main'])
-                result = sh(fill(self.block('candidate patch'), worktree=seat, snapshot=snapshot, letter='a'), top)
+                result = panel('patch', top, snapshot, seat)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(files_in(top), {'keep/main': b'candidate\n', 'omit/untouched': b'untouched\n',
                                                  'top.txt': b'top\n'})
 
-    def check_submodule_not_checked_out(self):
+    def test_submodule_not_checked_out(self):
         """A seat's submodule is usually an empty folder; that is no change to list or to stop on."""
         source = self.run_dir / 'source'
         source.mkdir()
@@ -508,15 +531,15 @@ class AdapterShellBlockTests(unittest.TestCase):
         snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
         self.assertEqual(list((seat / 'sub').iterdir()), [])
         (seat / 'a.txt').write_text('candidate\n')
-        result = sh(fill(self.block('seat comparison'), worktree=seat, snapshot=snapshot, letter='a'), top)
+        result = panel('changed', top, snapshot, seat)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line for line in result.stdout.splitlines() if '\t' in line], ['M\ta.txt'])
-        result = sh(fill(self.block('candidate patch'), worktree=seat, snapshot=snapshot, letter='a'), top)
+        result = panel('patch', top, snapshot, seat)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((top / 'a.txt').read_text(), 'candidate\n')
 
 
-    def check_untracked_names_are_not_patterns(self):
+    def test_untracked_names_are_not_patterns(self):
         """An untracked file whose name looks like a pattern is staged by that name only."""
         top = new_repo(self.run_dir, {'.gitignore': 'draft1.txt\n', 'notes.md': 'notes\n'})
         (top / 'draft[12].txt').write_text('draft\n')
@@ -526,7 +549,7 @@ class AdapterShellBlockTests(unittest.TestCase):
         self.assertEqual(git(seat, 'diff', '--cached', '--name-only', 'HEAD').splitlines(),
                          [':notes.md', 'draft[12].txt'])
 
-    def check_unreadable_change_stops_phase_e(self):
+    def test_unreadable_change_stops_phase_e(self):
         """When Verify cannot stage the worker's change, it fails and leaves Phase E no index to apply."""
         top = new_repo(self.run_dir, {'a.txt': 'a\n', 'b.txt': 'b\n'})
         snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
@@ -536,34 +559,33 @@ class AdapterShellBlockTests(unittest.TestCase):
         # A repository without a commit, left behind as a repro, makes git add -A fail.
         (seat / 'repro').mkdir()
         git(seat / 'repro', 'init', '-q')
-        result = sh(fill(self.block('seat comparison'), worktree=seat, snapshot=snapshot, letter='a'), top)
+        result = panel('changed', top, snapshot, seat)
         self.assertNotEqual(result.returncode, 0, 'Verify hid the failure of git add -A')
         self.assertFalse((snapshot / 'a.index').exists(), 'Verify kept an index that misses b.txt')
         before = files_in(top)
-        result = sh(fill(self.block('candidate patch'), worktree=seat, snapshot=snapshot, letter='a'), top)
+        result = panel('patch', top, snapshot, seat)
         self.assertNotEqual(result.returncode, 0, 'Phase E ran without the index Verify writes')
         self.assertEqual(files_in(top), before, 'Phase E changed the checkout')
 
-    def check_failing_git_stops_the_block(self):
+    def test_failing_git_stops_the_block(self):
         """A git command that fails on the left of a pipe would let its block go on without its output."""
-        for name, words in (('scope snapshot', ' ls-files -z '), ('seat comparison', ' ls-files -z '),
-                            ('candidate patch', ' --raw ')):
+        for name, words in (('snapshot', ' ls-files -z '), ('changed', ' ls-files -z '),
+                            ('patch', ' --raw ')):
             with self.subTest(block=name), tempfile.TemporaryDirectory() as temp:
                 run_dir = Path(temp).resolve()
                 failing = git_that_fails(run_dir, words)
-                if name == 'scope snapshot':
+                if name == 'snapshot':
                     top = new_repo(run_dir, SCOPE_FILES)
                     edit_scope(top)
-                    result = sh(fill(self.block(name), base='cat <snapshot>/head', paths='.',
-                                     snapshot=run_dir / 'run-scope'), top, path=failing)
+                    result = panel(name, top, run_dir / 'run scope', path=failing)
                     self.assertNotEqual(result.returncode, 0, f'the snapshot went on past a failing git{words}')
                     continue
                 top, snapshot, seat = self.candidate(run_dir)
                 before = files_in(top)
-                result = sh(fill(self.block(name), worktree=seat, snapshot=snapshot, letter='a'), top, path=failing)
+                result = panel(name, top, snapshot, seat, path=failing)
                 self.assertNotEqual(result.returncode, 0, f'{name} went on past a failing git{words}')
                 self.assertEqual(files_in(top), before)
-                if name == 'seat comparison':
+                if name == 'changed':
                     self.assertFalse((snapshot / 'a.index').exists(), 'Verify kept a partial index')
 
 
