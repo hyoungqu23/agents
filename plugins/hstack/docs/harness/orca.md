@@ -280,13 +280,22 @@ python3 <hstack>/scripts/hstack_seats.py start --role <role> --worktree <selecto
 - Use one `--record` file for the whole run. A new run gets a path that does not exist yet, such as `~/.local/state/hm2/hstack/runs/<date>-<HHMMSS>-<slug>.json`. `start` joins the Run an existing record names, so reuse a path only to resume that run. Add `--run <run id>` only when this session is bound to another Run.
 - An agy worker reads nothing outside its own workspace without asking. Pass every other path it must read with `--reads`. When `start` refuses those reads, start another seat of the role with `--index` or report that the step did not run.
 - Keep at most four workers open at once.
+- Run each `start` as its own shell call and read all of its output. Do not pipe it into `tail`, `head` or `grep`, and do not put several starts in one shell call: the shell then reports only the last command's exit code.
 
-| `start` exit code | Meaning | Do |
-| --- | --- | --- |
-| 0 | Started | End your turn. Orca wakes you |
-| 1 | Did not start | Report the stage and error it printed |
-| 2 | Refused before starting anything | Fix the arguments, or report what it named. Do not try another way |
-| 3 | Unknown whether it started | Do not start it again. See Resuming |
+The last line `start` prints gives its outcome, so read the status from it:
+
+```text
+HSTACK_START status=<started|failed|refused|unknown> exit=<code> request=<request id|none>
+```
+
+When that line is missing, treat the start as `unknown`.
+
+| `start` exit code | `status` | Meaning | Do |
+| --- | --- | --- | --- |
+| 0 | `started` | Started | End your turn. Orca wakes you |
+| 1 | `failed` | Did not start | Report the stage and error it printed |
+| 2 | `refused` | Refused before starting anything | Fix the arguments, or report what it named. Do not try another way. When it names an earlier start with an unknown outcome, see Resuming |
+| 3 | `unknown` | Unknown whether it started | Do not start it again. See Resuming |
 
 ### Dropouts
 
@@ -303,11 +312,15 @@ python3 <hstack>/scripts/hstack_seats.py start --role <role> --worktree <selecto
 
 ### Resuming
 
-The run record holds each start's request id, Task id, Dispatch id and status. When you come back to a run:
+The run record holds each start's request id, Task id, Dispatch id and status. A start reads `starting` while it waits for Orca's answer. One still `starting` after its `start` process ended, or after the `deadline` it records, stopped before it could write the answer, so it counts as `unknown`.
 
-1. For each seat whose status is `unknown`, run `orca orchestration request-show --request <request id> --environment local --json`. `start` runs on the local Orca, so ask the same one. This needs no Run, so it works when the first start lost its response and the record's `run_id` is still empty.
-   - `completed`: Orca recorded an outcome, which may be a failure. Read its `receipt`. Fill the record with it: started when `state` is `ready`, otherwise failed or unknown as the outcome says. Take the Run from `runId` when the record has none.
-   - `pending`: the start is still running or was cut off. Wait for it if it runs. Otherwise follow Orca's recovery steps with that request id. Do not call `start` again, because it makes a new request id.
+`start` sends no new request for a seat whose start is `unknown`, or for any seat while the record has no Run and holds an `unknown` start. A seat is its role, its index and whether it is the agy fallback. Instead, `start` runs step 1's `request-show` for each such start before it checks the arguments and the seat for a new worker, so it also works when that seat's agent can no longer start or its spec file is gone. A `--run` that names another Run is refused first, and the record stays as it is. It records what a `completed` answer says and the ids a `pending` one names, prints what it found and exits 2. It starts nothing in that call, even when the answer settles the seat. Run `start` again only when you want another worker on that seat. Its last line names the request it asked about. A start that is still `starting` stops no other start of its seat. While the record has no Run, the next start waits for it.
+
+When you come back to a run:
+
+1. For each seat whose status is `unknown`, or `starting` while no `start` for it still runs, run `orca orchestration request-show --request <request id> --environment local --json`. `start` runs on the local Orca, so ask the same one. This needs no Run, so it works when the first start lost its response and the record's `run_id` is still empty.
+   - `completed`: Orca recorded an outcome, which may be a failure. Read its `receipt`. Fill the record with it: started when `state` is `ready` or `starting`, which Orca reads as a live worker whose agent it still waits for, otherwise failed or unknown as the outcome says. Keep the Dispatch and Task ids it names even when the outcome stays unknown. Take the Run from `runId` when the record has none.
+   - `pending`: the start is still running or was cut off. When its `receipt` names `accepted.dispatchId`, Orca accepted that Dispatch: keep the id in the record and check it with `orca orchestration worker-show --dispatch <dispatch id> --environment local --json`. Wait for the start if it runs. Otherwise follow Orca's recovery steps with that request id. `start` refuses the seat while its status stays `unknown`.
    - `absent`: not proof that nothing started. A first start has a `task_title` in the record: look for that Task in the record's Run with `task-list`, or, when the record has no Run, in each recent Run from `run-list`. A fallback start reuses the Task, so its title proves nothing: run `dispatch-show --task <task id> --environment local --json` and take its `dispatch` only when its `retry_of_dispatch_id` is the record's `retry_of`. Any other Dispatch, or none, does not identify this attempt. If you find the worker, fill the record. Otherwise keep the seat `unknown`, report it as unconfirmed and do not start it again.
 2. Bind to the record's Run: `orca orchestration run-use --id <run id> --environment local`. When no Run was found, skip this step only. A seat that is still `unknown` stays unconfirmed in the record and in your report.
 3. Match the other seats with the Run's workers and your messages.
