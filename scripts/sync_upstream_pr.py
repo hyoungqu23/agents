@@ -111,14 +111,18 @@ def body(old, new, report, version):
         '## 병합 전에 할 일',
         '',
         '1. 이 PR의 `validate` 실행이 승인 대기 중이면 "Approve workflows to run"을 누릅니다.',
-        f"2. 아래 \"분류되지 않은 새 원문 파일\"을 분류합니다. 먼저 원문 체크아웃을 이 PR의 기준 커밋 "
+        '2. "충돌이 남은 파일" 목록의 각 파일에서 충돌을 해소하고 저장합니다. 파일마다 '
+        '`python3 scripts/import_upstream.py patch --plugin <플러그인 경로> --path <목록의 경로>`를 '
+        '실행해 해결한 내용을 잠금 파일에 기록합니다.',
+        '3. "원문에서 지워진 파일"은 파일과 잠금 파일의 항목을 함께 지웁니다. 남겨 둘 파일은 '
+        '항목에서 `upstream`, `upstream_blob`, `applied_blob`을 빼고 `status`를 `local`로 바꿉니다.',
+        f"4. 아래 \"분류되지 않은 새 원문 파일\"을 분류합니다. 먼저 원문 체크아웃을 이 PR의 기준 커밋 "
         f"`{new['commit']}`로 맞춥니다. 더 새로운 커밋에서 돌리면 이 목록에 없는 파일까지 들어옵니다. "
         '들이지 않을 파일의 경로를 아래에 '
         '적힌 그대로 먼저 잠금 파일의 `skip`에 더합니다. 실행 구성요소는 내용을 검토한 뒤 가져올 파일의 '
-        '정확한 경로를 잠금 파일의 `include` 배열에 한 개씩 적습니다. 그다음 `sync --accept-new`를 실행합니다.',
-        '3. "원문에서 지워진 파일"은 파일과 잠금 파일의 항목을 함께 지웁니다. 남겨 둘 파일은 '
-        '항목에서 `upstream`, `upstream_blob`, `applied_blob`을 빼고 `status`를 `local`로 바꿉니다.',
-        '4. "충돌이 남은 파일"의 충돌 표시를 풀고 `import_upstream.py patch`로 다시 기록합니다.',
+        '정확한 경로를 잠금 파일의 `include` 배열에 한 개씩 적습니다. 그다음 '
+        '`python3 scripts/import_upstream.py sync --accept-new --plugin <플러그인 경로> '
+        '--source <원문 체크아웃 경로>`를 실행합니다.',
         '',
     ]
     # Keep paths ready to paste into skip or include, both relative to the root.

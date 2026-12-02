@@ -855,6 +855,37 @@ class SyncPullRequestTests(ImportFixture):
     def prepare(self):
         return sync_upstream_pr.prepare(self.repo, self.plugin, self.source, '2026-02-03')
 
+    def test_pr_records_resolved_conflicts_before_accepting_new_files(self):
+        path = 'UPSTREAM-README.md'
+        target = self.plugin / path
+        self.write(target, 'local wording\n')
+        import_upstream.mark_patched(self.plugin, path)
+        self.write(self.pack / 'README.md', 'upstream wording\n')
+        self.write(self.pack / 'new.md', 'new document\n')
+        self.commit('conflict with the local patch and add a document')
+
+        result = self.pr_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = (self.repo / 'pr.md').read_text()
+        self.assertIn(f'### 충돌이 남은 파일\n\n- `{path}`', body)
+        self.assertIn('### 분류되지 않은 새 원문 파일 (`vendor/pack` 기준 경로)\n\n- `new.md`', body)
+        self.assertLess(body.index('import_upstream.py patch'), body.index('sync --accept-new'))
+
+        before = self.destination_state()
+        result = self.run_cli('import_upstream.py', 'sync', '--accept-new')
+        self.assertIn('has a merge conflict marker', result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.destination_state(), before)
+
+        self.write(target, 'resolved wording\n')
+        self.assertEqual(import_upstream.main(['patch', '--plugin', str(self.plugin), '--path', path]), 0)
+        result = self.run_cli('import_upstream.py', 'sync', '--accept-new')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(target.read_text(), 'resolved wording\n')
+        self.assertEqual((self.plugin / 'new.md').read_text(), 'new document\n')
+        result = self.run_cli('import_upstream.py', 'check')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_skip_only_release_writes_nothing_until_an_import_changes(self):
         lock = import_upstream.read_lock(self.plugin)
         # An individually skipped file stays skipped even without its old prefix.
