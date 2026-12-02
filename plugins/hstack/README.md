@@ -47,7 +47,7 @@ Each pstack role runs on a seat: Claude Code, Codex or agy, with a model. `/hsta
 
 ## Updating
 
-Every Monday the `hstack-upstream-sync` workflow compares `cursor/plugins` `main` with the commit in the lock. When pstack changed, it opens a pull request that re-imports the files, bumps this plugin's patch version and lists what needs a decision. It never merges. While that pull request is open, later runs leave it as it is and add a comment when pstack has changed beyond what it covers.
+Every Monday the `hstack-upstream-sync` workflow compares `cursor/plugins` `main` with the commit in the lock. A change to an imported or unclassified path opens a pull request that re-imports the files, bumps this plugin's patch version and lists what needs a decision. If only skipped paths changed, the lock and version stay at the last import. It never merges. While a pull request is open, later runs leave it as it is and add a comment when pstack has changed beyond what it covers.
 
 The pull request is opened by the workflow token, so its `validate` run waits for approval. Approve it first. `validate` then compares the lock with the upstream commit itself, which is what catches an upstream file the lock does not mention.
 
@@ -58,9 +58,11 @@ python3 scripts/import_upstream.py sync --plugin plugins/hstack --source <checko
 python3 scripts/import_upstream.py check --plugin plugins/hstack --source <the same checkout>
 ```
 
-`sync` reads the checkout's `HEAD` commit, rewrites the imported files and inserts the generated line again. It reports upstream files the lock does not classify instead of importing them. To classify the files a sync pull request lists, first check the upstream checkout out at the commit in that pull request's lock, or files added upstream since then come in as well. To leave some out, add their paths to `skip` in the lock first, then run `sync --accept-new` once for the rest. In the other order the files meant to be left out are imported too.
+`sync` reads the checkout's `HEAD` commit, rewrites the imported files and inserts the generated line again. To classify new files in a sync pull request, check out the upstream commit named in its lock. Put the paths to leave out in `skip` first. Folder prefixes need a trailing slash, such as `skills/statechart/`. A warning identifies prefixes that match nothing or match files already imported. Existing imports keep their classification.
 
-The generated line goes below the first line that contains `inject.anchor` from the lock, the link `(../../docs/harness/claude-code.md)`. A reworded sentence or CRLF line endings upstream do not lose it. When upstream drops that link from a file that has the line, `sync` writes nothing, so the weekly workflow fails at its sync step and opens no pull request. Fix it by hand in one pull request: change `inject.anchor` if upstream moved the link, or let the file go without the line by setting its status to `verbatim` and removing `applied_blob`. Then run `sync` and `check` as above.
+The pull request lists new hooks, MCP configuration, commands, settings, files under `bin/` and files with the Git executable bit in a separate section. Review the contents of each one you want to import, then add its exact path relative to `upstream_root` to the lock's `include` array, for example `"include": ["bin/tool"]`. Run `sync --accept-new` to import those paths and the remaining ordinary files. New symbolic links must be skipped.
+
+The generated line goes below the first line that contains `inject.anchor` from the lock, the link `(../../docs/harness/claude-code.md)`. A reworded sentence or CRLF line endings upstream do not lose it. When upstream drops that link from a file that has the line, `sync` writes nothing, so the weekly workflow fails at its sync step and opens no pull request. Change `inject.anchor` if upstream moved the link. To drop the generated line, restore the plugin file from its recorded `upstream_blob`, set its status to `verbatim` and remove `applied_blob`. Then run `sync` and `check` as above.
 
 A file deleted upstream is reported and kept. Delete the file together with its entry in the lock, or keep it by removing `upstream`, `upstream_blob` and `applied_blob` from the entry and setting its `status` to `local`.
 
@@ -70,6 +72,6 @@ Do not edit an imported file by hand without recording it: `check` fails when a 
 python3 scripts/import_upstream.py patch --plugin plugins/hstack --path skills/<name>/SKILL.md
 ```
 
-From then on `sync` merges upstream changes into that file instead of replacing it. A change it cannot merge is left with conflict markers, and `check` fails until they are resolved and the file is recorded with `patch` again. `sync` writes nothing when any patched file differs from what was recorded, so an edit made after `patch` has to be recorded or undone first. It also writes nothing when the merge would drop the generated line; remove the line and record the file with `patch` to drop it on purpose.
+From then on `sync` merges upstream changes into that file instead of replacing it. A change it cannot merge is left with conflict markers, and `check` fails until they are resolved and the file is recorded with `patch` again. Before writing, `sync` checks the recorded contents and executable bit of every imported file, including files deleted upstream. Restore any changed mode and record or undo edits first. If a merge would drop the generated line, `sync` also stops. Remove the line and record the file with `patch` to drop it on purpose.
 
 `check` fails when an imported file links the Claude Code adapter but lacks the generated line. After a change to `inject.line`, that includes each patched file with the link, because the merge keeps the old line there. Replace it and record the file with `patch`.

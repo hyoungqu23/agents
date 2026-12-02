@@ -4,8 +4,7 @@ Runs `import_upstream.sync`, releases the result as the plugin's next patch
 version, and writes the pull request body. It makes no commit and calls no
 remote: the workflow that runs it owns the branch and the pull request.
 
-Exit code 3 means upstream did not change under the imported folder, and
-nothing was written.
+Exit code 3 means no imported or unclassified path changed. Nothing was written.
 """
 import argparse
 import json
@@ -115,25 +114,32 @@ def body(old, new, report, version):
         f"2. 아래 \"분류되지 않은 새 원문 파일\"을 분류합니다. 먼저 원문 체크아웃을 이 PR의 기준 커밋 "
         f"`{new['commit']}`로 맞춥니다. 더 새로운 커밋에서 돌리면 이 목록에 없는 파일까지 들어옵니다. "
         '들이지 않을 파일의 경로를 아래에 '
-        '적힌 그대로 먼저 잠금 파일의 `skip`에 더하고, 그다음 `sync --accept-new`를 한 번 돌립니다. 순서를 바꾸면 '
-        '들이지 않으려던 파일까지 들어옵니다.',
+        '적힌 그대로 먼저 잠금 파일의 `skip`에 더합니다. 실행 구성요소는 내용을 검토한 뒤 가져올 파일의 '
+        '정확한 경로를 잠금 파일의 `include` 배열에 한 개씩 적습니다. 그다음 `sync --accept-new`를 실행합니다.',
         '3. "원문에서 지워진 파일"은 파일과 잠금 파일의 항목을 함께 지웁니다. 남겨 둘 파일은 '
         '항목에서 `upstream`, `upstream_blob`, `applied_blob`을 빼고 `status`를 `local`로 바꿉니다.',
         '4. "충돌이 남은 파일"의 충돌 표시를 풀고 `import_upstream.py patch`로 다시 기록합니다.',
         '',
     ]
-    # Relative to the root, the form `skip` takes.
-    lines += [f'### 분류되지 않은 새 원문 파일 (`{root}` 기준 경로)', '']
+    # Keep paths ready to paste into skip or include, both relative to the root.
     new_symlinks = set(report['new_symlinks'])
+    new_runtime = set(report['new_runtime'])
+    ordinary_items, runtime_items = [], []
     for path in report['unclassified']:
         relative = path.removeprefix(root.rstrip('/') + '/')
         item = f'- `{relative}`'
         if path in new_symlinks:
             item += ' — 새 심볼릭 링크. 잠금 파일의 `skip`에 등록하세요.'
-        lines.append(item)
-    if not report['unclassified']:
-        lines.append('- 없음')
+        items = runtime_items if path in new_runtime else ordinary_items
+        items.append(item)
+    lines += [f'### 분류되지 않은 새 원문 파일 (`{root}` 기준 경로)', '']
+    lines += ordinary_items or ['- 없음']
     lines.append('')
+    if runtime_items:
+        lines += [f'### 별도 검토가 필요한 새 실행 구성요소 (`{root}` 기준 경로)', '']
+        lines += runtime_items + ['']
+    if report['warnings']:
+        lines += ['### skip 경고', '', *(f'- {warning}' for warning in report['warnings']), '']
     if report['changed_to_symlink']:
         lines += listing('심볼릭 링크로 바뀐 파일 (수동 분류)', report['changed_to_symlink'], '없음')
         lines += ['기존 파일과 잠금 항목을 삭제하거나 로컬 파일로 전환하세요. '
@@ -141,7 +147,7 @@ def body(old, new, report, version):
     lines += listing('원문에서 지워진 파일', report['removed'], '없음')
     lines += listing('충돌이 남은 파일', report['conflicts'], '없음')
     lines += listing('사람이 고쳐 둔 파일 (`patched`)', report['patched'], '없음')
-    lines += listing('내용이 바뀐 원문 파일', report['updated'], '없음')
+    lines += listing('내용 또는 실행 권한이 바뀐 원문 파일', report['updated'], '없음')
     lines += listing('잠금 파일에 새로 적은 원문 파일', report['new'], '없음')
     return '\n'.join(lines)
 
@@ -170,7 +176,7 @@ def main(argv=None):
     repo = Path(__file__).resolve().parents[1]
     text = prepare(repo, args.plugin, args.source, args.date)
     if text is None:
-        print('upstream did not change under the imported folder')
+        print('no imported or unclassified upstream file changed')
         return UNCHANGED
     args.body_file.write_text(text, encoding='utf-8')
     return 0
