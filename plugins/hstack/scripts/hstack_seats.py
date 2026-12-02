@@ -5,6 +5,7 @@
     validate   check the seats file; setup-pstack runs this before it finishes
     preflight  check that the seats of the named roles can start now
     start      check one seat, record the request, then start it as an Orca worker
+    finish     record a settled worker's finish time, usage and outcome by Dispatch
 
 A seat is `<cli> [<model> [<effort>]]` with cli `claude`, `codex` or `agy`.
 agy takes a Google model id that carries its own effort and nothing else.
@@ -173,8 +174,8 @@ def read_seats(path=None, selected=None):
     return roles, problems
 
 
-def run(*command, timeout=60):
-    return subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+def run(*command, timeout=60, env=None):
+    return subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=env)
 
 
 def agy_models():
@@ -293,12 +294,41 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
 
 
-def base_commit():
+def base_commit(directory=None):
     try:
-        result = run('git', 'rev-parse', 'HEAD')
+        if directory is None:
+            result = run('git', 'rev-parse', 'HEAD')
+        else:
+            # A coordinator in a Git hook can have GIT_DIR set. It overrides -C.
+            env = {key: value for key, value in os.environ.items()
+                   if key not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')}
+            result = run('git', '-C', str(directory), 'rev-parse', '--verify', 'HEAD', env=env)
         return result.stdout.strip() if result.returncode == 0 else None
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return None
+
+
+def worktree_path(selector):
+    if not selector or not selector.startswith('path:'):
+        return None
+    if selector == 'path:':
+        raise ValueError('path: needs a worktree directory')
+    return Path(selector[5:]).expanduser().resolve()
+
+
+def check_panel_path(data, role, index, path):
+    """A panel's role and index keep their directory across retries and fallback."""
+    for seen in data['seats']:
+        other = seen.get('role')
+        if other not in PANEL_RUNNERS or (other, seen.get('index')) == (role, index):
+            continue
+        previous = worktree_path(seen.get('worktree'))
+        if previous is None:
+            continue
+        # samefile also catches case aliases on a case-insensitive filesystem.
+        if previous == path or (previous.exists() and path.exists() and previous.samefile(path)):
+            raise ValueError(f'{path} already belongs to seat {seen.get("index")} of {other} '
+                             'in this record; give each panel seat its own worktree')
 
 
 def find(data, *keys):
@@ -554,7 +584,7 @@ def start_checked(args, attempt):
     index, seat = picked
     # Orca takes only a UUID here.
     request = str(uuid.uuid4())
-    record = Path(args.record) if args.record else state_dir() / f'hstack-{request}.json'
+    record = Path(args.record).resolve() if args.record else state_dir() / f'hstack-{request}.json'
     same_seat = seat_matcher(args.role, index, args.fallback)
     data = peek(record)
     # A start that names another Run must not touch this record, not even to recover it.
@@ -566,12 +596,20 @@ def start_checked(args, attempt):
     blocking = in_the_way(data, same_seat, bound=False)
     if blocking:
         return recover(record, blocking, same_seat, attempt)
+    if seat['cli'] == 'claude' and args.role not in PANEL_RUNNERS:
+        return refuse([f'use an Agent call for the claude seat of {args.role}'])
+    try:
+        path = worktree_path(args.worktree)
+    except (OSError, RuntimeError, ValueError) as error:
+        return refuse([str(error)])
+    if path is not None:
+        args.worktree = f'path:{path}'
     refused = checked_arguments(args) + preflight([seat], args.reads)
     if refused:
         return refuse(refused)
 
     with contextlib.ExitStack() as binding:
-        return start_worker(args, seat, index, binding, attempt, request, record, same_seat)
+        return start_worker(args, seat, index, binding, attempt, request, record, same_seat, path)
 
 
 def seat_matcher(role, index, fallback):
@@ -617,7 +655,7 @@ class Unconfirmed(Exception):
         self.entries = entries
 
 
-def start_worker(args, seat, index, binding, attempt, request, record, same_seat):
+def start_worker(args, seat, index, binding, attempt, request, record, same_seat, path):
     command = ['orca', 'orchestration', 'worker-start', '--environment', 'local',
                '--agent', CLIS[seat['cli']], '--worktree', args.worktree,
                '--retry-request', request, '--json']
@@ -660,6 +698,10 @@ def start_worker(args, seat, index, binding, attempt, request, record, same_seat
         blocking = in_the_way(data, same_seat, bound=True)
         if blocking:
             raise Unconfirmed(blocking)
+        if path is not None:
+            if args.role in PANEL_RUNNERS:
+                check_panel_path(data, args.role, index, path)
+            entry['worktree_head'] = base_commit(path)
         # Counted from now, not from before the wait for the binding lock: past the
         # deadline, a start still marked starting has stopped without an answer.
         requested = datetime.datetime.now(datetime.timezone.utc)
@@ -809,6 +851,43 @@ def refuse(problems):
     return 2
 
 
+def finish(args):
+    counts = (args.accepted, args.rejected)
+    outcome = {'accepted': args.accepted, 'rejected': args.rejected, 'reason': args.reason.strip()}
+
+    def settle(data):
+        entries = [entry for entry in data['seats'] if entry.get('dispatch_id') == args.dispatch]
+        if len(entries) != 1:
+            raise ValueError(f'expected one entry for Dispatch {args.dispatch}, found {len(entries)}')
+        entry = entries[0]
+        prior = entry.get('outcome')
+        if prior and prior['accepted'] is not None and prior != outcome:
+            raise ValueError('this Dispatch already has a final outcome')
+        if args.usage is not None and entry.get('usage') not in (None, args.usage):
+            raise ValueError('this Dispatch already has different usage')
+        entry.setdefault('finished', now())
+        entry['usage'] = args.usage if args.usage is not None else entry.get('usage')
+        entry['outcome'] = outcome
+
+    try:
+        record = args.record.resolve()
+        if not record.is_file():
+            raise ValueError(f'no run record at {args.record}')
+        if counts.count(None) == 1 or any(count < 0 for count in counts if count is not None):
+            raise ValueError('give --accepted and --rejected together as nonnegative counts')
+        if not outcome['reason']:
+            raise ValueError('--reason needs a description of the decision')
+        if args.usage is not None:
+            if not isinstance(args.usage, dict):
+                raise ValueError('--usage needs a JSON object of measured usage')
+            json.dumps(args.usage, allow_nan=False)
+        update_record(record, settle)
+    except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
+        print(f'cannot finish: {error}', file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--seats', type=Path, help='seats file (default ~/.config/hstack/seats.md)')
@@ -846,6 +925,13 @@ def main(argv=None):
     begin.add_argument('--keep-open', action='store_true')
     begin.add_argument('--reads', nargs='*', default=[], help='paths an agy seat will read')
     begin.add_argument('--record', help='run record file; one is created when omitted')
+    end = commands.add_parser('finish')
+    end.add_argument('--record', required=True, type=Path, help='existing run record file')
+    end.add_argument('--dispatch', required=True, help='the settled worker Dispatch')
+    end.add_argument('--usage', type=json.loads, help='JSON object of measured usage, if available')
+    end.add_argument('--accepted', type=int, help='number of accepted findings or contributions')
+    end.add_argument('--rejected', type=int, help='number rejected; omit both counts until decided')
+    end.add_argument('--reason', required=True, help='reason for the decision or pending counts')
     try:
         args = parser.parse_args(argv)
     except SystemExit as stop:
@@ -856,6 +942,8 @@ def main(argv=None):
 
     if args.command == 'start':
         return start(args)
+    if args.command == 'finish':
+        return finish(args)
     if args.command == 'seats' and args.defaults:
         # setup-pstack needs them again after its first run wrote every role.
         print(json.dumps({role: {'seats': parse_role(role, DEFAULTS[role])[0],

@@ -159,7 +159,7 @@ These rows replace the Claude Code adapter's Models table and every skill's rule
 | pstack | Here |
 | --- | --- |
 | The role lines in `pstack-models.mdc` or `pstack-models.md`, and the skill's default slug for a role | The role's seats from `hstack_seats.py seats`. There is no `# defaults` line, so never tell the user to rerun `setup-pstack` for one |
-| A subagent for a role whose seat is `claude <model> <effort>`, outside a panel | An `Agent` call with `model` set to the id's family (`claude-opus-5-5` is `opus`, `claude-fable-5-2` is `fable`, and likewise `sonnet` and `haiku`) and `effort` set to the seat's effort. Raise or lower the effort for the job as the skill says |
+| A subagent for a role whose seat is `claude <model> <effort>`, outside a panel | An `Agent` call with `model` set to the id's family (`claude-opus-5-5` is `opus`, `claude-fable-5-2` is `fable`, and likewise `sonnet` and `haiku`) and `effort` set to the seat's effort. Raise or lower the effort for the job as the skill says. `start` refuses to launch this seat with exit 2 |
 | A subagent for a role whose seat is `codex` or `agy` | One Orca worker on that seat. See Workers |
 | A panel seat of `arena runners` or `interrogate reviewers`, whatever its CLI | One Orca worker on that seat. See Panels |
 | A second opinion "on another vendor's model", and the cross-model review in `show-me-your-work` | One Orca worker from the `arena cross-judge pool` role. `start` without `--index` picks the pool's first seat that is not `claude` |
@@ -278,6 +278,7 @@ python3 <hstack>/scripts/hstack_seats.py start --role <role> --worktree <selecto
 - `--instructions` replaces the kickoff line `Read <path>/worker.md before anything else.` that `poteto-mode` asks for. Do not also write that line into the spec.
 - `--worktree current` for a worker that only reads. A worker that writes gets its own: `--worktree new-child --name <short-name>`. Its spec tells it to commit there and to report the worktree path, branch and commits. Its changes are not in your checkout, so before a later step reproduces, checks, stages or commits them, bring the commits in with `git cherry-pick`, or run that step in the worker's worktree.
 - Use one `--record` file for the whole run. A new run gets a path that does not exist yet, such as `~/.local/state/hm2/hstack/runs/<date>-<HHMMSS>-<slug>.json`. `start` joins the Run an existing record names, so reuse a path only to resume that run. Add `--run <run id>` only when this session is bound to another Run.
+- The run's `base_commit` records the coordinator's HEAD when the record was created. For each `path:` start, the seat's `worktree` names the resolved directory and `worktree_head` holds its Git HEAD, or `null` if it has no readable HEAD. When an older record contains relative `path:` selectors, resume it from the original coordinator directory.
 - An agy worker reads nothing outside its own workspace without asking. Pass every other path it must read with `--reads`. When `start` refuses those reads, start another seat of the role with `--index` or report that the step did not run.
 - Keep at most four workers open at once.
 - Run each `start` as its own shell call and read all of its output. Do not pipe it into `tail`, `head` or `grep`, and do not put several starts in one shell call: the shell then reports only the last command's exit code.
@@ -299,14 +300,25 @@ When that line is missing, treat the start as `unknown`.
 
 ### Dropouts
 
-- When an agy worker stops on its usage limit, confirm that its Dispatch failed, release it (`orca orchestration worker-release --dispatch <dispatch id> --environment local`), then start the `agy fallback` seat once as another attempt at the same Task. A second failure on the same seat is a dropout. A `claude` or `codex` seat has no fallback, so its usage limit is a dropout.
+- When an agy worker stops on its usage limit, confirm that its Dispatch failed, record its outcome and release it as Finishing says, then start the `agy fallback` seat once as another attempt at the same Task. A second failure on the same seat is a dropout. A `claude` or `codex` seat has no fallback, so its usage limit is a dropout.
 - A worker waiting for its quota window is not a dropout. Tell the user.
 - When a seat drops out and another vendor's seat still reports, go on and name the dropped seat in the result.
 - When every other vendor's seat drops out, end the step unfinished. Never report a review or a cross-check that did not run as done.
 
 ### Finishing
 
-- Release a finished worker that is still open once the step that used it is done and you have read what you need from it.
+When a worker has settled and you have read its report and usage, record its result, including for a worker Orca already closed:
+
+```sh
+python3 <hstack>/scripts/hstack_seats.py finish --record <record> --dispatch <dispatch id> \
+  --accepted <count> --rejected <count> --reason "<which findings or contributions were used or dropped, and why>"
+```
+
+Add `--usage '{"input_tokens":1800,"output_tokens":320,"cost_usd":0.03}'` with the figures the CLI or transcript reports for that Dispatch. Omit unreported metrics. If none are available, omit `--usage` and the record stores `null`. A dropout with no contributions gets counts of zero and the cause in `--reason`.
+
+When verification or the arena pick is still pending, omit both counts and say what is pending in `--reason`. Run `finish` again with both counts and the decision once known. The first call records the UTC finish time in `finished`. Completing a pending decision or repeating a call keeps that time and the measured usage. Each retry has its own Dispatch.
+
+- Release a settled worker that is still open with `orca orchestration worker-release --dispatch <dispatch id> --environment local`.
 - Ask the user before deleting a worker's worktree. An unpicked candidate's changes live only there.
 - List the released workers and the kept worktrees in the final report.
 
@@ -385,7 +397,7 @@ Then, for each seat:
 
    When it fails, do not start the seat. Report the command and its output, then compare `git -C <worktree> status` with yours and fix the copy by hand, or treat the seat as a dropout. When `cmp` reports a difference, the seat's files differ from yours even though `apply` succeeded. A rename that changes only letter case, and an untracked folder that is a Git repository of its own, are known to fail here.
 
-4. Start the seat in it with `--worktree path:<worktree>`.
+4. Start the seat in it with `--worktree path:<worktree>`. Within a run record, each directory belongs to one panel role and seat index. `start` resolves the path and refuses a second panel seat that names the same directory with exit 2, even when both starts arrive together. A retry or agy fallback for the original role and index can reuse it.
 
 ### Spec
 
@@ -415,7 +427,7 @@ The command and the files it runs were written by the worker, and a rerun runs t
 
 ### Finishing
 
-Release a panel worker once it has reported and you have read its report. Its worktree stays, so Verify can still rerun its commands there. Release the dropouts too, as Dropouts says. Ask before deleting the worktrees, and list them in the report with each letter's seat.
+Run `hstack_seats.py finish` as Workers' Finishing describes when each panel worker reports or drops out, then release it. Its worktree stays for Verify. If you released it with a pending decision, complete the same Dispatch's outcome after Verify or the arena pick. Ask before deleting the worktrees, and list them in the report with each letter's seat.
 
 ## interrogate
 

@@ -58,7 +58,8 @@ elif args[:2] == ['orchestration', 'worker-start']:
         print('connection reset')
         sys.exit(1)
     if mode == 'failed':
-        print(json.dumps({'ok': False, 'result': {'state': 'failed', 'stage': 'agent_readiness'}}))
+        print(json.dumps({'ok': False, 'result': {'state': 'failed', 'stage': 'agent_readiness',
+                                                   'dispatchId': 'ctx_9', 'taskId': 'task_9'}}))
         sys.exit(1)
     if mode == 'outcome_unknown':
         print(json.dumps({'ok': False, 'result': {'state': 'outcome_unknown', 'taskId': 'task_1',
@@ -165,7 +166,7 @@ class Fixture(unittest.TestCase):
 
 class SeatsFileTests(Fixture):
     def test_unused_invalid_panel_does_not_block_another_role(self):
-        self.write_seats('interrogate reviewers: codex\n')
+        self.write_seats('interrogate reviewers: codex\nbug-fix: codex\n')
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(seats.main(['validate', '--offline']), 1)
             self.assertEqual(seats.main(['seats', '--role', 'bug-fix']), 0)
@@ -332,6 +333,79 @@ class StartTests(Fixture):
         self.assertEqual(call[call.index('--model') + 1:call.index('--model') + 4:2],
                          ['claude-fable-5-2', 'high'])
         self.assertEqual(call[call.index('--agent') + 1], 'claude')
+
+    def test_non_panel_claude_seats_use_agent_without_a_worker_start(self):
+        for role in ('feature, refactoring', 'bug-fix', 'swarm workers'):
+            with self.subTest(role=role):
+                self.assertEqual(self.start_output(role=role),
+                                 (2, 'HSTACK_START status=refused exit=2 request=none\n'))
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.starts(), [])
+
+    def test_panel_paths_belong_to_role_and_index_across_retry_and_fallback(self):
+        shared = self.home / 'candidate-c'
+        shared.mkdir()
+        alias = self.home / 'link'
+        alias.symlink_to(shared, target_is_directory=True)
+        os.environ['FAKE_START'] = 'failed'
+        self.assertEqual(self.start('--worktree', 'path:~/candidate-c', index='2'), 1)
+        os.environ['FAKE_START'] = 'ready'
+        [failed] = json.loads(self.record.read_text())['seats']
+        retry = ('--task', failed['task_id'], '--retry-of', failed['dispatch_id'],
+                 '--worktree', f'path:{alias}/.')
+        self.assertEqual(self.start(*retry, '--fallback', index='2', spec=False), 0)
+        before = self.record.read_bytes()
+        for role, index in [('arena runners', '0'), ('interrogate reviewers', '2')]:
+            with self.subTest(role=role, index=index):
+                self.assertEqual(self.start_output(*retry, role=role, index=index, spec=False),
+                                 (2, 'HSTACK_START status=refused exit=2 request=none\n'))
+        self.assertEqual(self.record.read_bytes(), before)
+        self.assertEqual(len(self.starts()), 2)
+        self.assertEqual(self.start('--worktree', f'path:{self.home}/candidate-b', index='1'), 0)
+        another = self.root / 'another.json'
+        os.environ['FAKE_RECORD'] = str(another)
+        self.assertEqual(self.start('--record', str(another), '--worktree', f'path:{shared}',
+                                    index='1'), 0)
+
+    def test_legacy_path_selectors_still_reserve_the_directory(self):
+        shared = self.home / 'adversary-a'
+        shared.mkdir()
+        # Prior versions kept the exact selector Orca was given.
+        old = {'run_id': 'run_1', 'base_commit': 'old-head', 'seats': [
+            {'role': 'interrogate reviewers', 'index': 0, 'request_id': 'old',
+             'status': 'started', 'worktree': f'path:{self.home}/./adversary-a/'}]}
+        self.record.write_text(json.dumps(old))
+        self.assertEqual(self.start('--worktree', f'path:{shared}', role='interrogate reviewers',
+                                    index='1'), 2)
+        self.assertEqual(self.starts(), [])
+        self.assertEqual(json.loads(self.record.read_text()), old)
+
+    def test_concurrent_panel_starts_launch_only_one_worker_per_directory(self):
+        shared = self.home / 'adversary'
+        shared.mkdir()
+        gate = threading.Barrier(2)
+        preflight = seats.preflight
+        alias = self.root / 'same-record.json'
+        alias.symlink_to(self.record)
+
+        def checked(*args):
+            problems = preflight(*args)
+            gate.wait(timeout=10)
+            return problems
+
+        def launch(index):
+            return seats.main(['start', '--role', 'interrogate reviewers', '--index', str(index),
+                               '--record', str((self.record, alias)[index]), '--run', 'run_1',
+                               '--worktree', f'path:{shared}', '--spec-file', str(self.spec)])
+
+        with unittest.mock.patch.object(seats, 'preflight', checked), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(launch, (0, 1))), [0, 2])
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(len(json.loads(self.record.read_text())['seats']), 1)
+        self.assertEqual(len(list(self.root.glob('record.*.spec.md'))), 1)
+        self.assertTrue(alias.is_symlink())
 
     def test_agy_seat_gets_the_instructions_inline_and_no_effort(self):
         self.assertEqual(self.start('--instructions', str(self.instructions), index='2'), 0)
@@ -945,6 +1019,94 @@ class AfterTheAnswerTests(Fixture):
         self.assertEqual((stop.exception.code, output.getvalue()),
                          (2, 'HSTACK_START status=refused exit=2 request=none\n'))
 
+
+
+class FinishTests(Fixture):
+    def cli(self, *args, cwd=None):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=cwd,
+                              capture_output=True, text=True)
+
+    def finish(self, *args, dispatch='ctx_1'):
+        return self.cli('finish', '--record', str(self.record), '--dispatch', dispatch, *args)
+
+    def test_path_start_and_finish_record_the_worker_head_and_result(self):
+        (self.root / 'bin/git').unlink()
+        coordinator = self.root / 'coordinator'
+        worker = self.root / 'candidate-b'
+
+        def repo(path):
+            subprocess.run(['git', 'init', '-q', str(path)], check=True)
+            subprocess.run(['git', '-C', str(path), '-c', 'user.name=Fixture', '-c',
+                            'user.email=fixture@example.test', 'commit', '--allow-empty',
+                            '-qm', path.name], check=True)
+            return subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'],
+                                           text=True).strip()
+
+        run_head, seat_head = repo(coordinator), repo(worker)
+        self.assertNotEqual(run_head, seat_head)
+        os.environ['GIT_DIR'] = str(coordinator / '.git')
+        (coordinator / 'link').symlink_to(worker, target_is_directory=True)
+        started = self.cli('start', '--role', 'arena runners', '--index', '1',
+                           '--record', str(self.record), '--spec-file', str(self.spec),
+                           '--worktree', 'path:./link', cwd=coordinator)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        [call] = self.starts()
+        self.assertEqual(call[call.index('--worktree') + 1], f'path:{worker.resolve()}')
+        usage = {'input_tokens': 1800, 'output_tokens': 320, 'cost_usd': 0.03}
+        completed = self.finish('--accepted', '1', '--rejected', '2', '--reason', 'One verified',
+                                '--usage', json.dumps(usage))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        data = json.loads(self.record.read_text())
+        [entry] = data['seats']
+        self.assertEqual((data['base_commit'], entry['worktree_head']), (run_head, seat_head))
+        self.assertEqual(entry['status'], 'started')
+        self.assertEqual(entry['outcome'], {'accepted': 1, 'rejected': 2, 'reason': 'One verified'})
+        self.assertEqual(entry['usage'], usage)
+        self.assertEqual(datetime.datetime.fromisoformat(entry['finished']).utcoffset(),
+                         datetime.timedelta(0))
+
+    def test_finish_legacy_retry_and_pending_decision(self):
+        first = {'request_id': 'old', 'task_id': 'task_1', 'dispatch_id': 'ctx_0',
+                 'status': 'failed'}
+        retry = {'request_id': 'retry', 'task_id': 'task_1', 'dispatch_id': 'ctx_1',
+                 'retry_of': 'ctx_0', 'status': 'started'}
+        self.record.write_text(json.dumps({'run_id': 'run_1', 'base_commit': 'old',
+                                           'seats': [first, retry]}))
+        self.assertEqual(self.finish('--reason', 'Awaiting judge').returncode, 0)
+        data = json.loads(self.record.read_text())
+        entry = data['seats'][1]
+        self.assertIsNone(entry['usage'])
+        self.assertEqual(entry['outcome'], {'accepted': None, 'rejected': None,
+                                            'reason': 'Awaiting judge'})
+        # A later pick must keep the time the candidate finished.
+        entry['finished'] = '2026-01-01T02:03:04+00:00'
+        self.record.write_text(json.dumps(data))
+        decided = ('--accepted', '1', '--rejected', '0', '--reason', 'Candidate selected')
+        self.assertEqual(self.finish(*decided, '--usage', '{"output_tokens":32}').returncode, 0)
+        before = self.record.read_bytes()
+        self.assertEqual(self.finish(*decided).returncode, 0)
+        self.assertEqual(self.record.read_bytes(), before)
+        saved = json.loads(before)
+        self.assertEqual(saved['seats'][0], first)
+        self.assertEqual(saved['seats'][1], {**retry, 'finished': entry['finished'],
+                         'outcome': {'accepted': 1, 'rejected': 0, 'reason': 'Candidate selected'},
+                         'usage': {'output_tokens': 32}})
+        self.assertEqual(saved['base_commit'], 'old')
+        self.assertEqual(self.finish('--reason', 'Awaiting judge').returncode, 2)
+        self.assertEqual(self.record.read_bytes(), before)
+        self.assertEqual(self.calls.read_text(), '')
+
+    def test_finish_rejects_missing_dispatch_and_invalid_counts_or_usage(self):
+        self.assertEqual(self.finish('--reason', 'Missing').returncode, 2)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.start(index='1'), 0)
+        before = self.record.read_bytes()
+        for extra in [('--accepted', '1'), ('--accepted', '-1', '--rejected', '0'),
+                      ('--usage', 'not-json'), ('--usage', '[]'), ('--usage', '{"cost_usd":NaN}'),
+                      ('--dispatch', 'missing')]:
+            with self.subTest(extra=extra):
+                self.assertEqual(self.finish('--reason', 'Decision', *extra).returncode, 2)
+                self.assertEqual(self.record.read_bytes(), before)
 
 
 class CommandLineTests(unittest.TestCase):
