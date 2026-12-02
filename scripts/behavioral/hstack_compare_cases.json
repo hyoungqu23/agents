@@ -306,11 +306,11 @@
           "id": "supplied-files-unchanged",
           "role": "control",
           "argv": [
-            "sh",
-            "-c",
-            "git diff --quiet \"$(git rev-list --max-parents=0 HEAD | tail -n 1)\" -- . ':(exclude)src' ':(exclude)tests'"
+            "git", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", "--ignored",
+            "--", ".", ":(exclude)src", ":(exclude)tests"
           ],
-          "exit": 0
+          "exit": 0,
+          "output": "\\A\\Z"
         }
       ],
       "verification": [

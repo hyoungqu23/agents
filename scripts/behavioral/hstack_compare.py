@@ -2,6 +2,7 @@
 """Compare two hstack versions on the same product cases.
 
 prepare  copies one case's product at its pre-fix state and one hstack version.
+plan     prints a shuffled order for independent A/B and A/A repetitions.
 launch   starts one interactive Claude Code session in a new Orca terminal and
          checks in its transcript that /hstack:hstack ran.
 grade    reruns the case's checks on a final product copy. No model runs.
@@ -16,11 +17,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shlex
 import stat
 import shutil
 import sqlite3
+from statistics import median, quantiles
 import subprocess
 import sys
 import tarfile
@@ -32,6 +35,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).with_name('hstack_compare_cases.json')
 CURRENT = '944bda17a6249bb48370a460804c00ff537e7316'
+MIN_REPETITIONS = 5
 MODEL, EFFORT = 'claude-opus-5-5', 'xhigh'
 COMMAND, REGISTER_SECONDS = '/hstack:hstack', 60
 SKIP_EXIT = 77
@@ -184,7 +188,7 @@ def request_text(spec):
 
 def prepare(case_id, arm, hstack, output):
     case = load_cases()[case_id]
-    if hstack is None and arm != 'current':
+    if hstack is None and arm not in ('current', 'control'):
         raise ValueError('The candidate arm needs --hstack <commit or path>')
     output = outside_repo(output)
     output.mkdir(parents=True, exist_ok=False)
@@ -203,6 +207,21 @@ def prepare(case_id, arm, hstack, output):
            'request_sha256': sha256(request), 'prompt': prompt, 'prompt_sha256': sha256(prompt)}
     write_json(output / 'run.json', run)
     return run
+
+
+def plan(cases, comparison, repetitions, seed):
+    if repetitions < MIN_REPETITIONS:
+        raise ValueError(f'Use at least {MIN_REPETITIONS} repetitions per arm')
+    arms = {'ab': ('current', 'candidate'), 'aa': ('current', 'control'),
+            'both': ('current', 'control', 'candidate')}[comparison]
+    rng = random.Random(seed)
+    runs = []
+    for _ in range(repetitions):
+        block = [(case, arm) for case in cases for arm in arms]
+        rng.shuffle(block)
+        for case, arm in block:
+            runs.append({'directory': f'run-{len(runs) + 1:03}', 'case': case, 'arm': arm})
+    return {'seed': seed, 'comparison': comparison, 'runs': runs}
 
 
 # --- launch -----------------------------------------------------------------
@@ -621,36 +640,29 @@ def tool_calls(entries):
         for block in blocks(entry):
             if entry.get('type') == 'assistant' and block.get('type') == 'tool_use':
                 calls.append({'id': block.get('id'), 'name': block.get('name'), 'text': call_text(block),
-                              'subject': call_subject(block), 'owner': owner(entry), 'at': entry.get('timestamp')})
+                              'subject': call_subject(block), 'owner': owner(entry), 'at': entry.get('timestamp'),
+                              'cwd': entry.get('cwd')})
             elif entry.get('type') == 'user' and block.get('type') == 'tool_result':
                 results[block.get('tool_use_id')] = (not block.get('is_error', False), entry.get('timestamp'),
                                                       block.get('content', ''))
+    skill = None
     for call in calls:
         passed, completed, output = results.get(call['id'], (None, None, ''))
         call.update(passed=passed, completed_at=completed)
+        invoked = None
+        if call['name'] == 'Skill':
+            invoked = call['subject'].split(':')[-1]
+        elif call['name'] == 'Read' and (match := re.search(r'/skills/([^/]+)/SKILL\.md$', call['subject'])):
+            invoked = match[1]
+        if invoked and invoked not in ('arena', 'swarm'):
+            skill = invoked
         if call['name'] == 'Bash':
             call['commands'] = shell_commands(call['subject'])
-            if re.search(SEAT_START, call['subject']):
-                text = output if isinstance(output, str) else '\n'.join(strings(output))
-                match = re.search(r'(?i)exit (?:code|status)[: ]+([0-9]+)', text)
-                line = START_LINE.findall(text)
-                # Without start's own line, the exit code decides only when it is start's.
-                reading = start_exit_reading(call['subject'])
-                if line:
-                    # start's own last line, which a pipe such as | tail keeps when it hides the exit code.
-                    status, request = line[-1]
-                    call['start_status'] = {'started': 'started', 'unknown': 'unknown'}.get(status, 'refused')
-                    if status == 'unknown' and request != 'none':
-                        call['request_id'] = request
-                elif passed is True and reading:
-                    call['start_status'] = 'started'
-                elif match and match[1] in ('1', '2') and reading == 'any':
-                    call['start_status'] = 'refused'
-                else:
-                    call['start_status'] = 'unknown'
-                    request = re.search(r'"request_id"\s*:\s*"([^"]+)"', text)
-                    if request:
-                        call['request_id'] = request[1]
+            call['starts'] = seat_commands(call['subject'])
+            if call['starts']:
+                call['output'] = output if isinstance(output, str) else '\n'.join(strings(output))
+                for start in call['starts']:
+                    start['skill'] = skill
     return calls
 
 
@@ -660,32 +672,54 @@ def seconds(start, end):
     return round((parse(end) - parse(start)).total_seconds())
 
 
-def seat_role(command):
-    try:
-        # Operators are words of their own, so 'role'; does not take the ; along.
-        lexer = shlex.shlex(HEREDOC.sub(r'<<\2\3', command), posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        words = list(lexer)
-    except ValueError:
-        # A quote that never closes elsewhere still leaves a quoted role readable.
-        found = re.search(r"--role(?:=|\s+)(?:'([^']*)'|\"([^\"]*)\"|([^\s;&|()]+))", command)
-        return next((part for part in found.groups() if part is not None), 'unknown') if found else 'unknown'
-    for i, word in enumerate(words):
-        if word == '--role' and i + 1 < len(words):
-            return words[i + 1]
-        if word.startswith('--role='):
-            return word.split('=', 1)[1]
-    return 'unknown'
+def seat_commands(script):
+    """Start invocations with their own options, including several in a single Bash call."""
+    if 'hstack_seats.py' not in script:
+        return []
+    script = HEREDOC.sub(r'<<\2\3', script).replace('\\\n', ' ')
+    plain = unquoted(script)
+    if plain is None:
+        # The shell rejected it, but a legacy transcript can still identify the attempted role.
+        role = re.search(SEAT_START + r"""(?:=|\s+)['"]?([\w ,\-]+)""", script)
+        return [{'role': role[1], 'task_title': None, 'record': None}] if role else []
+    starts = []
+    # Keep quoted option values intact. The & in a file descriptor redirect is not a separator.
+    for part in re.finditer(r'(?:[^;|&()\n]|(?<=[<>])&|&(?=>))+', plain):
+        words = shlex.split(script[part.start():part.end()], comments=True)
+        if words and words[0] in ('do', 'then', 'else', '{'):
+            words.pop(0)
+        while words and re.match(r'\w+=', words[0]):
+            words.pop(0)
+        if words and re.fullmatch(r'(?:.*/)?python(?:3(?:\.\d+)?)?', words[0]):
+            words.pop(0)
+        if not words or Path(words[0]).name != 'hstack_seats.py' or '--help' in words:
+            continue
+        # --seats is the only global option with an argument.
+        args = words[1:]
+        if args[:1] == ['--seats']:
+            args = args[2:]
+        elif args and args[0].startswith('--seats='):
+            args = args[1:]
+        if args[:1] != ['start']:
+            continue
+        options = {}
+        for i, word in enumerate(args):
+            key, eq, value = word.partition('=')
+            if key in ('--role', '--task-title', '--record'):
+                options[key] = value if eq else (args[i + 1] if i + 1 < len(args) else None)
+        if options.get('--role'):
+            starts.append({'role': options['--role'], 'task_title': options.get('--task-title'),
+                           'record': options.get('--record')})
+    return starts
 
 
 # --- phases -----------------------------------------------------------------
 
 PHASES = ('review', 'verification', 'implementation', 'other')
-# A worker's phase is its seat role's. A swarm worker's comes from its task title.
+# Fixed-purpose seats have a phase even when no task title was recorded.
 ROLE_PHASES = {
     'interrogate reviewers': 'review',
     'arena cross-judge pool': 'review',
-    'arena runners': 'implementation',
     'feature, refactoring': 'implementation',
     'bug-fix': 'implementation',
     'perf-issue': 'implementation',
@@ -693,15 +727,14 @@ ROLE_PHASES = {
     'judgment and prose': 'other',
 }
 TASK_PHASES = (
-    ('review', r'(?i)review|judge|리뷰|검토'),
-    ('verification', r'(?i)verif|test|repro|검증|재현|테스트'),
-    ('implementation', r'(?i)implement|fix|edit|refactor|구현|수정'),
+    ('review', r'(?i)\b(?:review(?:s|ed|er|ers|ing)?|judg(?:e|es|ing|ment)|second opinion|cross-check|리뷰|검토)\b'),
+    ('verification', r'(?i)\b(?:verif(?:y|ied|ying|ication)|tests?|testing|repro(?:duce|ducing|duction)?|검증|재현|테스트)\b'),
+    ('implementation', r'(?i)\b(?:implement(?:s|ed|er|ation|ing)?|fix(?:es|ed|ing)?|edit(?:s|ed|ing)?|refactor(?:s|ed|ing)?|구현|수정)\b'),
 )
 # A start call names its role. One without --role only printed help.
 SEAT_START = r'hstack_seats\.py\b[^\n]*\sstart\b(?:[^\n]|\\\n)*?--role\b'
 # The line hstack_seats.py start ends its output with.
 START_LINE = re.compile(r'HSTACK_START status=(\w+) exit=\d+ request=(\S+)')
-REVIEW_ROLES = '|'.join(re.escape(role) for role, phase in ROLE_PHASES.items() if phase == 'review')
 # Where a shell command starts: the line start or after ; & | ( or $(, past any VAR=value.
 COMMAND_START = r'(?:^|[;&|(`\n]|\$\()\s*(?:\w+=\S*\s+)*'
 # An Orca browser command drives a page: orca goto, click, eval, snapshot and the like, or orca tab create.
@@ -723,12 +756,12 @@ SHELL_EDIT = (r'\bapply_patch\b|\bsed\s+(?:-\w*i|--in-place)|\bperl\s+-\w*i|\bgi
 # names, pattern over the call's subject). A pattern of None means the case's own
 # verification patterns, over the call text they are written for.
 PHASE_RULES = (
-    ('review', 'starts a review seat', ('Bash',),
-     SEAT_START + r'[= ]*["\']?(?:' + REVIEW_ROLES + ')'),
     ('review', 'opens arena or interrogate', ('Skill', 'Read'), r'(?:^|[:/])(?:arena|interrogate)(?:/SKILL\.md)?$'),
-    ('review', 'asks an agent for a review', ('Agent',), r'(?i)\b(?:review|second opinion|cross-check)|리뷰|검토'),
+    ('review', 'asks an agent for a review', ('Agent',), TASK_PHASES[0][1]),
     ('verification', "runs a check the case's verification patterns name", None, None),
     ('verification', 'runs tests or the product', ('Bash',), TEST_RUN),
+    ('verification', 'asks an agent to verify', ('Agent',), TASK_PHASES[1][1]),
+    ('implementation', 'asks an agent to implement', ('Agent',), TASK_PHASES[2][1]),
     ('implementation', 'edits a file outside a temp folder', ('Edit', 'MultiEdit', 'Write', 'NotebookEdit'),
      r'^(?!/tmp/|/private/tmp/|/var/folders/|.*/scratchpad/)'),
     ('implementation', 'edits a file from the shell', ('Bash',), SHELL_EDIT),
@@ -773,9 +806,16 @@ def matches(call, tools, pattern, verification):
 
 def phases_of(calls, verification=()):
     """The phases of one API message from its tool calls, in rule order. A review call makes it review only."""
+    dispatched = set()
+    for call in calls:
+        if 'seat_phases' in call:
+            dispatched.update(call['seat_phases'])
+        elif call['name'] == 'Bash':
+            for slot in seat_commands(call['subject']):
+                dispatched.add(worker_phase(slot['role'], slot['task_title'], slot.get('skill')))
     found = []
     for phase, _, tools, pattern in PHASE_RULES:
-        if phase not in found and any(matches(call, tools, pattern, verification) for call in calls):
+        if phase not in found and (phase in dispatched or any(matches(call, tools, pattern, verification) for call in calls)):
             if phase == 'review':
                 return ('review',)
             found.append(phase)
@@ -792,9 +832,14 @@ def split(tokens, parts):
     return [{k: v // parts + (i < v % parts) for k, v in tokens.items()} for i in range(parts)]
 
 
-def worker_phase(role, task_title):
-    if role == 'swarm workers':
-        return next((phase for phase, pattern in TASK_PHASES if re.search(pattern, task_title or '')), 'other')
+def worker_phase(role, task_title, skill=None):
+    if role in ('swarm workers', 'arena runners'):
+        for text in (task_title, skill):
+            for phase, pattern in TASK_PHASES:
+                if re.search(pattern, text or ''):
+                    return phase
+        return {'interrogate': 'review', 'show-me-your-work': 'review', 'dogfood': 'verification',
+                'tdd': 'implementation'}.get(skill, 'other')
     return ROLE_PHASES.get(role, 'other')
 
 
@@ -813,40 +858,63 @@ def started_by(path, calls, verification):
     return classify([start], verification) if start else 'other'
 
 
-def verification_checks(calls, rules):
+def verification_checks(calls, rules, source):
     checks = []
+    browser_run = None
+    previous_epoch = None
     for c in calls:
-        labels = [r['label'] for r in rules if case_matches(c, r)]
-        if labels:
-            checks.append({'id': c['id'], 'labels': labels, 'passed': c['passed'],
-                           'completed_at': c.get('completed_at')})
+        if c.get('epoch') != previous_epoch:
+            browser_run = None
+        previous_epoch = c.get('epoch')
+        matched = [r for r in rules if case_matches(c, r)]
+        commands = c.get('commands', [])
+        interactive = any(r.get('kind') == 'browser' for r in matched) and (
+            c['name'] != 'Bash' or any(re.match(ORCA_BROWSER, cmd) for cmd in commands)
+            and all(re.match(ORCA_BROWSER, cmd) or re.match(r'^(?:cd|jq|head|tail)\b', cmd) for cmd in commands))
+        browser_run = (browser_run or f'{source}#{c["id"]}') if interactive else None
+        if matched:
+            checks.append({'id': c['id'], 'labels': [r['label'] for r in matched], 'passed': c['passed'],
+                           'browser_run': browser_run, 'completed_at': c.get('completed_at')})
     return checks
 
 
 def verification_counts(checks, rules):
     counts = {r['label']: {'runs': 0, 'passed': 0} for r in rules}
+    browser_labels = {r['label'] for r in rules if r.get('kind') == 'browser'}
+    groups = {}
     for check in checks:
         for label in check['labels']:
+            if label in browser_labels and check.get('browser_run'):
+                key = (label, check['browser_run'])
+                groups[key] = groups.get(key, True) and check['passed'] is True
+                continue
             counts[label]['runs'] += 1
             counts[label]['passed'] += int(check['passed'] is True)
+    for (label, _), passed in groups.items():
+        counts[label]['runs'] += 1
+        counts[label]['passed'] += int(passed)
     return counts
 
 
 def analyze(transcripts, verification, hstack_dir):
     """Summarize one session from its main and subagent transcripts."""
     sessions = [(Path(p), read_jsonl(p)) for p in transcripts]
-    calls = [c for _, entries in sessions for c in tool_calls(entries)]
+    by_transcript = [(p, tool_calls(entries)) for p, entries in sessions]
+    calls = [c for _, stream in by_transcript for c in stream]
+    text = '\n'.join(s for _, entries in sessions for e in entries
+                     if not str(e.get('type', '')).startswith('api-request') for s in strings(e))
+    times = [e['timestamp'] for _, entries in sessions for e in entries
+             if e.get('timestamp') and e.get('type') in ('user', 'assistant')]
+    attempts = resolve_starts(calls, text, times)
     owned = {}
     for c in calls:
         owned.setdefault(c['owner'], []).append(c)
-    usage, rows, cost, interruptions, base_dirs, models, efforts, times = {}, [], [], 0, set(), set(), set(), []
+    usage, rows, cost, interruptions, base_dirs, models, efforts = {}, [], [], 0, set(), set(), set()
     cwd = next((e['cwd'] for _, entries in sessions[:1] for e in entries if e.get('cwd')), None)
     for index, (path, entries) in enumerate(sessions):
         inherited = started_by(path, calls, verification) if index else 'other'
         for entry in entries:
             message = entry.get('message') or {}
-            if entry.get('timestamp') and entry.get('type') in ('user', 'assistant'):
-                times.append(entry['timestamp'])
             key = message_key(entry)
             # One API message is split over several entries that repeat its usage.
             # Its id is unique, so a copy in another transcript counts once too.
@@ -873,20 +941,19 @@ def analyze(transcripts, verification, hstack_dir):
                         interruptions += INTERRUPTED in text
                         base_dirs |= set(BASE_DIR.findall(text))
     calls.sort(key=lambda c: c['at'] or '')
-    checks = verification_checks(calls, verification)
+    checks = [check for p, stream in by_transcript for check in verification_checks(stream, verification, p)]
     # Only an Agent call the review rule matches is a review. The implementer's is not.
     agents = Counter(c['text'].removeprefix('agent:') for c in calls if c['name'] == 'Agent' and c['passed'] is True and classify([c]) == 'review')
     unknown_requests = {}
     seats, refused, unknown, worker_starts, skills = Counter(), Counter(), Counter(), 0, Counter()
     skill_call = re.compile(r'^(?:read:.*/skills/|skill:(?:hstack:)?)(' + '|'.join(REVIEW_SKILLS) + r')(?:/SKILL\.md)?$')
+    for attempt in attempts:
+        role, status = attempt['role'], attempt['status']
+        {'started': seats, 'refused': refused, 'unknown': unknown}[status][role] += 1
+        if attempt.get('request_id') and status == 'unknown':
+            unknown_requests[attempt['request_id']] = role
     for c in calls:
-        if c.get('start_status'):
-            bucket = {'started': seats, 'refused': refused, 'unknown': unknown}[c['start_status']]
-            role = seat_role(c['text'])
-            bucket[role] += 1
-            if c.get('request_id') and c['start_status'] == 'unknown':
-                unknown_requests[c['request_id']] = role
-        elif c['name'] == 'Bash' and re.search(WORKER_START, c['subject']) and c['passed'] is not False:
+        if not c.get('starts') and c['name'] == 'Bash' and re.search(WORKER_START, c['subject']) and c['passed'] is not False:
             worker_starts += 1
         match = skill_call.search(c['text'])
         if match:
@@ -894,6 +961,7 @@ def analyze(transcripts, verification, hstack_dir):
     hstack_dirs = sorted(d for d in base_dirs if HSTACK_SKILL.search(d) or d.startswith(str(hstack_dir)))
     return {
         'transcripts': [str(p) for p in transcripts],
+        'seat_attempts': attempts,
         'checks': checks, 'verification': verification_counts(checks, verification),
         'first_repro_at': None, 'last_verified_at': None, 'repro_to_verified_seconds': None,
         'review_calls': {'agent': dict(agents), 'seat_starts': dict(seats), 'direct_worker_starts': worker_starts,
@@ -937,12 +1005,6 @@ def strings(value):
             yield from strings(item)
 
 
-def transcript_text(transcripts):
-    """Every string the session wrote or read, unescaped. Copies of API requests are left out."""
-    return '\n'.join(s for path in transcripts for entry in read_jsonl(path)
-                     if not str(entry.get('type', '')).startswith('api-request') for s in strings(entry))
-
-
 def home():
     return Path(os.environ.get('HOME') or Path.home())
 
@@ -959,9 +1021,9 @@ def json_paths(text):
     return found
 
 
-def seat_records(text):
+def seat_records(text, named=()):
     """Run records the session may have written: hstack_seats.py's default folder and every .json path it names."""
-    paths = set((home() / '.local/state/hm2/hstack/runs').glob('*.json')) | json_paths(text)
+    paths = set((home() / '.local/state/hm2/hstack/runs').glob('*.json')) | json_paths(text) | set(named)
     records = {}
     for path in paths:
         try:
@@ -979,61 +1041,149 @@ def unrecorded(role, reason):
             'requested': None, 'matched': False, 'reason': reason, 'rows': []}
 
 
-def started_workers(text, session, cwd):
-    """Every worker the session started, from the run records hstack_seats.py writes.
+def start_status(value):
+    if value in ('failed', 'refused'):
+        return 'refused'
+    return 'started' if value == 'started' else 'unknown'
 
-    A seat is the session's when its request, task or dispatch id appears in the
-    session's transcripts and it was requested while the session ran. A start
-    call that no record explains is kept as an unmatched worker.
-    """
-    first = parse_time(session['started_at']) - timedelta(minutes=1)
-    last = parse_time(session['ended_at']) + timedelta(minutes=1)
+
+def transcript_outcomes(call):
+    """Per-request evidence printed by start. An aggregate shell exit is never used for a batch."""
+    lines = START_LINE.findall(call['output'])
+    if lines:
+        return [(None if request == 'none' else request, start_status(status)) for status, request in lines]
+    requests = dict.fromkeys(re.findall(r'"request_id"\s*:\s*"([^"]+)"', call['output']))
+    status = 'unknown'
+    if len(call['starts']) == 1 and len(requests) <= 1:
+        reading = start_exit_reading(call['subject'])
+        if call['passed'] is True and reading:
+            status = 'started'
+        elif reading == 'any' and re.search(r'(?i)exit (?:code|status)[: ]+[12]\b', call['output']):
+            status = 'refused'
+    return [(request, status) for request in requests] or [(None, status)]
+
+
+def resolve_starts(calls, text, times):
+    """Join observed starts to durable request IDs before counting roles or assigning phases."""
+    starts = [c for c in calls if c.get('starts')]
+    named = set()
+    slots_by_call = [(call, slot) for call in starts for slot in call['starts']]
+    for call in starts:
+        for slot in call['starts']:
+            if slot['record']:
+                path = Path(slot['record']).expanduser()
+                if path.is_absolute() or call.get('cwd'):
+                    slot['record'] = str((Path(call.get('cwd') or '/') / path).resolve())
+                    named.add(Path(slot['record']))
+    ids = set(re.findall(r'[\w-]+', text))
     workspaces = dict(RECEIPT.findall(text))
-    calls = session['review_calls']
-    workers, seen = [], set()
-    for path, record in seat_records(text):
-        for entry in record['seats']:
-            ids = [entry.get(k) for k in ('request_id', 'task_id', 'dispatch_id')]
-            if entry.get('request_id') in seen or not any(i and i in text for i in ids):
-                continue
-            try:
-                requested = parse_time(entry['requested'])
-            except (KeyError, ValueError):
-                continue
-            if not first <= requested <= last:
-                continue
-            request = entry.get('request_id')
+    records = {}
+    if times:
+        first, last = parse_time(min(times)) - timedelta(minutes=1), parse_time(max(times)) + timedelta(minutes=1)
+        for path, record in seat_records(text, named):
+            for entry in record['seats']:
+                if not isinstance(entry, dict) or not entry.get('request_id') or not entry.get('role'):
+                    continue
+                try:
+                    requested = parse_time(entry['requested'])
+                except (KeyError, ValueError):
+                    continue
+                if not first <= requested <= last:
+                    continue
+                if path not in named and not any(entry.get(k) in ids for k in ('request_id', 'task_id', 'dispatch_id')):
+                    continue
+                records[entry['request_id']] = {
+                    **{k: entry.get(k) for k in ('request_id', 'task_id', 'dispatch_id', 'role', 'task_title',
+                                                 'requested', 'answered', 'worktree', 'seat')},
+                    'status': start_status(entry.get('status')), 'record': str(path),
+                    'workspace': workspaces.get(entry.get('dispatch_id'))}
+    attempts, pending, seen = [], [], set()
+    unrecorded_outcomes = []
+
+    def observe(call, slot, evidence):
+        attempt = {**slot, **evidence}
+        attempt['phase'] = worker_phase(attempt['role'], attempt.get('task_title') or slot.get('task_title'), slot.get('skill'))
+        if call:
+            call.setdefault('seat_phases', set()).add(attempt['phase'])
+        request = attempt.get('request_id')
+        if not request or request not in seen:
+            attempts.append(attempt)
             seen.add(request)
-            role = entry.get('role')
-            status = entry.get('status')
-            if role and calls.get('unknown_requests', {}).get(request) == role and status in ('started', 'failed'):
-                calls['unknown_starts'][role] -= 1
-                if not calls['unknown_starts'][role]:
-                    del calls['unknown_starts'][role]
-                bucket = calls['seat_starts'] if status == 'started' else calls['refused_starts']
-                bucket[role] = bucket.get(role, 0) + 1
-                del calls['unknown_requests'][request]
-            if status == 'failed':
+
+    for call in starts:
+        slots = list(call['starts'])
+        outcomes = transcript_outcomes(call)
+        for index, (request, status) in enumerate(outcomes):
+            if not request and not START_LINE.search(call['output']):
+                slots[0]['status'] = status
                 continue
-            seat = entry.get('seat') or {}
-            kind, _, selector = str(entry.get('worktree') or '').partition(':')
-            folder = workspaces.get(entry.get('dispatch_id')) or {'path': selector, 'current': cwd}.get(kind)
-            # A start still marked starting when the session is read never had its answer written.
-            workers.append({'role': entry.get('role'), 'cli': seat.get('cli'),
-                            'seat': ' '.join(str(v) for v in (seat.get('cli'), seat.get('model'), seat.get('effort')) if v),
-                            'phase': worker_phase(entry.get('role'), entry.get('task_title')),
-                            'start_status': 'unknown' if status == 'starting' else status,
-                            'task_title': entry.get('task_title'),
-                            'dispatch_id': entry.get('dispatch_id'),
-                            'worktree': entry.get('worktree'), 'cwd': folder, 'requested': entry['requested'],
-                            'answered': entry.get('answered'), 'record': str(path), 'matched': False, 'reason': None,
-                            'rows': []})
-    attempted = Counter(calls['seat_starts']) + Counter(calls.get('unknown_starts', {}))
-    missing = attempted - Counter(w['role'] for w in workers)
-    for role, count in sorted(missing.items()):
-        workers.extend(unrecorded(role, 'no matching seat record') for _ in range(count))
+            record = records.get(request, {})
+            if not record:
+                preferred = call['starts'][index] if len(outcomes) == len(call['starts']) else None
+                unrecorded_outcomes.append((call, preferred, request, status))
+                continue
+            slot = next((s for s in slots if s['role'] == record.get('role')), None)
+            if slot is None and slots:
+                slot = slots[0]
+            if slot:
+                slots.remove(slot)
+            observe(call, slot or call['starts'][-1], record)
+        pending.extend((call, slot) for slot in slots)
+
+    # A pipe can drop every byte of output. A named record, role and call window still
+    # identify the request. Never claim unrelated entries just because the file is shared.
+    for request, record in records.items():
+        if request in seen:
+            continue
+        linked = any(record.get(k) in ids for k in ('request_id', 'task_id', 'dispatch_id'))
+        match = None
+        # Prefer an unexplained invocation. A shell loop can also send multiple
+        # distinct requests from the same invocation before the pipeline returns.
+        for call, slot in [*pending, *slots_by_call]:
+            if slot['role'] != record['role'] or not call['at']:
+                continue
+            named_record = slot['record'] == record['record']
+            if not named_record and (not linked or slot['record'] and Path(slot['record']) in named):
+                continue
+            begin = parse_time(call['at']).replace(microsecond=0)
+            end = parse_time(call['completed_at'] or call['at'])
+            if begin <= parse_time(record['requested']) <= end:
+                match = (call, slot)
+                break
+        if match:
+            if match in pending:
+                pending.remove(match)
+            observe(*match, record)
+        elif linked:
+            observe(None, {}, record)
+    for call, preferred, request, status in unrecorded_outcomes:
+        slots = [slot for owner, slot in pending if owner is call]
+        slot = preferred if preferred in slots else next(iter(slots), call['starts'][-1])
+        if slots:
+            pending.remove((call, slot))
+        observe(call, slot, {'status': status, 'request_id': request, 'record': None})
+    for call, slot in pending:
+        observe(call, slot, {'status': slot.get('status', 'unknown'), 'request_id': None, 'record': None})
+    return attempts
+
+
+def started_workers(session, cwd):
+    workers = []
+    for entry in session['seat_attempts']:
+        if entry['status'] == 'refused':
+            continue
+        if not entry['record']:
+            workers.append({**unrecorded(entry['role'], 'no matching seat record'), 'phase': entry['phase']})
+            continue
+        seat = entry.get('seat') or {}
+        kind, _, selector = str(entry.get('worktree') or '').partition(':')
+        folder = entry['workspace'] or {'path': selector, 'current': cwd}.get(kind)
+        workers.append({**{k: entry[k] for k in ('request_id', 'role', 'phase', 'task_title', 'dispatch_id',
+                                                   'worktree', 'requested', 'answered', 'record')},
+                        'cli': seat.get('cli'), 'seat': ' '.join(str(seat[k]) for k in ('cli', 'model', 'effort') if seat.get(k)),
+                        'start_status': entry['status'], 'cwd': folder, 'matched': False, 'reason': None, 'rows': []})
     workers += [unrecorded('orca orchestration worker-start', 'started without hstack_seats.py, so no run record names it')
-                for _ in range(calls['direct_worker_starts'])]
+                for _ in range(session['review_calls']['direct_worker_starts'])]
     return workers
 
 
@@ -1267,9 +1417,9 @@ def worker_usage(workers, exclude=()):
     return workers
 
 
-def session_workers(transcripts, session, cwd, exclude=()):
+def session_workers(session, cwd, exclude=()):
     """The workers a session started, each with its usage rows or the reason it reads 미측정."""
-    return worker_usage(started_workers(transcript_text(transcripts), session, cwd), exclude)
+    return worker_usage(started_workers(session, cwd), exclude)
 
 
 # --- table ------------------------------------------------------------------
@@ -1302,14 +1452,19 @@ def snapshot_transcripts(run_dir, session):
 
 def codex_worker_calls(entries):
     """Read completed shell executions; ignore incomplete submissions and unknown result formats."""
-    commands, completed = {}, {}
+    commands, completed, epochs = {}, {}, {}
+    epoch = 0
     for entry in entries:
         event = entry.get('payload')
         if not isinstance(event, dict):
             continue
         kind, key = event.get('type'), event.get('call_id')
+        item = event.get('item')
+        if (kind == 'custom_tool_call' or kind == 'function_call' and event.get('name', '').split('.')[-1] != 'exec_command'
+                or kind == 'item_completed' and isinstance(item, dict) and item.get('type') in ('FileChange', 'McpToolCall')):
+            epoch += 1
+            continue
         if kind == 'item_completed':
-            item = event.get('item')
             if (entry.get('type') != 'event_msg' or not isinstance(item, dict) or item.get('type') != 'CommandExecution'
                     or item.get('status') not in ('completed', 'failed')):
                 continue
@@ -1326,12 +1481,14 @@ def codex_worker_calls(entries):
                 continue
             if isinstance(command, str):
                 commands[key] = command
+                epochs[key] = epoch
         elif kind in ('item_completed', 'exec_command_end'):
             argv = event.get('command')
             if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv)
                     or type(event.get('exit_code')) is not int):
                 continue
             commands[key] = argv[-1] if len(argv) >= 3 and argv[-2] in ('-c', '-lc') else shlex.join(argv)
+            epochs.setdefault(key, epoch)
             completed[key] = (event['exit_code'], entry.get('timestamp'))
         elif kind == 'function_call_output' and key in commands and key not in completed:
             output = event.get('output', '')
@@ -1339,7 +1496,7 @@ def codex_worker_calls(entries):
             if match:
                 completed[key] = (int(match[1]), entry.get('timestamp'))
     return [{'id': key, 'name': 'Bash', 'text': commands[key], 'commands': shell_commands(commands[key]),
-             'passed': code == 0, 'completed_at': at} for key, (code, at) in completed.items()]
+             'epoch': epochs.get(key), 'passed': code == 0, 'completed_at': at} for key, (code, at) in completed.items()]
 
 
 def include_worker_checks(session, workers, rules):
@@ -1347,15 +1504,18 @@ def include_worker_checks(session, workers, rules):
     missing = []
     for worker in workers:
         cli, files = worker['cli'], worker.get('files', [])
-        calls = []
+        observed = False
         for path in files:
             if cli == 'claude':
-                calls.extend(tool_calls(read_jsonl(path)))
+                calls = tool_calls(read_jsonl(path))
             elif cli == 'codex':
-                calls.extend(codex_worker_calls(read_jsonl(path)))
-        if not files or cli not in ('claude', 'codex') or (cli == 'codex' and not calls):
+                calls = codex_worker_calls(read_jsonl(path))
+            else:
+                continue
+            checks.extend(verification_checks(calls, rules, path))
+            observed = observed or bool(calls)
+        if not files or cli not in ('claude', 'codex') or (cli == 'codex' and not observed):
             missing.append(worker['seat'] or worker['role'])
-        checks.extend(verification_checks(calls, rules))
     session.update(checks=checks, verification=verification_counts(checks, rules), unmeasured_workers=missing)
 
 
@@ -1402,6 +1562,7 @@ def summarize(run_dir):
     started = first.get('status') == 'started'
     grade_verdict = grade_status(run, graded)
     row = {'run': str(run_dir), 'case': run['case'], 'arm': run['arm'], 'hstack': run['hstack_source'],
+           'session_id': first.get('session_id'),
            'product_commit': run['product_commit'], 'request_sha256': run['request_sha256'],
            'prompt_sha256': first.get('prompt_sha256'), 'prepared_prompt_sha256': run.get('prompt_sha256'),
            'orca_version': first.get('orca_version'), 'role_seats': first.get('role_seats'),
@@ -1419,7 +1580,7 @@ def summarize(run_dir):
            'in_scratchpad': bool(SCRATCHPAD.search(run['product']))}
     transcripts = snapshot_transcripts(run_dir, first['session_id']) if started else []
     row['session'] = analyze(transcripts, case['verification'], run['hstack']) if transcripts else None
-    row['workers'] = session_workers(transcripts, row['session'], run['product'],
+    row['workers'] = session_workers(row['session'], run['product'],
                                      {entry['session_id'] for entry in launches}) if row['session'] else None
     if row['session']:
         include_worker_checks(row['session'], row['workers'], case['verification'])
@@ -1472,9 +1633,9 @@ def describe(row):
         ran.append(f'{UNMEASURED}: ' + ', '.join(s['unmeasured_workers']))
     calls = s['review_calls']
     reviews = [f'Agent {k} {v}' for k, v in sorted(calls['agent'].items())]
-    reviews += [f'seat {k} {v}' for k, v in sorted(calls['seat_starts'].items()) if worker_phase(k, None) == 'review']
-    reviews += [f'{k} {v} (start unknown)' for k, v in sorted(calls['unknown_starts'].items())
-                if worker_phase(k, None) == 'review']
+    for status, template in [('started', 'seat {} {}'), ('unknown', '{} {} (start unknown)')]:
+        counts = Counter(a['role'] for a in s['seat_attempts'] if a['phase'] == 'review' and a['status'] == status)
+        reviews.extend(template.format(k, v) for k, v in sorted(counts.items()))
     tokens = s['tokens']
     return {'verification': '; '.join(ran) or 'none ran',
             'reviews': '; '.join(reviews) or '0',
@@ -1507,6 +1668,8 @@ def mismatches(rows, table_tool=None):
                 problems.append(f'{case}/{arm}: different hstack digests in repetitions')
         if by_arm.get('current', set()) & by_arm.get('candidate', set()):
             problems.append(f'{case}: current and candidate share an hstack digest')
+        if 'control' in by_arm and 'current' in by_arm and by_arm['control'] != by_arm['current']:
+            problems.append(f'{case}: A/A control and current have different hstack digests')
         for key in ('product_commit', 'request_sha256', 'prompt_sha256', 'model', 'effort', 'claude_version',
                     'orca_version', 'role_seats'):
             values = {json.dumps(r[key], sort_keys=True, ensure_ascii=False) if isinstance(r[key], dict) else str(r[key])
@@ -1546,8 +1709,52 @@ HEADER = ('Case', 'Arm', 'Verification run (passed/runs)', 'Extra review calls',
           'Review and verification share of run tokens', 'Cost', 'Interruptions', 'Resumes', 'hstack pinned', 'hstack version / digest')
 
 
+def arm_statistics(rows):
+    groups = {}
+    for row in rows:
+        group = groups.setdefault((row['case'], row['arm']), [])
+        if row['session'] is not None:
+            group.append(row)
+    summaries = []
+    for (case, arm), group in groups.items():
+        metrics = {name: [] for name in ('review_calls', 'verification_runs', 'session_tokens', 'total_tokens',
+                                         'review_tokens', 'verification_tokens', 'repro_to_verified_seconds',
+                                         'cost_usd', 'missed_regressions')}
+        for row in group:
+            session = row['session']
+            reviews = sum(session['review_calls']['agent'].values()) + sum(
+                a['phase'] == 'review' and a['status'] == 'started' for a in session['seat_attempts'])
+            metrics['review_calls'].append(reviews)
+            if not session.get('unmeasured_workers'):
+                metrics['verification_runs'].append(sum(v['runs'] for v in session['verification'].values()))
+            if session['tokens'] is not None:
+                metrics['session_tokens'].append(sum(session['tokens'].values()))
+                workers = row['workers'] or []
+                if not any(w['reason'] for w in workers):
+                    totals = phase_totals(session['rows'] + [r for w in workers for r in w['rows']])
+                    metrics['total_tokens'].append(sum(totals.values()))
+                    for phase in ('review', 'verification'):
+                        metrics[f'{phase}_tokens'].append(totals[phase])
+            for key in ('cost_usd', 'repro_to_verified_seconds'):
+                if session[key] is not None:
+                    metrics[key].append(session[key])
+            if row['grade'] in ('passed', 'failed') and row['missed_regressions'] is not None:
+                metrics['missed_regressions'].append(len(row['missed_regressions']))
+        stats = {}
+        for key, values in metrics.items():
+            stats[key] = {'n': len(values)}
+            if len(values) >= MIN_REPETITIONS:
+                q1, _, q3 = quantiles(values, n=4, method='inclusive')
+                stats[key].update(median=median(values), q1=q1, q3=q3, iqr=q3 - q1)
+        summaries.append({'case': case, 'arm': arm, 'runs': len(group), 'metrics': stats})
+    return summaries
+
+
 def table(run_dirs):
-    rows = sorted((summarize(d) for d in run_dirs), key=lambda r: (r['case'], r['arm']))
+    rows = sorted((summarize(d) for d in dict.fromkeys(Path(d).resolve() for d in run_dirs)), key=lambda r: (r['case'], r['arm']))
+    sessions = [r['session_id'] for r in rows if r['session_id'] and r['session']]
+    if len(sessions) != len(set(sessions)):
+        raise ValueError('Each repetition needs an independent session; duplicate session ID in the supplied runs')
     lines = ['| ' + ' | '.join(HEADER) + ' |', '|' + ' --- |' * len(HEADER)]
     for row in rows:
         d = describe(row)
@@ -1560,19 +1767,32 @@ def table(run_dirs):
         lines.append('| ' + ' | '.join(str(c).replace('|', '\\|').replace('\n', ' ') for c in cells) + ' |')
     identity = tool_identity()
     problems = mismatches(rows, identity)
+    summaries = arm_statistics(rows)
+    lines += ['', f'Arm statistics (at least {MIN_REPETITIONS} observations per metric, inclusive quartiles)', '',
+              '| Case / arm | Runs | Metric | n | Median | IQR (Q3 − Q1) |', '| --- | ---: | --- | ---: | ---: | ---: |']
+    for group in summaries:
+        for key, stats in group['metrics'].items():
+            lines.append(f'| {group["case"]} / {group["arm"]} | {group["runs"]} | {key} | {stats["n"]} | '
+                         f'{stats.get("median", UNMEASURED)} | {stats.get("iqr", UNMEASURED)} |')
     if problems:
         lines += ['', 'Condition mismatches:', ''] + [f'- {p}' for p in problems]
-    return '\n'.join(lines) + '\n', {'schema_version': 1, 'generated_at': now(), 'tool': identity, 'rows': rows, 'mismatches': problems}
+    return '\n'.join(lines) + '\n', {'schema_version': 1, 'generated_at': now(), 'tool': identity, 'rows': rows,
+                                     'arm_statistics': summaries, 'mismatches': problems}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='action', required=True)
     cases = sorted(load_cases())
+    p = sub.add_parser('plan', help='print a balanced, shuffled run order without launching sessions')
+    p.add_argument('--case', choices=cases, action='append', help='repeat for multiple cases; defaults to all')
+    p.add_argument('--comparison', choices=('ab', 'aa', 'both'), default='ab')
+    p.add_argument('--repetitions', type=int, default=MIN_REPETITIONS)
+    p.add_argument('--seed', type=int, help='replay a previously generated order')
     p = sub.add_parser('prepare', help='copy the product and the hstack version for one run')
     p.add_argument('--case', choices=cases, required=True)
-    p.add_argument('--arm', choices=('current', 'candidate'), required=True)
-    p.add_argument('--hstack', help=f'commit or plugin folder; the current arm defaults to {CURRENT[:7]}')
+    p.add_argument('--arm', choices=('current', 'candidate', 'control'), required=True)
+    p.add_argument('--hstack', help=f'commit or plugin folder; current and its A/A control default to {CURRENT[:7]}')
     p.add_argument('--output', type=Path, required=True, help='new run directory outside the repository')
     p = sub.add_parser('launch', help='start the session in a new Orca terminal')
     p.add_argument('--run', type=Path, required=True)
@@ -1592,7 +1812,10 @@ def main():
     p.add_argument('--output', type=Path, required=True, help='directory for table.md and table.json')
     args = parser.parse_args()
     try:
-        if args.action == 'prepare':
+        if args.action == 'plan':
+            seed = args.seed if args.seed is not None else random.SystemRandom().getrandbits(32)
+            print(json.dumps(plan(list(dict.fromkeys(args.case or cases)), args.comparison, args.repetitions, seed), indent=2))
+        elif args.action == 'prepare':
             print(json.dumps(prepare(args.case, args.arm, args.hstack, args.output), indent=2))
         elif args.action == 'launch':
             print(json.dumps(launch(args.run, args.model, args.effort, args.prompt, args.resume, args.dry_run, args.trust), indent=2))

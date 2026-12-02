@@ -268,6 +268,80 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(compare.describe({'session': result})['reviews'],
                          'Agent general-purpose 1; seat arena cross-judge pool 1')
 
+    def test_piped_batch_uses_each_requests_record_even_when_the_shell_reports_success(self):
+        at = '2026-11-30T10:00:00Z'
+        record = self.root / 'seats with spaces.json'
+        seats = [('req-1', 'arena runners', 'Review patch', 'started'),
+                 ('req-2', 'arena runners', 'Fix latest-filter race', 'starting'),
+                 ('req-3', 'interrogate reviewers', 'Review patch', 'failed'),
+                 ('req-4', 'bug-fix', 'Fix issue', 'started')]
+        compare.write_json(record, {'seats': [
+            *[{'request_id': req, 'role': role, 'task_title': title, 'status': status, 'requested': at}
+              for req, role, title, status in seats],
+            {'request_id': 'req-11', 'role': 'arena runners', 'status': 'started', 'requested': '2026-11-30T09:59:57Z'}]})
+        start = 'python3 hstack_seats.py start'
+        cmd = ' ; '.join(f'{start} --role "{role}" --record "{record}" --task-title "{title}" | tail -1'
+                         for _, role, title, _ in seats)
+        pair = bash('batch', cmd, at)
+        # An old status for req-1, two lost results, and a truncated JSON receipt for req-3.
+        pair[1]['message']['content'][0]['content'] = 'HSTACK_START status=unknown exit=3 request=req-1\n"request_id": "req-3"'
+        repeated = bash('again', f'{start} --role "arena runners"', at)
+        repeated[1]['message']['content'][0]['content'] = 'HSTACK_START status=started exit=0 request=req-1'
+        session = self.analyze([*pair, *repeated])
+        calls = session['review_calls']
+        self.assertEqual(calls['seat_starts'], {'arena runners': 1, 'bug-fix': 1})
+        self.assertEqual(calls['refused_starts'], {'interrogate reviewers': 1})
+        self.assertEqual(calls['unknown_requests'], {'req-2': 'arena runners'})
+        self.assertEqual({a['request_id']: a['phase'] for a in session['seat_attempts']}, {
+            'req-1': 'review', 'req-2': 'implementation', 'req-3': 'review', 'req-4': 'implementation'})
+        self.assertEqual(compare.describe({'session': session})['reviews'], 'seat arena runners 1')
+        self.assertEqual({w['request_id'] for w in compare.started_workers(session, '/product')}, {'req-1', 'req-2', 'req-4'})
+
+    def test_arena_uses_the_invoking_skill_for_an_unspecified_task(self):
+        at = '2026-11-30T10:00:00Z'
+        start = bash('s', 'python3 hstack_seats.py start --role "arena runners" --task-title "Candidate A"', at)
+        start[0]['message']['usage'] = usage(5)
+        session = self.analyze([*tool('r', 'Skill', {'skill': 'review:review-code'}, at),
+                                *tool('a', 'Skill', {'skill': 'hstack:arena'}, at), *start])
+        self.assertEqual(session['rows'][0]['phase'], 'review')
+        self.assertEqual(compare.describe({'session': session})['reviews'], 'seat arena runners 1')
+
+    def test_loop_with_hidden_output_counts_each_recorded_request(self):
+        at = '2026-11-30T10:00:00Z'
+        record = self.root / 'record.json'
+        role = 'arena runners'
+        compare.write_json(record, {'seats': [
+            {'requested': at, 'role': role, 'request_id': f'req-{i}', 'status': status}
+            for i, status in enumerate(('started', 'failed', 'started'))]})
+        command = (f'for i in 1 2 3; do python3 hstack_seats.py start --role "{role}" '
+                   f'--index "$i" --record "{record}" | tail -1; done')
+        calls = self.analyze(bash('loop', command, at))['review_calls']
+        self.assertEqual((calls['seat_starts'], calls['refused_starts'], calls['unknown_starts']),
+                         ({role: 2}, {role: 1}, {}))
+
+    def test_requestless_refusal_in_a_batch_does_not_take_the_recorded_seat(self):
+        at = '2026-11-30T10:00:00Z'
+        record = self.root / 'r.json'
+        compare.write_json(record, {'seats': [{'requested': at, 'role': 'bug-fix', 'request_id': 'req-a',
+                                               'status': 'started'}]})
+        start = 'python3 hstack_seats.py start'
+        batch = bash('batch', f'{start} --role bug-fix --record "{record}" | head -1; '
+                     f'{start} --role "interrogate reviewers"', at, error=True)
+        batch[1]['message']['content'][0]['content'] = 'HSTACK_START status=refused exit=2 request=none'
+        calls = self.analyze(batch)['review_calls']
+        self.assertEqual((calls['seat_starts'], calls['refused_starts'], calls['unknown_starts']),
+                         ({'bug-fix': 1}, {'interrogate reviewers': 1}, {}))
+
+    def test_browser_groups_follow_each_transcripts_tool_order_and_keep_observations(self):
+        at = '2026-11-30T10:00:00Z'
+        session = self.analyze([*bash('go', 'orca goto --url / | jq .ok', at), *bash('snap', 'orca snapshot | head', at),
+                                *tool('read', 'Read', {'file_path': 'src/app.js'}, at),
+                                *bash('bad', 'orca click --id x', at, error=True), *bash('shot', 'orca screenshot', at),
+                                *bash('suite1', 'npx playwright test', at), *bash('suite2', 'npx playwright test', at)],
+                               [[*bash('other', 'orca goto --url /other', at)]])
+        self.assertEqual(session['verification']['browser'], {'runs': 5, 'passed': 4})
+        self.assertEqual([c['id'] for c in session['checks']], ['go', 'snap', 'bad', 'shot', 'suite1', 'suite2', 'other'])
+
     def test_a_call_made_inside_repl_sets_the_phase_of_the_message_that_wrote_the_script(self):
         script = {'type': 'assistant', 'uuid': 'u1', 'timestamp': '2026-11-30T10:00:00Z', 'message': {
             'id': 'msg-repl', 'usage': usage(50), 'content': [{'type': 'tool_use', 'id': 'r1', 'name': 'REPL', 'input': {}}]}}
@@ -300,6 +374,9 @@ class TranscriptTests(unittest.TestCase):
         compare.write_json(self.root / 'subagents/agent-0.meta.json', {'toolUseId': 'ag'})
         rows = self.analyze(start, [[*reading, *editing]])['rows']
         self.assertEqual([(r['source'], r['phase']) for r in rows], [('subagent', 'review'), ('subagent', 'implementation')])
+        start[0]['message']['content'][0]['input']['description'] = 'Fix latest-filter race'
+        rows = self.analyze(start, [[*reading, *editing]])['rows']
+        self.assertEqual([r['phase'] for r in rows], ['implementation', 'implementation'])
 
     def test_no_review_calls_reads_zero(self):
         self.assertEqual(compare.describe({'session': self.analyze([user('hello')])})['reviews'], '0')
@@ -347,7 +424,7 @@ class PhaseTests(unittest.TestCase):
             ('other', use('Bash', command='grep -n "jest" README.md > /tmp/hits.txt'), ()),
             ('other', use('Bash', command=f'{seats} --role "arena runners" --worktree new-child'), ()),
             ('other', use('Bash', command=f'{seats} --help'), ()),
-            ('other', use('Agent', subagent_type='general-purpose', description='Implement the fix', prompt='then review it'), ()),
+            ('implementation', use('Agent', subagent_type='general-purpose', description='Implement the fix', prompt='then review it'), ()),
         ]
         for expected, call, verification in cases:
             with self.subTest(call=call['subject']):
@@ -364,7 +441,10 @@ class PhaseTests(unittest.TestCase):
 
     def test_worker_phase_by_role(self):
         self.assertEqual(compare.worker_phase('arena cross-judge pool', None), 'review')
-        self.assertEqual(compare.worker_phase('arena runners', None), 'implementation')
+        self.assertEqual(compare.worker_phase('arena runners', None), 'other')
+        self.assertEqual(compare.worker_phase('arena runners', 'Verification of race'), 'verification')
+        self.assertEqual(compare.worker_phase('swarm workers', 'Fix latest-filter race'), 'implementation')
+        self.assertEqual(compare.worker_phase('swarm workers', 'Preview latest contest'), 'other')
         self.assertEqual(compare.worker_phase('swarm workers', 'Verify the login flow'), 'verification')
         self.assertEqual(compare.worker_phase('swarm workers', None), 'other')
 
@@ -445,19 +525,22 @@ class WorkerTests(unittest.TestCase):
             {**seat, 'request_id': 'req-1', 'dispatch_id': 'ctx_1'},
             {**seat, 'request_id': 'req-2', 'status': 'failed'},
             {**seat, 'request_id': 'req-other-session'}]})
-        session = {'started_at': '2026-11-30T09:59:00Z', 'ended_at': '2026-11-30T10:30:00Z',
-                   'review_calls': {'seat_starts': {'interrogate reviewers': 2, 'arena runners': 1}, 'direct_worker_starts': 0},
-                   'rows': [{'source': 'main', 'seat': 'claude', 'phase': 'review', 'input_tokens': 30,
-                             'cached_input_tokens': 0, 'output_tokens': 10, 'origin': 'm'}]}
-        text = '{"record": "/x/r.json", "request_id": "req-1", "status": "started"} and req-2'
-        workers = compare.worker_usage(compare.started_workers(text, session, '/product'))
-        self.assertEqual([w['role'] for w in workers], ['interrogate reviewers', 'arena runners', 'interrogate reviewers'])
+        at = seat['requested']
+        transcript = self.home / 'main.jsonl'
+        dispatched = bash('a', 'python3 hstack_seats.py start --role "interrogate reviewers"', at)
+        dispatched[0]['message']['usage'] = usage(30)
+        dispatched[1]['message']['content'][0]['content'] = '{"request_id": "req-1", "status": "started"}'
+        write_jsonl(transcript, [*dispatched, user('req-2'),
+                                 *bash('b', 'python3 hstack_seats.py start --role "arena runners"', at)])
+        session = compare.analyze([transcript], WEB, '/hstack')
+        workers = compare.worker_usage(compare.started_workers(session, '/product'))
+        self.assertEqual([w['role'] for w in workers], ['interrogate reviewers', 'arena runners'])
         self.assertTrue(all(w['rows'][0]['input_tokens'] is None for w in workers))
         cells = compare.usage_cells(session, workers)
-        self.assertEqual(cells['workers'], '0/3')
+        self.assertEqual(cells['workers'], '0/2')
         self.assertTrue(cells['worker_phases'].startswith(compare.UNMEASURED + ': interrogate reviewers agy gemini-x'))
         self.assertEqual(cells['share'], f'review 100%, verification 0% ({compare.UNMEASURED}: '
-                                         'interrogate reviewers agy gemini-x, arena runners, interrogate reviewers)')
+                                         'interrogate reviewers agy gemini-x, arena runners)')
 
     def test_a_start_left_starting_reads_unknown(self):
         # Its answer was never written, so the session ended without knowing it.
@@ -466,10 +549,12 @@ class WorkerTests(unittest.TestCase):
         compare.write_json(runs / 'r.json', {'seats': [{
             'request_id': 'req-1', 'role': 'interrogate reviewers', 'seat': {'cli': 'codex'},
             'worktree': 'current', 'requested': '2026-11-30T10:00:00+00:00', 'status': 'starting'}]})
-        session = {'started_at': '2026-11-30T09:59:00Z', 'ended_at': '2026-11-30T10:30:00Z',
-                   'review_calls': {'seat_starts': {}, 'direct_worker_starts': 0}}
-        [worker] = compare.started_workers('req-1', session, '/product')
+        transcript = self.home / 'main.jsonl'
+        write_jsonl(transcript, [user('req-1')])
+        session = compare.analyze([transcript], WEB, '/hstack')
+        [worker] = compare.started_workers(session, '/product')
         self.assertEqual(worker['start_status'], 'unknown')
+        self.assertEqual(session['review_calls']['unknown_requests'], {'req-1': 'interrogate reviewers'})
 
 
 class LaunchCheckTests(unittest.TestCase):
@@ -502,11 +587,11 @@ class TableTests(unittest.TestCase):
                                                'ORCA_CODEX_HOME': '', 'CODEX_HOME': ''})
         patcher.start(); self.addCleanup(patcher.stop)
 
-    def run_dir(self, arm, commit='c1', session=None, model=compare.MODEL, grade=None, extra=(), status='started'):
-        path = self.root / arm
+    def run_dir(self, arm, commit='c1', session=None, model=compare.MODEL, grade=None, extra=(), status='started', directory=None):
+        path = self.root / (directory or arm)
         path.mkdir()
         compare.write_json(path / 'run.json', {
-            'case': 'web-project-list', 'arm': arm, 'product': str(self.root / arm / 'product'),
+            'case': 'web-project-list', 'arm': arm, 'product': str(path / 'product'),
             'product_commit': commit, 'request_sha256': 'r', 'hstack': str(path / 'hstack'),
             'hstack_source': {'kind': 'commit', 'commit': 'h'}})
         if session:
@@ -526,7 +611,7 @@ class TableTests(unittest.TestCase):
         ran = self.run_dir('current', session='s-1', grade={'status': 'passed', 'missed_regressions': []})
         missing = self.run_dir('candidate')
         markdown, data = compare.table([missing, ran])
-        rows = [line for line in markdown.splitlines() if line.startswith('| web-project-list')]
+        rows = [line for line in markdown.splitlines() if line.startswith('| web-project-list |')]
         self.assertEqual(len(rows), 2)
         self.assertEqual([r['arm'] for r in data['rows']], ['candidate', 'current'])
         candidate, current = rows
@@ -537,6 +622,43 @@ class TableTests(unittest.TestCase):
         self.assertIn('| yes |', current)
         self.assertTrue((ran / 'transcripts/main.jsonl').is_file())
         self.assertTrue((ran / 'transcripts/subagents/agent-1.jsonl').is_file())
+
+    def test_planned_aa_and_ab_repetitions_produce_medians_and_iqrs_for_measured_values(self):
+        argv = [sys.executable, compare.__file__, 'plan', '--case', 'web-project-list', '--comparison', 'both', '--seed', '122']
+        schedule = json.loads(subprocess.check_output(argv))
+        self.assertEqual(schedule, compare.plan(['web-project-list'], 'both', 5, 122))
+        self.assertNotEqual(schedule['runs'], compare.plan(['web-project-list'], 'both', 5, 123)['runs'])
+        with self.assertRaises(ValueError):
+            compare.plan(['web-project-list'], 'aa', 4, 1)
+        sizes, paths = {}, []
+        for run in schedule['runs']:
+            arm, name = run['arm'], run['directory']
+            sizes[arm] = sizes.get(arm, 0) + 1
+            tokens = [1, 2, 4, 8, 100][sizes[arm] - 1]
+            path = self.run_dir(arm, session=name, directory=name, extra=[reply('extra', usage(tokens))])
+            metadata = compare.read_json(path / 'run.json')
+            metadata['hstack_source']['digest'] = 'B' if arm == 'candidate' else 'A'
+            compare.write_json(path / 'run.json', metadata)
+            paths.append(path)
+        self.assertEqual(sizes, {'current': 5, 'candidate': 5, 'control': 5})
+        self.assertTrue(all(len({r['arm'] for r in schedule['runs'][i:i+3]}) == 3 for i in range(0, 15, 3)))
+        paths.append(self.run_dir('control', directory='not-run'))
+        metadata = compare.read_json(paths[-1] / 'run.json')
+        metadata['hstack_source']['digest'] = 'A'
+        compare.write_json(paths[-1] / 'run.json', metadata)
+        markdown, data = compare.table([*paths, paths[0]])
+        self.assertEqual(len(data['rows']), 16)
+        for group in data['arm_statistics']:
+            self.assertEqual(group['runs'], 5)
+            self.assertEqual(group['metrics']['session_tokens'], {'n': 5, 'median': 17, 'q1': 15, 'q3': 21, 'iqr': 6})
+            self.assertEqual(group['metrics']['repro_to_verified_seconds'], {'n': 0})
+        self.assertFalse(any('digest' in message for message in data['mismatches']))
+        self.assertRegex(markdown, r'\| session_tokens \| 5 \| 17 \| 6(?:\.0)? \|')
+        control = next(r for r in data['rows'] if r['arm'] == 'control' and r['session'])
+        control['hstack'] = {'digest': 'different'}
+        self.assertTrue(any('A/A control' in m for m in compare.mismatches(data['rows'])))
+        small = compare.arm_statistics([control])[0]['metrics']['session_tokens']
+        self.assertEqual(small, {'n': 1})
 
     def test_the_row_splits_tokens_by_phase_and_adds_the_workers(self):
         runs = self.root / 'home/.local/state/hm2/hstack/runs'
@@ -627,11 +749,11 @@ class TableTests(unittest.TestCase):
         with mock.patch.object(compare, 'session_workers', return_value=workers):
             markdown, data = compare.table([run])
         session = data['rows'][0]['session']
-        self.assertEqual(session['verification']['browser'], {'runs': 2, 'passed': 1})
+        self.assertEqual(session['verification']['browser'], {'runs': 1, 'passed': 0})
         self.assertEqual(session['unmeasured_workers'], [])
         self.assertEqual((session['first_repro_at'], session['last_verified_at']), (first, last))
         self.assertEqual(session['repro_to_verified_seconds'], 240)
-        self.assertIn('browser 1/2', markdown)
+        self.assertIn('browser 0/1', markdown)
         self.assertIn('| 240 s |', markdown)
 
     def test_a_launch_that_never_showed_the_command_reads_not_run(self):
@@ -658,6 +780,39 @@ class TableTests(unittest.TestCase):
 
 
 class GradeTests(unittest.TestCase):
+    def test_supplied_files_control_uses_git_on_the_grader_snapshot(self):
+        case = compare.load_cases()['web-feature']
+        check = next(c for c in case['checks'] if c['id'] == 'supplied-files-unchanged')
+        with tempfile.TemporaryDirectory() as temp:
+            product = Path(temp) / 'product'
+            compare.build_product(case['product'], product)
+            # Exercise the real Git invocation and stdout matcher without requiring Docker in CI.
+            def grade_fixture():
+                real_run = subprocess.run
+                def run(argv, **kwargs):
+                    if argv[0] != 'docker':
+                        return real_run(argv, **kwargs)
+                    inputs = Path(argv[argv.index('--volume') + 1].removesuffix(':/inputs:ro'))
+                    runner = inputs / 'grader/scripts/behavioral/hstack_grade_command.py'
+                    return real_run([sys.executable, '-I', str(runner), *check['argv']], cwd=inputs / 'product',
+                                    env=compare.git_env(), capture_output=True, text=True)
+                with mock.patch.object(compare, 'load_cases', return_value={'web-feature': {**case, 'checks': [check]}}), \
+                        mock.patch.object(compare, 'local_grader_image', return_value='fixture-image'), \
+                        mock.patch.object(subprocess, 'run', run):
+                    return compare.grade('web-feature', product)
+            (product / 'src/new.js').touch()
+            (product / 'tests/new.js').touch()
+            self.assertEqual(grade_fixture()['status'], 'passed')
+            extra = product / 'new file.txt'
+            extra.touch()
+            graded = grade_fixture()
+            self.assertEqual((graded['status'], graded['missed_regressions']), ('failed', [check['id']]))
+            self.assertIn('?? "new file.txt"', graded['checks'][0]['output'])
+            extra.unlink()
+            (product / 'spec.md').write_text('changed')
+            compare.git('commit', '-am', 'rewrite supplied file', cwd=product, env=compare.GIT_ENV)
+            self.assertEqual(grade_fixture()['status'], 'failed')
+
     def test_isolation_and_check_status(self):
         check = {'id': 'probe', 'role': 'fix', 'argv': ['python3', 'probe.py'], 'exit': 1, 'output': 'bad'}
         for actual, output, expected in [(1, 'bad', 'passed'), (1, 'other', 'failed'), (0, 'bad', 'failed'),
