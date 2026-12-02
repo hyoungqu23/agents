@@ -26,7 +26,11 @@ LOCKED_PLUGINS = sorted(
 # "the **prove-it-works** principle". test_skill_delegation.py reads neither.
 NAMED = re.compile(r'\*\*([a-z][a-z0-9-]*)\*\* (skill|principle)\b')
 ANCHOR = 'Read [the adapter](../../docs/adapter.md) first.'
+# The line sync inserts goes below the first line that has this link.
+LINK = '(../../docs/adapter.md)'
 LINE = 'Then read [the second adapter](../../docs/second.md).'
+# Upstream wording without the link.
+UNLINKED = '# Alpha\n\nRead the adapter first.\n\nUse the **beta** skill.\n'
 
 
 def unknown_skill_names(plugin):
@@ -70,7 +74,7 @@ class LockedPluginTests(unittest.TestCase):
 def git(repo, *args):
     subprocess.run(
         ['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com',
-         '-c', 'commit.gpgsign=false', *args],
+         '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', *args],
         check=True, capture_output=True)
 
 
@@ -97,7 +101,7 @@ class ImportFixture(unittest.TestCase):
         self.write(self.plugin / upstream_lock.LOCK_NAME, json.dumps({
             'commit': '', 'upstream_root': 'vendor/pack', 'skip': ['skills/gone/'],
             'relocate': {'agents/': 'upstream-agents/', 'README.md': 'UPSTREAM-README.md'},
-            'inject': {'after': ANCHOR, 'line': LINE},
+            'inject': {'anchor': LINK, 'line': LINE},
             'files': [{'path': 'README.md', 'status': 'local'}]}))
 
     def write(self, path, text):
@@ -193,6 +197,103 @@ class SyncTests(ImportFixture):
             f'# Alpha 2\n\n{ANCHOR}\n\n{LINE}\n')
         self.assertEqual(self.entries()['skills/beta/SKILL.md']['status'], 'injected')
         self.assertEqual(self.problems(), [])
+
+    def test_reworded_anchor_line_keeps_the_generated_line(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        reworded = ANCHOR.replace(' first.', ', first.')
+        self.write(self.pack / 'skills/alpha/SKILL.md',
+                   f'# Alpha\n\n{reworded}\n\nUse the **beta** skill.\n')
+        self.commit('second')
+        import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(self.entries()['skills/alpha/SKILL.md']['status'], 'injected')
+        self.assertEqual(
+            (self.plugin / 'skills/alpha/SKILL.md').read_text(),
+            f'# Alpha\n\n{reworded}\n\n{LINE}\n\nUse the **beta** skill.\n')
+        self.assertEqual(self.problems(), [])
+
+    def test_crlf_upstream_gets_the_generated_line_with_crlf(self):
+        self.write(self.pack / 'skills/alpha/SKILL.md',
+                   f'# Alpha\r\n\r\n  {ANCHOR}  \r\n\r\nUse the **beta** skill.\r\n')
+        self.commit('second')
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.assertEqual(self.entries()['skills/alpha/SKILL.md']['status'], 'injected')
+        self.assertEqual(
+            (self.plugin / 'skills/alpha/SKILL.md').read_bytes(),
+            f'# Alpha\r\n\r\n  {ANCHOR}  \r\n\r\n{LINE}\r\n\r\nUse the **beta** skill.\r\n'.encode())
+        self.assertEqual(self.problems(), [])
+
+    def test_text_right_below_the_anchor_is_kept_apart_from_the_generated_line(self):
+        self.write(self.pack / 'skills/alpha/SKILL.md', f'# Alpha\n\n{ANCHOR}\nUse the **beta** skill.\n')
+        self.commit('second')
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.assertEqual(
+            (self.plugin / 'skills/alpha/SKILL.md').read_text(),
+            f'# Alpha\n\n{ANCHOR}\n\n{LINE}\n\nUse the **beta** skill.\n')
+        self.assertEqual(self.problems(), [])
+
+    def test_anchor_ending_the_file_takes_the_file_line_ending_and_no_final_break(self):
+        for text, expected in (
+                (f'# Alpha\r\n\r\n{ANCHOR}', f'# Alpha\r\n\r\n{ANCHOR}\r\n\r\n{LINE}'),
+                (f'# Alpha\n\n{ANCHOR}', f'# Alpha\n\n{ANCHOR}\n\n{LINE}')):
+            with self.subTest(text=text):
+                self.write(self.pack / 'skills/alpha/SKILL.md', text)
+                self.commit(f'end with {text!r}')
+                import_upstream.sync(self.plugin, self.source, accept_new=True)
+                self.assertEqual(
+                    (self.plugin / 'skills/alpha/SKILL.md').read_bytes(), expected.encode())
+                self.assertEqual(self.problems(), [])
+
+    def test_injected_file_losing_the_anchor_upstream_stops_before_writing(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        target = self.plugin / 'skills/alpha/SKILL.md'
+        before = target.read_text()
+        lock = (self.plugin / upstream_lock.LOCK_NAME).read_text()
+        self.write(self.pack / 'skills/alpha/SKILL.md', UNLINKED)
+        self.write(self.pack / 'README.md', 'changed too\n')
+        self.commit('second')
+        with self.assertRaises(SystemExit) as stopped:
+            import_upstream.sync(self.plugin, self.source)
+        self.assertIn(f'skills/alpha/SKILL.md: upstream no longer has a line with {LINK}, '
+                      'so the generated line would be lost', str(stopped.exception))
+        self.assertEqual(target.read_text(), before)
+        self.assertEqual((self.plugin / 'UPSTREAM-README.md').read_text(), 'upstream readme\n')
+        self.assertEqual((self.plugin / upstream_lock.LOCK_NAME).read_text(), lock)
+        # Recording the file as verbatim first is how the line is dropped on purpose.
+        changed = import_upstream.read_lock(self.plugin)
+        for entry in changed['files']:
+            if entry.get('path') == 'skills/alpha/SKILL.md':
+                entry['status'] = 'verbatim'
+                del entry['applied_blob']
+        import_upstream.write_lock(self.plugin, changed)
+        import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(target.read_text(), UNLINKED)
+        self.assertEqual(self.problems(), [])
+
+    def test_merge_that_drops_the_generated_line_from_a_patched_file_stops_before_writing(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        target = self.plugin / 'skills/alpha/SKILL.md'
+        target.write_text(target.read_text().replace('**beta** skill', '**beta** skill here'))
+        import_upstream.mark_patched(self.plugin, 'skills/alpha/SKILL.md')
+        before = target.read_text()
+        lock = (self.plugin / upstream_lock.LOCK_NAME).read_text()
+        self.write(self.pack / 'skills/alpha/SKILL.md', UNLINKED)
+        self.commit('second')
+        with self.assertRaises(SystemExit) as stopped:
+            import_upstream.sync(self.plugin, self.source)
+        self.assertIn(f'skills/alpha/SKILL.md: upstream no longer has a line with {LINK}, '
+                      'so the merge would drop the generated line', str(stopped.exception))
+        self.assertEqual(target.read_text(), before)
+        self.assertEqual((self.plugin / upstream_lock.LOCK_NAME).read_text(), lock)
+
+    def test_unusable_inject_rule_stops_before_writing(self):
+        lock = import_upstream.read_lock(self.plugin)
+        for rule in ({'anchor': ' ', 'line': LINE}, {'after': ANCHOR, 'line': LINE}):
+            lock['inject'] = rule
+            import_upstream.write_lock(self.plugin, lock)
+            with self.subTest(rule=rule), self.assertRaises(SystemExit) as stopped:
+                import_upstream.sync(self.plugin, self.source, accept_new=True)
+            self.assertIn('inject: needs a non-empty anchor and line', str(stopped.exception))
+            self.assertFalse((self.plugin / 'skills').exists())
 
     def test_new_upstream_file_waits_for_a_person(self):
         import_upstream.sync(self.plugin, self.source, accept_new=True)
@@ -523,6 +624,65 @@ class CheckTests(ImportFixture):
         import_upstream.sync(self.plugin, self.source)
         self.assertEqual(self.problems(), [])
 
+    def record(self, path, text, status):
+        """Write an imported file and give it a lock entry that agrees with its bytes."""
+        target = self.plugin / path
+        target.write_bytes(text.encode())
+        key = 'upstream_blob' if status == 'verbatim' else 'applied_blob'
+        lock = import_upstream.read_lock(self.plugin)
+        for entry in lock['files']:
+            if entry.get('path') == path:
+                entry.pop('applied_blob', None)
+                entry.update({'status': status, key: import_upstream.blob_id(target.read_bytes())})
+        import_upstream.write_lock(self.plugin, lock)
+
+    def test_file_with_the_link_but_not_the_generated_line_fails(self):
+        # What a sync that missed the anchor leaves: the file listed as
+        # verbatim, or a patch that has lost the line.
+        reworded = ANCHOR.replace(' first.', ', first.')
+        for text, status, problem in (
+                (f'# Alpha\n\n{reworded}\n\nUse the **beta** skill.\n', 'verbatim',
+                 'has the anchor line, so sync would insert the generated line'),
+                (f'# Alpha\r\n\r\n{ANCHOR}\r\n\r\nUse the **beta** skill.\r\n', 'verbatim',
+                 'has the anchor line, so sync would insert the generated line'),
+                (f'# Alpha\n\n{ANCHOR}\n\nUse the **beta** skill.\n', 'patched',
+                 'has the anchor line but not the generated line')):
+            with self.subTest(status=status, text=text):
+                self.record('skills/alpha/SKILL.md', text, status)
+                self.assertEqual(self.problems(source=False), [f'skills/alpha/SKILL.md: {problem}'])
+
+    def test_injected_file_with_mixed_line_endings_fails(self):
+        # A CRLF upstream file that ends with the anchor and no line break.
+        upstream = f'# Alpha\r\n\r\n{ANCHOR}'.encode()
+        self.relock('skills/alpha/SKILL.md', upstream_blob=import_upstream.blob_id(upstream))
+        self.record('skills/alpha/SKILL.md', f'# Alpha\r\n\r\n{ANCHOR}\n\r\n{LINE}\r', 'injected')
+        self.assertEqual(self.problems(source=False), [
+            'skills/alpha/SKILL.md: the generated line does not follow the anchor line'])
+
+    def test_patched_file_keeping_an_old_generated_line_fails(self):
+        target = self.plugin / 'skills/alpha/SKILL.md'
+        target.write_text(target.read_text().replace('**beta** skill', '**beta** skill here'))
+        import_upstream.mark_patched(self.plugin, 'skills/alpha/SKILL.md')
+        lock = import_upstream.read_lock(self.plugin)
+        lock['inject']['line'] = 'Then read the renamed adapter.'
+        import_upstream.write_lock(self.plugin, lock)
+        problem = 'skills/alpha/SKILL.md: has the anchor line but not the generated line'
+        self.assertEqual(self.problems(source=False), [problem])
+        # The merge keeps the old line, so a sync does not clear it either.
+        self.write(self.pack / 'skills/alpha/SKILL.md',
+                   f'# Alpha 2\n\n{ANCHOR}\n\nUse the **beta** skill.\n')
+        self.commit('second')
+        report = import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(report['conflicts'], [])
+        self.assertIn(LINE, target.read_text())
+        self.assertEqual(self.problems(), [problem])
+
+    def test_unusable_inject_rule_fails(self):
+        lock = import_upstream.read_lock(self.plugin)
+        lock['inject'] = {'after': ANCHOR, 'line': LINE}
+        import_upstream.write_lock(self.plugin, lock)
+        self.assertIn('inject: needs a non-empty anchor and line', self.problems(source=False))
+
     def test_file_with_the_anchor_cannot_be_listed_verbatim(self):
         target = self.plugin / 'skills/alpha/SKILL.md'
         target.write_text(target.read_text().replace(f'\n{LINE}\n', ''))
@@ -744,6 +904,16 @@ class SyncPullRequestTests(ImportFixture):
         sys.path.insert(0, str(REPO_ROOT / 'scripts'))
         import check_release_notes
         self.assertIsNone(check_release_notes.check_notes('0.1.10', notes))
+
+    def test_upstream_dropping_the_anchor_prepares_no_release(self):
+        self.write(self.pack / 'skills/alpha/SKILL.md', UNLINKED)
+        self.commit('second')
+        before = {path: path.read_bytes() for path in self.repo.rglob('*') if path.is_file()}
+        with self.assertRaises(SystemExit) as stopped:
+            self.prepare()
+        self.assertIn('the generated line would be lost', str(stopped.exception))
+        self.assertEqual(
+            {path: path.read_bytes() for path in self.repo.rglob('*') if path.is_file()}, before)
 
     def test_a_release_that_cannot_finish_writes_nothing(self):
         self.write(self.pack / 'skills/beta/SKILL.md', '# Beta 2\n')

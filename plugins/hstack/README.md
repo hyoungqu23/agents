@@ -22,7 +22,7 @@ Files come from `harness/pstack/claude-code/` in `cursor/plugins`, the Claude Co
 | Status | Meaning |
 | --- | --- |
 | `verbatim` | Byte-for-byte the upstream file |
-| `injected` | The upstream file plus one generated line that points at [the Orca adapter](docs/harness/orca.md) |
+| `injected` | The upstream file plus one generated line that points at [the Orca adapter](docs/harness/orca.md), below the first line that links the Claude Code adapter |
 | `skipped` | Not imported |
 | `local` | Written in this repository |
 
@@ -60,6 +60,8 @@ python3 scripts/import_upstream.py check --plugin plugins/hstack --source <the s
 
 `sync` reads the checkout's `HEAD` commit, rewrites the imported files and inserts the generated line again. It reports upstream files the lock does not classify instead of importing them. To classify the files a sync pull request lists, first check the upstream checkout out at the commit in that pull request's lock, or files added upstream since then come in as well. To leave some out, add their paths to `skip` in the lock first, then run `sync --accept-new` once for the rest. In the other order the files meant to be left out are imported too.
 
+The generated line goes below the first line that contains `inject.anchor` from the lock, the link `(../../docs/harness/claude-code.md)`. A reworded sentence or CRLF line endings upstream do not lose it. When upstream drops that link from a file that has the line, `sync` writes nothing, so the weekly workflow fails at its sync step and opens no pull request. Fix it by hand in one pull request: change `inject.anchor` if upstream moved the link, or let the file go without the line by setting its status to `verbatim` and removing `applied_blob`. Then run `sync` and `check` as above.
+
 A file deleted upstream is reported and kept. Delete the file together with its entry in the lock, or keep it by removing `upstream`, `upstream_blob` and `applied_blob` from the entry and setting its `status` to `local`.
 
 Do not edit an imported file by hand without recording it: `check` fails when a file differs from the hash in the lock. When an upstream skill has to change to run here, edit it and record the patch:
@@ -68,4 +70,6 @@ Do not edit an imported file by hand without recording it: `check` fails when a 
 python3 scripts/import_upstream.py patch --plugin plugins/hstack --path skills/<name>/SKILL.md
 ```
 
-From then on `sync` merges upstream changes into that file instead of replacing it. A change it cannot merge is left with conflict markers, and `check` fails until they are resolved and the file is recorded with `patch` again. `sync` writes nothing when any patched file differs from what was recorded, so an edit made after `patch` has to be recorded or undone first.
+From then on `sync` merges upstream changes into that file instead of replacing it. A change it cannot merge is left with conflict markers, and `check` fails until they are resolved and the file is recorded with `patch` again. `sync` writes nothing when any patched file differs from what was recorded, so an edit made after `patch` has to be recorded or undone first. It also writes nothing when the merge would drop the generated line; remove the line and record the file with `patch` to drop it on purpose.
+
+`check` fails when an imported file links the Claude Code adapter but lacks the generated line. After a change to `inject.line`, that includes each patched file with the link, because the merge keeps the old line there. Replace it and record the file with `patch`.

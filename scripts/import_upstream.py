@@ -17,8 +17,10 @@ Header fields this script reads:
     upstream_root  the upstream folder that corresponds to the plugin folder
     skip           path prefixes under that folder that are not imported
     relocate       path prefixes under that folder and where they go instead
-    inject         {"after": line, "line": line}: every imported file that has
-                   the first line gets the second one as the next paragraph
+    inject         {"anchor": text, "line": line}: in every imported file, the
+                   first line that contains the anchor text gets the line as
+                   the next paragraph, with the file's own line ending. Lines
+                   are compared without surrounding whitespace or a CR
     version_file   a JSON file under that folder whose `version` is copied to
                    the lock's `version`
 
@@ -67,32 +69,86 @@ def placed(lock, relative):
     return relative
 
 
+def inject_rule(lock):
+    """The `inject` rule, or None when there is none or it lacks an anchor or a line."""
+    rule = lock.get('inject')
+    if isinstance(rule, dict) and all(
+            isinstance(rule.get(key), str) and rule[key].strip() for key in ('anchor', 'line')):
+        return rule
+    return None
+
+
+def inject_problems(lock):
+    """An `inject` rule sync cannot follow. An empty anchor would match every line."""
+    if lock.get('inject') is None or inject_rule(lock):
+        return []
+    return ['inject: needs a non-empty anchor and line']
+
+
+def text_lines(data):
+    return data.decode('utf-8', errors='surrogateescape').split('\n')
+
+
+def joined(lines):
+    return '\n'.join(lines).encode('utf-8', errors='surrogateescape')
+
+
+def anchor_index(lock, lines):
+    """Index of the first line that contains the inject anchor, or None."""
+    rule = inject_rule(lock)
+    if rule is None:
+        return None
+    return next((index for index, line in enumerate(lines) if rule['anchor'].strip() in line), None)
+
+
+def has_generated_line(lock, data):
+    """Whether a line of data reads as the generated line, ignoring surrounding whitespace."""
+    rule = inject_rule(lock)
+    return rule is not None and rule['line'].strip() in {line.strip() for line in text_lines(data)}
+
+
 def injected(lock, data):
     """The file's content with the generated line inserted, or None when it has no anchor."""
-    rule = lock.get('inject')
-    if not rule:
+    lines = text_lines(data)
+    index = anchor_index(lock, lines)
+    if index is None:
         return None
-    lines = data.decode('utf-8', errors='surrogateescape').split('\n')
-    if rule['after'] not in lines:
-        return None
-    index = lines.index(rule['after'])
-    lines[index + 1:index + 1] = ['', rule['line']]
-    return '\n'.join(lines).encode('utf-8', errors='surrogateescape')
+    line = inject_rule(lock)['line']
+    if index + 1 == len(lines):
+        # The anchor ends the file without a line break. It gets the ending the
+        # rest of the file uses, and the generated line ends the file the same way.
+        end = '\r' if '\r\n' in '\n'.join(lines) else ''
+        lines[index:] = [lines[index] + end, end, line]
+        return joined(lines)
+    # A CRLF file keeps CRLF.
+    end = '\r' if lines[index].endswith('\r') else ''
+    added = [end, line + end]
+    if lines[index + 1].strip():
+        # Text right below the anchor would run on from the generated line.
+        added.append(end)
+    lines[index + 1:index + 1] = added
+    return joined(lines)
 
 
 def without_injection(lock, data):
-    """Undo `injected`: the upstream content, or None when the line is not where sync puts it."""
-    rule = lock.get('inject')
-    if not rule:
-        return None
-    lines = data.decode('utf-8', errors='surrogateescape').split('\n')
-    if rule['after'] not in lines:
-        return None
-    index = lines.index(rule['after'])
-    if lines[index + 1:index + 3] != ['', rule['line']]:
-        return None
-    del lines[index + 1:index + 3]
-    return '\n'.join(lines).encode('utf-8', errors='surrogateescape')
+    """Undo `injected`: every upstream content that sync turns into data.
+
+    There can be two, because sync adds the blank line after the generated line
+    only when the anchor line had text right below it. There is none when the
+    line is not where sync puts it.
+    """
+    lines = text_lines(data)
+    index = anchor_index(lock, lines)
+    if index is None or [line.strip() for line in lines[index + 1:index + 3]] != [
+            '', inject_rule(lock)['line'].strip()]:
+        return []
+    kept = [lines[:index + 1] + lines[index + 3:], lines[:index + 1] + lines[index + 4:]]
+    if index + 3 == len(lines):
+        # The generated line ends the file, so the anchor may have ended it too,
+        # and sync gave the anchor its line break.
+        kept.append(lines[:index] + [lines[index].removesuffix('\r')])
+    candidates = dict.fromkeys(joined(rest) for rest in kept)
+    return [original for original in candidates if injected(lock, original) == data]
 
 
 def git_output(source, *args):
@@ -182,7 +238,10 @@ def sync(plugin, source, accept_new=False):
             raise SystemExit(
                 f"nothing was written: {root}{lock['version_file']} has no readable version")
     entries = [entry for entry in lock['files'] if not entry.get('upstream')]
+    if inject_problems(lock):
+        raise SystemExit('nothing was written:\n' + '\n'.join(inject_problems(lock)))
     refused = misplaced_skips(lock)
+    anchor = (inject_rule(lock) or {}).get('anchor')
     # Every patched file, including one upstream left alone or deleted: merging
     # would fold an edit nobody recorded into the patch, and moving the lock on
     # would leave a plugin that fails `check`.
@@ -227,6 +286,12 @@ def sync(plugin, source, accept_new=False):
                 if entry.get('upstream_blob') != blob:
                     content, conflicted = merged(
                         plugin, source, lock, entry, git_output(source, 'cat-file', 'blob', blob))
+                    if (has_generated_line(lock, target.read_bytes())
+                            and not has_generated_line(lock, content)):
+                        refused.append(
+                            f"{entry['path']}: upstream no longer has a line with {anchor}, so "
+                            'the merge would drop the generated line; change inject.anchor, or '
+                            'remove the line here and record the file with `patch` to drop it')
                 if conflicted:
                     report['conflicts'].append(entry['path'])
                 entry = {**entry, 'upstream_blob': blob, 'applied_blob': blob_id(content)}
@@ -237,11 +302,18 @@ def sync(plugin, source, accept_new=False):
             entries.append(entry)
             continue
 
-        entry = {'upstream': upstream, 'status': entry['status'], 'upstream_blob': blob}
+        previous = entry['status']
+        entry = {'upstream': upstream, 'status': previous, 'upstream_blob': blob}
         if entry['status'] != 'skipped':
             entry['path'] = placed(lock, relative)
             data = git_output(source, 'cat-file', 'blob', blob)
             content = injected(lock, data)
+            if content is None and previous == 'injected':
+                # Writing the file verbatim would drop the line without a trace.
+                refused.append(
+                    f"{entry['path']}: upstream no longer has a line with {anchor}, so the "
+                    'generated line would be lost; change inject.anchor, or set the status '
+                    'to verbatim and remove applied_blob to drop the line')
             entry['status'] = 'verbatim' if content is None else 'injected'
             if content is not None:
                 entry['applied_blob'] = blob_id(content)
@@ -339,7 +411,7 @@ def fetched(lock, directory):
 def check(plugin, source=None):
     """List what disagrees between the lock, the plugin folder and a checkout."""
     lock = read_lock(plugin)
-    problems = misplaced_skips(lock)
+    problems = misplaced_skips(lock) + inject_problems(lock)
     listed = set()
     for entry in lock['files']:
         status, path = entry.get('status'), entry.get('path')
@@ -377,11 +449,16 @@ def check(plugin, source=None):
             # The hash alone cannot vouch for an injected file: whoever edits
             # the file can update applied_blob. Taking the generated line back
             # out must give exactly the upstream content.
-            original = without_injection(lock, data)
-            if original is None:
+            originals = without_injection(lock, data)
+            if not originals:
                 problems.append(f'{path}: the generated line does not follow the anchor line')
-            elif blob_id(original) != entry.get('upstream_blob'):
+            elif entry.get('upstream_blob') not in map(blob_id, originals):
                 problems.append(f'{path}: differs from upstream by more than the generated line')
+        if (status == 'patched' and anchor_index(lock, text_lines(data)) is not None
+                and not has_generated_line(lock, data)):
+            # Also what a patch made before inject.line changed looks like: the
+            # merge keeps the old line.
+            problems.append(f'{path}: has the anchor line but not the generated line')
         if is_executable(target) != bool(entry.get('executable')):
             problems.append(f'{path}: executable bit does not match the lock')
 
