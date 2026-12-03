@@ -163,6 +163,16 @@ def link_problems(command, project):
     return problems
 
 
+def case_insensitive(folder):
+    """Whether the file system under folder treats names that differ only in case as one."""
+    probe = folder / 'case-probe'
+    probe.write_text('')
+    try:
+        return (folder / 'CASE-PROBE').exists()
+    finally:
+        probe.unlink()
+
+
 def panel(command, cwd, snapshot, seat=None, *, paths=(), base_branch=None, **settings):
     args = [sys.executable, str(PANEL), command]
     if seat is not None:
@@ -311,6 +321,25 @@ class PanelCommandTests(unittest.TestCase):
                 _, seat = seat_from_scope(self, top, top, run_dir, config=config)
                 self.assertEqual(files_in(seat), files_in(top))
                 self.assertEqual(git(seat, 'diff', '--name-only'), '', 'the seat left changes unstaged')
+
+    def test_an_untracked_file_saved_after_copy_does_not_change_the_snapshot(self):
+        top = new_repo(self.run_dir, {'tracked': 'base\n', '.gitattributes': '*.txt text eol=lf\n'})
+        note = top / 'draft note.txt'
+        note.write_bytes(b'first\r\n')
+        shim = self.run_dir / 'bin'
+        shim.mkdir()
+        wrapper = shim / 'git'
+        wrapper.write_text('#!/bin/sh\n'
+                           'case " $* " in *" add -f "*) echo second > "$LIVE_NOTE";; esac\n'
+                           f'exec "{shutil.which("git")}" "$@"\n')
+        wrapper.chmod(0o755)
+        snapshot = freeze_scope(self, top, self.run_dir, path=shim, variables={'LIVE_NOTE': str(note)})
+        self.assertEqual(note.read_bytes(), b'second\n')
+        self.assertEqual((snapshot / 'files' / note.name).read_bytes(), b'first\r\n')
+        seat, seeded = copy_into_seat(top, snapshot, self.run_dir)
+        self.assertEqual(seeded.returncode, 0, seeded.stderr)
+        self.assertEqual((seat / note.name).read_bytes(), b'first\r\n')
+        self.assertEqual(git(seat, 'show', ':' + note.name), 'first\n')
 
     def test_untracked_only_scope(self):
         top = new_repo(self.run_dir, {'a.txt': 'base\n'})
@@ -568,25 +597,323 @@ class PanelCommandTests(unittest.TestCase):
         self.assertEqual(files_in(top), before, 'Phase E changed the checkout')
 
     def test_failing_git_stops_the_block(self):
-        """A git command that fails on the left of a pipe would let its block go on without its output."""
-        for name, words in (('snapshot', ' ls-files -z '), ('changed', ' ls-files -z '),
-                            ('patch', ' --raw ')):
+        """A failing git command stops the step, which names the command instead of its arguments."""
+        for name, words, command in (('snapshot', ' ls-files -z ', 'ls-files'), ('changed', ' ls-files -z ', 'ls-files'),
+                                     ('patch', ' --raw ', 'diff')):
             with self.subTest(block=name), tempfile.TemporaryDirectory() as temp:
                 run_dir = Path(temp).resolve()
                 failing = git_that_fails(run_dir, words)
                 if name == 'snapshot':
                     top = new_repo(run_dir, SCOPE_FILES)
                     edit_scope(top)
-                    result = panel(name, top, run_dir / 'run scope', path=failing)
+                    snapshot = run_dir / 'run scope'
+                    result = panel(name, top, snapshot, path=failing)
                     self.assertNotEqual(result.returncode, 0, f'the snapshot went on past a failing git{words}')
-                    continue
-                top, snapshot, seat = self.candidate(run_dir)
-                before = files_in(top)
-                result = panel(name, top, snapshot, seat, path=failing)
-                self.assertNotEqual(result.returncode, 0, f'{name} went on past a failing git{words}')
-                self.assertEqual(files_in(top), before)
-                if name == 'changed':
-                    self.assertFalse((snapshot / 'a.index').exists(), 'Verify kept a partial index')
+                    self.assertFalse(snapshot.exists(), 'the failed snapshot left a folder a seat could read')
+                else:
+                    top, snapshot, seat = self.candidate(run_dir)
+                    before = files_in(top)
+                    result = panel(name, top, snapshot, seat, path=failing)
+                    self.assertNotEqual(result.returncode, 0, f'{name} went on past a failing git{words}')
+                    self.assertEqual(files_in(top), before)
+                    if name == 'changed':
+                        self.assertFalse((snapshot / 'a.index').exists(), 'Verify kept a partial index')
+                self.assertEqual(result.stderr.splitlines()[-1],
+                                 f'{name}: git {command} failed with exit status 1', result.stderr)
+
+    def test_seed_runs_again_after_a_repair(self):
+        """A seat fixed by hand after a failed copy is checked as it is, and recorded only when it matches."""
+        top = new_repo(self.run_dir, SCOPE_FILES)
+        edit_scope(top)
+        snapshot = freeze_scope(self, top, self.run_dir, **broken_patch(self.run_dir, 'loses b.txt'))
+        seat, result = copy_into_seat(top, snapshot, self.run_dir)
+        self.assertNotEqual(result.returncode, 0, 'the seat copy passed a patch that loses b.txt')
+        self.assertIn('differ from the snapshot: b.txt', result.stderr)
+        result = panel('seed', top, snapshot, seat)
+        self.assertNotEqual(result.returncode, 0, 'seed went on over a seat it could not copy into')
+        shutil.copy2(top / 'b.txt', seat / 'b.txt')
+        git(seat, 'add', 'b.txt')
+        (seat / 'b.txt').write_text('not what is staged\n')
+        result = panel('seed', top, snapshot, seat)
+        self.assertNotEqual(result.returncode, 0, 'seed recorded a file that differs from what is staged')
+        self.assertIn('differ from what is staged: b.txt', result.stderr)
+        self.assertFalse((snapshot / 'a.tree').exists())
+        shutil.copy2(top / 'b.txt', seat / 'b.txt')
+        (seat / 'leftover.txt').write_text('a note from the repair\n')
+        result = panel('seed', top, snapshot, seat)
+        self.assertNotEqual(result.returncode, 0, 'seed recorded a file the repair left behind')
+        self.assertIn('not in the snapshot: leftover.txt', result.stderr)
+        self.assertFalse((snapshot / 'a.tree').exists())
+        (seat / 'leftover.txt').unlink()
+        result = panel('seed', top, snapshot, seat)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(files_in(seat), files_in(top))
+        self.assertEqual((snapshot / 'a.tree').read_text(), git(seat, 'write-tree'))
+        result = panel('changed', top, snapshot, seat)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line for line in result.stdout.splitlines() if '\t' in line], [])
+
+    def test_seed_refuses_files_the_snapshot_lacks(self):
+        """Verify reports each file git add -A would stage as the worker's, so seed refuses a seat that already
+        holds one and names it. Ignored files stay, as Verify skips them too."""
+        for name, leave in (('dir/leftover.txt', 'untracked in the paths'), ('outside.txt', 'untracked outside the paths'),
+                            ('other.txt', 'edited outside the paths')):
+            with self.subTest(leave), tempfile.TemporaryDirectory() as temp:
+                run_dir = Path(temp).resolve()
+                top = new_repo(run_dir, {'.gitignore': '*.local\n', 'dir/a.txt': 'a\n', 'other.txt': 'other\n'})
+                (top / 'dir/a.txt').write_text('scope\n')
+                snapshot = freeze_scope(self, top, run_dir, 'dir')
+                seat = run_dir / 'seat a'
+                git(top, 'worktree', 'add', '-q', '--detach', str(seat), (snapshot / 'head').read_text().strip())
+                (seat / 'setup.local').write_text('left by a setup step\n')
+                (seat / name).write_text('left\n')
+                result = panel('seed', top, snapshot, seat)
+                self.assertNotEqual(result.returncode, 0, f'seed recorded a seat with a file {leave}')
+                self.assertTrue(result.stderr.rstrip().endswith(f': {name}'), result.stderr)
+                self.assertFalse((snapshot / 'a.tree').exists())
+                if name == 'other.txt':
+                    git(seat, 'checkout', '--', name)
+                else:
+                    (seat / name).unlink()
+                result = panel('seed', top, snapshot, seat)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = panel('changed', top, snapshot, seat)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual([line for line in result.stdout.splitlines() if '\t' in line], [])
+
+    def test_seed_refuses_changes_staged_outside_the_paths(self):
+        """The saved tree is what Verify and Phase E compare with, so a change staged outside the paths
+        would be in it, unseen by both. seed refuses it, on the first copy and when run again."""
+        cases = (('edited', 'other.txt', lambda seat: ((seat / 'other.txt').write_text('edited\n'), git(seat, 'add', 'other.txt'))),
+                 ('deleted, as a rename into the paths would look', 'other.txt', lambda seat: git(seat, 'rm', '-q', 'other.txt')),
+                 ('added', 'extra.txt', lambda seat: ((seat / 'extra.txt').write_text('extra\n'), git(seat, 'add', 'extra.txt'))))
+        for how, name, stage in cases:
+            with self.subTest(how), tempfile.TemporaryDirectory() as temp:
+                run_dir = Path(temp).resolve()
+                top = new_repo(run_dir, {'dir/a.txt': 'a\n', 'other.txt': 'other\n'})
+                (top / 'dir/a.txt').write_text('scope\n')
+                (top / 'dir/new.txt').write_text('other\n')
+                snapshot = freeze_scope(self, top, run_dir, 'dir')
+                seat = run_dir / 'seat a'
+                git(top, 'worktree', 'add', '-q', '--detach', str(seat), (snapshot / 'head').read_text().strip())
+                stage(seat)
+                result = panel('seed', top, snapshot, seat)
+                self.assertNotEqual(result.returncode, 0, f'seed saved a tree with a file {how} outside the paths')
+                self.assertTrue(result.stderr.rstrip().endswith(f'outside the snapshot paths: {name}'), result.stderr)
+                self.assertFalse((snapshot / 'a.tree').exists())
+                git(seat, 'reset', '-q', 'HEAD', '--', name)
+                if name == 'extra.txt':
+                    (seat / name).unlink()
+                else:
+                    git(seat, 'checkout', '--', name)
+                result = panel('seed', top, snapshot, seat)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(git(seat, 'diff', '--name-only', 'HEAD', (snapshot / 'a.tree').read_text().strip()),
+                                 'dir/a.txt\ndir/new.txt\n')
+
+    def test_seed_refuses_a_link_in_a_copy_destination_parent(self):
+        top = new_repo(self.run_dir, {'tracked.txt': 'base\n'})
+        (top / 'notes').mkdir()
+        (top / 'notes/new.txt').write_text('note\n')
+        snapshot = freeze_scope(self, top, self.run_dir)
+        seat = self.run_dir / 'seat'
+        git(top, 'worktree', 'add', '-q', '--detach', str(seat), 'HEAD')
+        (seat / 'other').mkdir()
+        (seat / 'notes').symlink_to('other', target_is_directory=True)
+        result = panel('seed', top, snapshot, seat)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('notes/new.txt', result.stderr)
+        self.assertEqual(list((seat / 'other').iterdir()), [])
+        self.assertFalse((snapshot / 'a.tree').exists())
+
+    def test_assume_unchanged_files_are_read_from_disk(self):
+        top = new_repo(self.run_dir, {'notes.txt': 'original\n'})
+        git(top, 'config', 'core.ignoreStat', 'true')
+        coordinator = self.run_dir / 'coordinator'
+        git(top, 'worktree', 'add', '-q', '--detach', str(coordinator), 'HEAD')
+        (coordinator / 'notes.txt').write_text('before the review\n')
+        snapshot = freeze_scope(self, coordinator, self.run_dir)
+        seat, result = copy_into_seat(coordinator, snapshot, self.run_dir)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((seat / 'notes.txt').read_text(), 'before the review\n')
+        self.assertTrue(git(coordinator, 'ls-files', '-v').startswith('h '))
+
+        git(seat, 'update-index', '--assume-unchanged', 'notes.txt')
+        (seat / 'notes.txt').write_text('after the review\n')
+        result = panel('changed', coordinator, snapshot, seat)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('M\tnotes.txt', result.stdout)
+        self.assertTrue(git(seat, 'ls-files', '-v').startswith('h '))
+
+        # A repaired seat with the right index but different bytes must still be refused.
+        (snapshot / 'a.tree').unlink()
+        result = panel('seed', coordinator, snapshot, seat)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('seat files differ from what is staged: notes.txt', result.stderr)
+        self.assertFalse((snapshot / 'a.tree').exists())
+
+    def test_mixed_scope_retries_after_the_tracked_patch_was_applied(self):
+        top = new_repo(self.run_dir, {'a.txt': 'base\n'})
+        (top / 'a.txt').write_text('tracked change\n')
+        (top / 'notes.txt').write_text('untracked change\n')
+        snapshot = freeze_scope(self, top, self.run_dir)
+        seat, result = copy_into_seat(top, snapshot, self.run_dir, path=git_that_fails(self.run_dir, ' add -f '))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(git(seat, 'show', ':a.txt'), 'tracked change\n')
+        self.assertFalse((snapshot / 'a.tree').exists())
+        # A failed retry must preserve a file edited while the copy was being repaired.
+        note = seat / 'notes.txt'
+        note.write_text('local repair edit\n')
+        retry = panel('seed', top, snapshot, seat)
+        self.assertNotEqual(retry.returncode, 0)
+        self.assertIn('notes.txt', retry.stderr)
+        self.assertEqual(note.read_text(), 'local repair edit\n')
+        self.assertFalse((snapshot / 'a.tree').exists())
+        note.write_bytes((top / 'notes.txt').read_bytes())
+        retry = panel('seed', top, snapshot, seat)
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(files_in(seat), files_in(top))
+        self.assertEqual((snapshot / 'a.tree').read_text(), git(seat, 'write-tree'))
+
+    def test_recreated_path_after_a_staged_deletion_reaches_the_seat(self):
+        top = new_repo(self.run_dir, {'a.txt': 'original\n'})
+        git(top, 'rm', 'a.txt')
+        (top / 'a.txt').write_text('replacement\n')
+        _, seat = seat_from_scope(self, top, top, self.run_dir)
+        self.assertEqual(git(seat, 'show', ':a.txt'), 'replacement\n')
+        self.assertEqual((seat / 'a.txt').read_text(), 'replacement\n')
+
+    def test_a_letter_only_verifies_and_applies_its_own_worktree(self):
+        top = new_repo(self.run_dir, {'a.txt': 'original\n'})
+        snapshot, a = seat_from_scope(self, top, top, self.run_dir)
+        b = self.run_dir / 'seat b'
+        git(top, 'worktree', 'add', '-q', '--detach', str(b), 'HEAD')
+        seeded = subprocess.run([sys.executable, str(PANEL), 'seed', 'b', '--snapshot', str(snapshot),
+                                 '--worktree', str(b)], env=environment(), capture_output=True, text=True)
+        self.assertEqual(seeded.returncode, 0, seeded.stderr)
+        (a / 'a.txt').write_text('A\n')
+        (b / 'a.txt').write_text('B\n')
+        self.assertEqual(panel('changed', top, snapshot, a).returncode, 0)
+        index = (snapshot / 'a.index').read_bytes()
+        for operation in ('changed', 'patch'):
+            wrong = panel(operation, top, snapshot, b)
+            self.assertNotEqual(wrong.returncode, 0)
+            self.assertEqual((snapshot / 'a.index').read_bytes(), index)
+            self.assertEqual((top / 'a.txt').read_text(), 'original\n')
+        self.assertEqual(panel('patch', top, snapshot, a).returncode, 0)
+        self.assertEqual((top / 'a.txt').read_text(), 'A\n')
+        # Reusing A's old path for B must not give B ownership of A's letter.
+        index = (snapshot / 'a.index').read_bytes()
+        git(top, 'worktree', 'move', str(a), str(self.run_dir / 'moved-a'))
+        git(top, 'worktree', 'move', str(b), str(a))
+        self.assertNotEqual(panel('changed', top, snapshot, a).returncode, 0)
+        self.assertEqual((snapshot / 'a.index').read_bytes(), index)
+
+    def test_verified_unchanged_candidate_is_a_successful_noop(self):
+        top = new_repo(self.run_dir, {'a.txt': 'base\n'})
+        snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
+        result = panel('changed', top, snapshot, seat)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = panel('patch', top, snapshot, seat)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(top, 'status', '--porcelain'), '')
+
+    def test_seed_runs_again_after_a_failed_add(self):
+        """A retry stages the untracked files a failed attempt left in place, links included."""
+        top = new_repo(self.run_dir, {'a.txt': 'base\n'})
+        (top / 'new.txt').write_text('new\n')
+        (top / 'link').symlink_to('a.txt')
+        snapshot = freeze_scope(self, top, self.run_dir)
+        seat, result = copy_into_seat(top, snapshot, self.run_dir, path=git_that_fails(self.run_dir, ' add -f '))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((seat / 'link').is_symlink())
+        result = panel('seed', top, snapshot, seat)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(files_in(seat), files_in(top))
+
+    def test_seed_refuses_a_seat_at_another_commit(self):
+        """A seat at another commit can pass the check under the paths and still run other code."""
+        top = new_repo(self.run_dir, {'dir/file': 'base\n', 'other.txt': 'first\n'})
+        first = git(top, 'rev-parse', 'HEAD').strip()
+        (top / 'other.txt').write_text('second\n')
+        git(top, 'commit', '-q', '-am', 'second')
+        (top / 'dir/file').write_text('scope\n')
+        snapshot = freeze_scope(self, top, self.run_dir, 'dir')
+        seat = self.run_dir / 'seat a'
+        git(top, 'worktree', 'add', '-q', '--detach', str(seat), first)
+        result = panel('seed', top, snapshot, seat)
+        self.assertNotEqual(result.returncode, 0, 'seed copied the scope onto another commit')
+        self.assertFalse((snapshot / 'a.tree').exists())
+        self.assertEqual(git(seat, 'status', '--porcelain'), '')
+
+    def test_seed_refuses_a_seeded_seat(self):
+        """Seeding again would move the time Verify lists newer files from."""
+        top = new_repo(self.run_dir, {'a.txt': 'base\n'})
+        (top / 'a.txt').write_text('scope\n')
+        snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
+        tree = snapshot / 'a.tree'
+        os.utime(tree, (1, 1))
+        result = panel('seed', top, snapshot, seat)
+        self.assertNotEqual(result.returncode, 0, 'seed recorded a seat twice')
+        self.assertEqual(tree.stat().st_mtime, 1)
+
+    def test_snapshot_folder_inside_the_checkout(self):
+        """A snapshot folder Git would list is refused before anything is written; an ignored one is fine."""
+        top = new_repo(self.run_dir, {'.gitignore': '*.scope/\n', 'a.txt': 'base\n', 'b.txt': 'base\n'})
+        (top / 'a.txt').write_text('scope\n')
+        status = git(top, 'status', '--porcelain', '--untracked-files=all')
+        for paths in (['.'], ['b.txt']):
+            with self.subTest(paths=paths):
+                result = panel('snapshot', top, top / 'runs/r1-scope', paths=paths)
+                self.assertNotEqual(result.returncode, 0, 'the snapshot went into the checkout')
+                self.assertIn('inside the checkout', result.stderr)
+                self.assertFalse((top / 'runs').exists(), 'the refused snapshot left files in the checkout')
+        result = panel('snapshot', top, top / 'runs/r1.scope', paths=['.'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(top, 'status', '--porcelain', '--untracked-files=all'), status)
+
+    def test_patch_from_a_subfolder(self):
+        """Phase E applies from the top of the checkout, so a change outside the current folder arrives."""
+        top = new_repo(self.run_dir, {'sub/x.txt': 'x\n', 'other.txt': 'other\n'})
+        snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
+        (seat / 'other.txt').write_text('candidate\n')
+        (seat / 'sub/x.txt').write_text('candidate x\n')
+        result = panel('changed', top, snapshot, seat)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = panel('patch', top / 'sub', snapshot, seat)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(files_in(top), files_in(seat))
+
+    def test_untracked_repository_stops_the_snapshot(self):
+        """A seat cannot get an untracked folder that is a repository of its own, so the snapshot says so."""
+        top = new_repo(self.run_dir, {'a.txt': 'base\n'})
+        new_repo(top / 'inner', {'x.txt': 'x\n'})
+        snapshot = self.run_dir / 'run scope'
+        result = panel('snapshot', top, snapshot, paths=['.'])
+        self.assertNotEqual(result.returncode, 0, 'the snapshot took a repository a seat cannot get')
+        self.assertIn('inner/repo/ is an untracked Git repository', result.stderr)
+        self.assertFalse(snapshot.exists())
+
+    def test_link_to_a_missing_file_reaches_the_seat(self):
+        top = new_repo(self.run_dir, {'a.txt': 'base\n'})
+        (top / 'dead').symlink_to('missing')
+        _, seat = seat_from_scope(self, top, top, self.run_dir)
+        self.assertEqual(os.readlink(seat / 'dead'), 'missing')
+        self.assertEqual(git(seat, 'ls-files', '-s', 'dead').split()[0], '120000')
+
+    def test_case_only_rename_names_its_cause(self):
+        top = new_repo(self.run_dir, {'Readme.txt': 'read\n'})
+        git(top, 'mv', 'Readme.txt', 'README.txt')
+        snapshot = freeze_scope(self, top, self.run_dir)
+        seat, result = copy_into_seat(top, snapshot, self.run_dir)
+        if not case_insensitive(self.run_dir):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr.splitlines()[-1],
+                         'seed: git apply failed with exit status 1: Readme.txt -> README.txt changes only '
+                         'letter case, which a case-insensitive file system cannot apply')
+        self.assertFalse((snapshot / 'a.tree').exists())
 
 
 if __name__ == '__main__':

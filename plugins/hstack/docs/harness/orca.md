@@ -342,13 +342,13 @@ Each seat works in its own worktree, which you create before the start so the wo
 Freeze the scope once, before the first seat, so every seat starts from the same code even when a seat waits for a free slot. For `interrogate` the scope is the changes under review. For `arena` it is your checkout as it is, `<paths>` is `.`, and the base is the saved commit, so each candidate starts from your uncommitted work too.
 
 1. Write `<paths>` relative to the top of your checkout: for `interrogate`, the paths the user named, each prefixed with `git rev-parse --show-prefix` when you are in a subfolder, or `.` when the scope is the whole branch. Use the same `<paths>` in the spec.
-2. Freeze the scope under the run record's absolute path without `.json`, followed by `-scope`. Use a new directory outside the checkout. Pass each top-relative pathspec as a separate quoted argument after `--`, or use `.` for the whole checkout. For a branch review, add `--base-branch "<base branch>"` before `--` to record its merge base. Otherwise the base is the current commit. The command prints the saved HEAD.
+2. Freeze the scope under the run record's absolute path without `.json`, followed by `-scope`. Use a new directory outside the checkout. Pass each top-relative pathspec as a separate quoted argument after `--`, or use `.` for the whole checkout. For a branch review, add `--base-branch "<base branch>"` before `--` to record its merge base. Otherwise the base is the current commit. The snapshot reads tracked files from disk, including files Git marks assume-unchanged. It reads through a private index and preserves the checkout's flags. The command prints the saved HEAD.
 
    ```sh
    python3 "<hstack>/scripts/hstack_panel.py" snapshot --snapshot "<snapshot>" -- "<path>"
    ```
 
-   If the snapshot fails, report the command and error and stop before starting a seat.
+   If the snapshot fails, report the command and error and stop before starting a seat. It refuses a directory inside the checkout that Git does not ignore, and an untracked folder in the scope that is a Git repository of its own. A failed snapshot removes the directory it created.
 
 Then, for each seat:
 
@@ -359,13 +359,13 @@ Then, for each seat:
    orca worktree create --environment local --name "<name>" --base-branch "<saved HEAD>" --parent-worktree current --json
    ```
 
-3. Stage the frozen scope in the fresh worktree. The command checks the staged paths, file modes and Git object IDs against the snapshot, including when the only changes are untracked. It saves the seat's starting tree after the comparison succeeds.
+3. Stage the frozen scope in the fresh worktree. The command checks the staged paths, file modes and Git object IDs against the snapshot, including when the only changes are untracked. After the comparison succeeds, it records the starting tree and binds the seat letter to that worktree. Use that same worktree for `changed` and `patch`. A seat seeded before this binding was recorded needs a fresh snapshot and seed. It refuses a worktree at another commit, a seat it already seeded, and a worktree that holds an unstaged edit or an untracked file the snapshot lacks, because Verify would report those as the worker's. It also refuses a change staged outside the paths, which would enter the saved tree unseen by Verify and Phase E. Ignored files may stay.
 
    ```sh
    python3 "<hstack>/scripts/hstack_panel.py" seed "<letter>" --snapshot "<snapshot>" --worktree "<worktree>"
    ```
 
-   If the copy fails, report the error. Repair and verify the copy before starting that seat, or count it as a dropout.
+   A copy refuses a symbolic link in a destination file's parent directories. If the copy fails, report the error. To repair the seat, fix the paths the error names in its worktree, stage them, and run the same command again. It then checks the worktree as it is, with the same checks, and saves the tree only when they pass. Otherwise count the seat as a dropout. Do not start a seat until the command succeeds. A rename that changes only letter case fails on a case-insensitive file system, and the error names it.
 
 4. Start the seat in it with `--worktree path:<worktree>`.
 

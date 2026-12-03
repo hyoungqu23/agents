@@ -2,6 +2,7 @@
 """Freeze, seed, inspect and apply an hstack panel's Git changes."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -18,70 +19,188 @@ SEED_APPLY = ('--index', '--allow-empty', '--whitespace=nowarn')
 PATCH_APPLY = ('--whitespace=nowarn',)
 
 
-def git(repo, *args, index=None, data=None, stdout=subprocess.PIPE):
+def git_env(index=None):
     env = os.environ.copy()
     for key in ('GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX'):
         env.pop(key, None)
     if index is not None:
         env['GIT_INDEX_FILE'] = os.fspath(index)
-    return subprocess.run(['git', '-C', repo, *args], env=env, input=data,
-                          stdout=stdout, check=True).stdout
+    return env
+
+
+def git(repo, *args, index=None, data=None, stdout=subprocess.PIPE):
+    options = ['-c', 'core.ignoreStat=false'] if index is not None else []
+    result = subprocess.run(['git', '-C', repo, *options, *args], env=git_env(index), input=data, stdout=stdout)
+    if result.returncode:
+        # Git has printed its own error above. Name the command without its arguments.
+        command = next(arg for arg in args if not str(arg).startswith('-'))
+        raise ValueError(f'git {command} failed with exit status {result.returncode}')
+    return result.stdout
+
+
+def line(output):
+    """Git's one-line output without its newline."""
+    return output[:-1] if output.endswith(b'\n') else output
+
+
+def names(listing):
+    """The entries of a NUL-separated Git listing."""
+    return [name for name in listing.split(b'\0') if name]
 
 
 def repo_root(cwd):
-    return Path(os.fsdecode(git(cwd, 'rev-parse', '--show-toplevel').removesuffix(b'\n')))
+    return Path(os.fsdecode(line(git(cwd, 'rev-parse', '--show-toplevel'))))
 
 
 def copy_index(repo, target):
     src = git(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'index')
     # The index timestamp lets Git detect same-size edits made as it wrote the index.
-    shutil.copy2(os.fsdecode(src.removesuffix(b'\n')), target)
+    shutil.copy2(os.fsdecode(line(src)), target)
+    # Refresh only the private copy. A lowercase ls-files tag marks an
+    # assume-unchanged entry; leave sparse checkout's skip-worktree bit alone.
+    flags = names(git(repo, 'ls-files', '-v', '-z', index=target))
+    assumed = [entry[2:] for entry in flags if entry[:1].islower()]
+    if assumed:
+        git(repo, 'update-index', '--no-assume-unchanged', '-z', '--stdin',
+            index=target, data=b'\0'.join(assumed) + b'\0')
 
 
 def stage_tracked(repo, index, paths):
-    names = git(repo, 'ls-files', '-z', '--', *paths, index=index)
+    listed = git(repo, 'ls-files', '-z', '--', *paths, index=index)
     git(repo, 'update-index', '-z', '--add', '--remove', '--ignore-skip-worktree-entries',
-        '--stdin', data=names, index=index)
+        '--stdin', data=listed, index=index)
 
 
-def add_untracked(repo, manifest, index=None):
-    git(repo, '--literal-pathspecs', 'add', '-f', f'--pathspec-from-file={manifest}',
+def add_untracked(repo, manifest, index=None, *, work_tree=None):
+    location = [f'--work-tree={work_tree}'] if work_tree is not None else []
+    git(repo, *location, '--literal-pathspecs', 'add', '-f', f'--pathspec-from-file={manifest}',
         '--pathspec-file-nul', index=index)
 
 
-def copy_untracked(src, dst, manifest):
-    subprocess.run(['rsync', '-a', '--from0', f'--files-from={manifest}', '--',
-                    str(src) + '/', str(dst) + '/'], check=True)
+@contextmanager
+def destination_parent(root, name):
+    """Hold the actual destination directory through the copy, including on a retry."""
+    parts = name.split(b'/')
+    if any(part in (b'', b'.', b'..') or part.lower() == b'.git' for part in parts):
+        raise ValueError(f'invalid untracked path: {os.fsdecode(name)}')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(root, flags)
+    try:
+        for part in parts[:-1]:
+            try:
+                os.mkdir(part, dir_fd=parent)
+            except FileExistsError:
+                pass
+            try:
+                child = os.open(part, flags, dir_fd=parent)
+            except OSError as error:
+                raise ValueError(f'cannot copy {os.fsdecode(name)}: {error}') from error
+            os.close(parent)
+            parent = child
+        yield parent, parts[-1]
+    finally:
+        os.close(parent)
+
+
+def copy_untracked(src, dst, listing, *, keep_existing=False):
+    """Copy each listed file or link without following links in the destination."""
+    for name in names(listing):
+        source = os.path.join(os.fsencode(src), name)
+        with destination_parent(dst, name) as (parent, leaf):
+            if keep_existing:
+                # On a retry, keep the seat's bytes. The index comparison below
+                # will reject a different file, link target or executable bit.
+                try:
+                    os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    continue
+            if os.path.islink(source):
+                os.symlink(os.readlink(source), leaf, dir_fd=parent)
+            else:
+                with open(source, 'rb') as original:
+                    info = os.fstat(original.fileno())
+                    fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+                    with os.fdopen(fd, 'wb') as copied:
+                        shutil.copyfileobj(original, copied)
+                        copied.flush()
+                        os.fchmod(fd, info.st_mode & 0o777)
+                        os.utime(fd, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
+def check_outside(repo, snap):
+    """Refuse a snapshot folder that would show up in the checkout as untracked files."""
+    try:
+        relative = snap.relative_to(repo)
+    except ValueError:
+        return
+    if relative.parts[:1] == ('.git',):
+        return
+    # A trailing slash lets check-ignore match folder patterns on a folder that does not exist yet.
+    ignored = subprocess.run(['git', '-C', repo, 'check-ignore', '-q', '--', f'{relative}/'], env=git_env())
+    if ignored.returncode == 1:
+        raise ValueError('the snapshot folder is inside the checkout and Git does not ignore it; '
+                         'use a folder outside the checkout')
+    if ignored.returncode:
+        raise ValueError(f'git check-ignore failed with exit status {ignored.returncode}')
 
 
 def snapshot(args):
     repo = repo_root(Path.cwd())
     snap = args.snapshot
     paths = args.paths or ['.']
-    # Reserve the name exclusively. A failed snapshot cannot be seeded without scope.files.
-    snap.mkdir(parents=True)
-    (snap / 'files').mkdir()
+    check_outside(repo, snap)
     head = git(repo, 'rev-parse', 'HEAD')
-    (snap / 'head').write_bytes(head)
-    base = git(repo, 'merge-base', args.base_branch, head.strip()) if args.base_branch else head
-    (snap / 'base').write_bytes(base)
-    (snap / 'paths.json').write_text(json.dumps(paths), encoding='utf-8')
-    with (snap / 'tracked.patch').open('wb') as patch_file:
-        git(repo, 'diff', *PATCH_OPTIONS, head.strip(), '--', *paths, stdout=patch_file)
-    manifest = snap / 'untracked'
-    names = git(repo, 'ls-files', '--others', '--exclude-standard', '-z', '--', *paths)
-    if snap.is_relative_to(repo):
-        prefix = os.fsencode(snap.relative_to(repo)) + b'/'
-        if any(name.startswith(prefix) for name in names.split(b'\0')):
-            raise ValueError('the snapshot directory is part of the scope; use a directory outside it')
-    manifest.write_bytes(names)
-    copy_untracked(repo, snap / 'files', manifest)
-    index = snap / 'scope.index'
-    copy_index(repo, index)
-    stage_tracked(repo, index, paths)
-    add_untracked(repo, manifest, index)
-    (snap / 'scope.files').write_bytes(git(repo, 'ls-files', '-s', '-z', '--', *paths, index=index))
-    print(os.fsdecode(head).strip())
+    base = git(repo, 'merge-base', args.base_branch, line(head)) if args.base_branch else head
+    untracked = git(repo, 'ls-files', '--others', '--exclude-standard', '-z', '--', *paths)
+    # Git lists an untracked folder that is a repository of its own by the folder's name alone.
+    repos = [os.fsdecode(name) for name in names(untracked) if name.endswith(b'/')]
+    if repos:
+        raise ValueError(f'{repos[0]} is an untracked Git repository, which a seat cannot get; '
+                         'commit it, ignore it or leave it out of the paths')
+    # Reserve the name exclusively, and remove it when the snapshot fails, so no seat reads half of one.
+    snap.mkdir(parents=True)
+    try:
+        (snap / 'files').mkdir()
+        (snap / 'head').write_bytes(head)
+        (snap / 'base').write_bytes(base)
+        (snap / 'paths.json').write_text(json.dumps(paths), encoding='utf-8')
+        index = snap / 'scope.index'
+        copy_index(repo, index)
+        stage_tracked(repo, index, paths)
+        with (snap / 'tracked.patch').open('wb') as patch_file:
+            git(repo, 'diff', '--cached', *PATCH_OPTIONS, line(head), '--', *paths, index=index, stdout=patch_file)
+        manifest = snap / 'untracked'
+        manifest.write_bytes(untracked)
+        copy_untracked(repo, snap / 'files', untracked)
+        # Index the frozen bytes, even if an editor has already saved another revision.
+        add_untracked(repo, manifest, index, work_tree=snap / 'files')
+        (snap / 'scope.files').write_bytes(git(repo, 'ls-files', '-s', '-z', '--', *paths, index=index))
+    except BaseException:
+        shutil.rmtree(snap, ignore_errors=True)
+        raise
+    print(os.fsdecode(line(head)))
+
+
+def entries(listing):
+    """Each path of an ls-files -s -z listing, with its mode, object and stage."""
+    return dict(entry.split(b'\t', 1)[::-1] for entry in names(listing))
+
+
+def listed(prefix, paths):
+    shown = ', '.join(os.fsdecode(path) for path in paths[:5])
+    more = f' and {len(paths) - 5} more' if len(paths) > 5 else ''
+    return f'{prefix}: {shown}{more}'
+
+
+def case_renames(seat, paths, expected):
+    """Paths at the seat's HEAD that the snapshot renames by letter case only."""
+    before = set(names(git(seat, 'ls-files', '-z', '--', *paths)))
+    after = set(entries(expected))
+    gone = {os.fsdecode(path).casefold(): path for path in before - after}
+    return [(gone[os.fsdecode(path).casefold()], path) for path in sorted(after - before)
+            if os.fsdecode(path).casefold() in gone]
 
 
 def seed(args):
@@ -96,13 +215,90 @@ def seed(args):
     tree = snap / f'{args.letter}.tree'
     if tree.exists():
         raise ValueError(f'seat already seeded: {tree}')
-    git(seat, 'apply', *SEED_APPLY, snap / 'tracked.patch')
-    manifest = snap / 'untracked'
-    copy_untracked(snap / 'files', seat, manifest)
-    add_untracked(seat, manifest)
-    if git(seat, 'ls-files', '-s', '-z', '--', *paths) != expected:
-        raise ValueError('staged seat files differ from the snapshot')
-    tree.write_bytes(git(seat, 'write-tree'))
+    # A seat fixed by hand after a failed copy already holds the scope, so it is checked as it is.
+    staged = git(seat, 'ls-files', '-s', '-z', '--', *paths)
+    if staged != expected:
+        manifest = snap / 'untracked'
+        untracked = manifest.read_bytes()
+        copied_names = set(names(untracked))
+        have, want = entries(staged), entries(expected)
+        # A previous attempt may already have applied the tracked patch before
+        # it failed copying or staging the untracked files.
+        tracked_paths = (have.keys() | want.keys()) - copied_names
+        # A staged deletion may also be present as a new, untracked file on disk.
+        # Remove the HEAD version with the patch before copying its replacement.
+        overlap = have.keys() & copied_names
+        if overlap:
+            additions = git(seat, 'diff', '--cached', '--no-renames', '--diff-filter=A',
+                            '--name-only', '-z', 'HEAD', '--', *paths)
+            tracked_paths.update(overlap - set(names(additions)))
+        if any(have.get(path) != want.get(path) for path in tracked_paths):
+            try:
+                git(seat, 'apply', *SEED_APPLY, snap / 'tracked.patch')
+            except ValueError as error:
+                renames = case_renames(seat, paths, expected)
+                if not renames:
+                    raise
+                old, new = (os.fsdecode(path) for path in renames[0])
+                raise ValueError(f'{error}: {old} -> {new} changes only letter case, '
+                                 'which a case-insensitive file system cannot apply') from None
+        copy_untracked(snap / 'files', seat, untracked, keep_existing=True)
+        add_untracked(seat, manifest)
+        staged = git(seat, 'ls-files', '-s', '-z', '--', *paths)
+        if staged != expected:
+            have, want = entries(staged), entries(expected)
+            differ = sorted(path for path in have.keys() | want.keys() if have.get(path) != want.get(path))
+            raise ValueError(listed('staged seat files differ from the snapshot', differ))
+    # Verify and Phase E compare with the tree saved here, so outside the paths it must be HEAD's.
+    # --no-renames keeps a staged deletion outside the paths from passing as a rename into them.
+    listing = ('diff', '--cached', '--no-ext-diff', '--no-color', '--no-renames', '--ignore-submodules=dirty',
+               '--name-only', '-z', 'HEAD')
+    outside = sorted(set(names(git(seat, *listing))) - set(names(git(seat, *listing, '--', *paths))))
+    if outside:
+        raise ValueError(listed('staged seat changes are outside the snapshot paths', outside))
+    # Verify stages the whole worktree with add -A and reports what differs from this tree as the
+    # worker's change, so the seat may hold no edit or untracked file the snapshot lacks, anywhere.
+    with tempfile.TemporaryDirectory(dir=snap) as directory:
+        index = Path(directory) / 'index'
+        copy_index(seat, index)
+        unstaged = git(seat, 'diff', '--no-ext-diff', '--no-color', '--ignore-submodules=dirty',
+                       '--name-only', '-z', index=index)
+    if unstaged:
+        raise ValueError(listed('seat files differ from what is staged', names(unstaged)))
+    untracked = git(seat, 'ls-files', '--others', '--exclude-standard', '-z')
+    if untracked:
+        raise ValueError(listed('untracked seat files are not in the snapshot', names(untracked)))
+    starting_tree = git(seat, 'write-tree')
+    # Publish a complete binding without overwriting a concurrent seed's choice.
+    # Keep the snapshot self-contained instead of linking it to a live checkout.
+    with tempfile.NamedTemporaryFile(dir=snap, mode='w', encoding='utf-8') as record:
+        info = seat.stat()
+        json.dump({'path': str(seat), 'device': info.st_dev, 'inode': info.st_ino}, record)
+        record.flush()
+        try:
+            os.link(record.name, snap / f'{args.letter}.worktree')
+        except FileExistsError:
+            check_seat_worktree(snap, args.letter, seat)
+    with tree.open('xb') as marker:
+        marker.write(starting_tree)
+
+
+def check_seat_worktree(snap, letter, seat):
+    binding = snap / f'{letter}.worktree'
+    if not binding.is_file():
+        raise ValueError(f'seat {letter} has no recorded worktree; create a fresh snapshot and seed the seat again')
+    saved = json.loads(binding.read_text(encoding='utf-8'))
+    info = seat.stat()
+    if (info.st_dev, info.st_ino) != (saved['device'], saved['inode']):
+        raise ValueError(f"seat {letter} belongs to another worktree: {saved['path']}")
+
+
+def seeded_tree(snap, letter, seat):
+    tree = snap / f'{letter}.tree'
+    if not tree.is_file():
+        raise ValueError(f'run seed successfully first: {tree}')
+    check_seat_worktree(snap, letter, seat)
+    return line(tree.read_bytes())
 
 
 def verified_index(snap, letter):
@@ -114,36 +310,43 @@ def verified_index(snap, letter):
 
 def changed(args):
     snap, seat = args.snapshot, args.worktree
-    tree = snap / f'{args.letter}.tree'
+    base = seeded_tree(snap, args.letter, seat)
     if args.diff:
-        git(seat, 'diff', '--cached', *PATCH_OPTIONS, tree.read_bytes().strip(),
+        git(seat, 'diff', '--cached', *PATCH_OPTIONS, base,
             index=verified_index(snap, args.letter), stdout=None)
         return
     index = snap / f'{args.letter}.index'
     # Publish only a complete comparison. A failed retry must invalidate earlier evidence.
-    index.unlink(missing_ok=True)
+    try:
+        index.unlink()
+    except FileNotFoundError:
+        pass
     with tempfile.TemporaryDirectory(dir=snap) as directory:
         staging = Path(directory) / 'index'
         copy_index(seat, staging)
         git(seat, 'add', '-A', index=staging)
         stage_tracked(seat, staging, [])
         git(seat, 'diff', '--cached', '--no-color', '--ignore-submodules=dirty', '--name-status',
-            tree.read_bytes().strip(), index=staging, stdout=None)
-        subprocess.run(['find', str(seat), '-path', str(seat / '.git'), '-prune', '-o',
-                        '-newer', tree, '-type', 'f', '-print'], check=True)
+            base, index=staging, stdout=None)
+        found = subprocess.run(['find', str(seat), '-path', str(seat / '.git'), '-prune', '-o',
+                                '-newer', str(snap / f'{args.letter}.tree'), '-type', 'f', '-print'])
+        if found.returncode:
+            raise ValueError(f'find failed with exit status {found.returncode}')
         staging.replace(index)
 
 
 def patch(args):
     snap, seat = args.snapshot, args.worktree
+    base = seeded_tree(snap, args.letter, seat)
     index = verified_index(snap, args.letter)
-    base = (snap / f'{args.letter}.tree').read_bytes().strip()
     candidate = git(seat, 'write-tree', index=index)
+    if line(candidate) == base:
+        return
     raw = git(seat, 'diff', '--cached', '--no-color', '--ignore-submodules=dirty',
               '--raw', base, index=index)
-    for line in raw.splitlines():
-        if b'160000' in line.partition(b'\t')[0].lstrip(b':').split()[:2]:
-            sys.stdout.buffer.write(line + b'\n')
+    for entry in raw.splitlines():
+        if b'160000' in entry.partition(b'\t')[0].lstrip(b':').split()[:2]:
+            sys.stdout.buffer.write(entry + b'\n')
             raise ValueError('cannot apply a changed submodule to the coordinator checkout')
     with tempfile.TemporaryDirectory(dir=snap) as directory:
         patch_file = Path(directory) / 'candidate.patch'
@@ -185,7 +388,7 @@ def main():
         args.worktree = args.worktree.resolve()
     try:
         args.run(args)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError) as error:
         parser.exit(1, f'{args.command}: {error}\n')
 
 
