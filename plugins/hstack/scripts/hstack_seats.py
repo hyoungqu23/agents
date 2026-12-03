@@ -285,7 +285,7 @@ def locked(path):
 def update_record(path, change):
     with locked(path):
         record = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {
-            'created': now(), 'base_commit': base_commit(), 'run_id': None, 'seats': []}
+            'created': now(), 'base_commit': base_commit(coordinator_root()), 'run_id': None, 'seats': []}
         change(record)
         fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.record-')
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
@@ -306,13 +306,9 @@ def git_env():
             if key not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')}
 
 
-def base_commit(directory=None):
+def base_commit(directory):
     try:
-        if directory is None:
-            result = run('git', 'rev-parse', 'HEAD')
-        else:
-            result = run('git', '-C', str(directory), 'rev-parse', '--verify', 'HEAD',
-                         env=git_env())
+        result = run('git', '-C', str(directory), 'rev-parse', '--verify', 'HEAD', env=git_env())
         return result.stdout.strip() if result.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -554,7 +550,7 @@ def outcome(returncode, receipt):
     return 'unknown'
 
 
-def answer_fields(status, receipt, entry):
+def answer_fields(status, receipt, entry, *, recovered=False):
     """Read the same placement and IDs from a direct or recovered start receipt."""
     fields = {'status': status, 'answered': now(),
               'run_id': find(receipt, 'runId', 'run_id') or entry.get('run_id'),
@@ -567,7 +563,7 @@ def answer_fields(status, receipt, entry):
         if folder:
             fields['worktree_root'] = str(worktree_root(folder))
         if 'worktree_head' not in entry:
-            fields['worktree_head'] = base_commit(folder) if folder else None
+            fields['worktree_head'] = base_commit(folder) if folder and not recovered else None
     return fields
 
 
@@ -649,7 +645,7 @@ def kept_answer(entry):
     # Read the receipt as the start's own answer would have been read.
     live = receipt.get('state') in LIVE_STATES
     status = outcome(0 if live else 1, {'ok': live, 'result': receipt})
-    return {**answer_fields(status, receipt, entry),
+    return {**answer_fields(status, receipt, entry, recovered=True),
             'recovered': 'request-show'}
 
 

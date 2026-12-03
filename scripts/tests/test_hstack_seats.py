@@ -549,7 +549,9 @@ class StartTests(Fixture):
         self.assertEqual(self.cli(*panel, *common, cwd=elsewhere).returncode, 2)
         started = self.cli('start', '--role', 'bug-fix', '--worktree', 'current', *common, cwd=elsewhere)
         self.assertEqual(started.returncode, 0, started.stderr)
-        entry, = json.loads(self.record.read_text())['seats']
+        record = json.loads(self.record.read_text())
+        self.assertEqual(record['base_commit'], coordinator_head)
+        entry, = record['seats']
         self.assertEqual((entry['worktree_root'], entry['worktree_head']),
                          (str(coordinator.resolve()), coordinator_head))
         self.assertEqual(self.cli(*panel, *common, cwd=elsewhere).returncode, 2)
@@ -1369,6 +1371,7 @@ class FinishTests(Fixture):
         for mode in ('ready', 'garbled', 'later'):
             with self.subTest(mode=mode):
                 self.record = self.root / f'{mode}.json'
+                os.environ['FAKE_RECORD'] = str(self.record)
                 child = self.root / f'candidate-{mode}'
                 head = git_repo(child)
                 workspace = f'repo::{child}'
@@ -1385,7 +1388,7 @@ class FinishTests(Fixture):
                 else:
                     self.assertEqual(self.start(*args), 0)
                 [entry] = json.loads(self.record.read_text())['seats']
-                self.assertEqual((entry['worktree_head'], entry['worktree_root']), (head, str(child.resolve())))
+                self.assertEqual((entry['worktree_head'], entry['worktree_root']), (head if mode == 'ready' else None, str(child.resolve())))
                 before = len(self.starts())
                 self.assertEqual(self.start('--worktree', f'path:{child}', index='1'), 2)
                 self.assertEqual(len(self.starts()), before)
