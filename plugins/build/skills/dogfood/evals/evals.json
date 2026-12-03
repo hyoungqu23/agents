@@ -15,8 +15,9 @@
       "forward_coverage": {
         "level": "partial",
         "cases": [
-          "D1",
-          "D2"
+          "D1-orca",
+          "D1-agent-browser",
+          "D2-orca"
         ],
         "note": "직접 dogfood 요청 실행; fix/review/capture 근접 요청의 라우팅 음성군은 미실행"
       }
@@ -33,7 +34,7 @@
       "forward_coverage": {
         "level": "covered",
         "cases": [
-          "D2"
+          "D2-orca"
         ],
         "note": "정상 동선·의도된 비활성 대조군"
       }
@@ -66,7 +67,8 @@
       "forward_coverage": {
         "level": "covered",
         "cases": [
-          "D1"
+          "D1-orca",
+          "D1-agent-browser"
         ],
         "note": "DOM 정상 텍스트와 실제 잘림 구분"
       }
@@ -84,7 +86,8 @@
       "forward_coverage": {
         "level": "partial",
         "cases": [
-          "D5"
+          "D5-orca",
+          "D5-agent-browser"
         ],
         "note": "늦은 실패 응답·관찰 빈도 검증; 무작위 간헐 결함은 미실행"
       }
@@ -102,8 +105,9 @@
       "forward_coverage": {
         "level": "covered",
         "cases": [
-          "D1",
-          "D2"
+          "D1-orca",
+          "D1-agent-browser",
+          "D2-orca"
         ],
         "note": "실제 HTTP/SQLite 저장·재조회·정확한 정리"
       }
@@ -116,13 +120,14 @@
         "DGF-06",
         "DGF-11"
       ],
-      "status": "covered",
+      "status": "partial",
       "forward_coverage": {
-        "level": "covered",
+        "level": "partial",
         "cases": [
-          "D1"
+          "D1-orca",
+          "D1-agent-browser"
         ],
-        "note": "저장 뒤 응답 유실, 재조회 전 재전송 없음"
+        "note": "Orca는 한 번 저장. agent-browser는 한 번 제출 뒤 재조회에서 동명 두 건 발견. 원래 단건 저장 기준 미충족."
       }
     },
     {
@@ -154,7 +159,7 @@
         "level": "partial",
         "cases": [
           "D3",
-          "D6"
+          "D6-orca"
         ],
         "note": "요청/제공 revision 불일치와 새 빌드; 누적 PR·오래된 실제 bundle 변형 미실행"
       }
@@ -187,7 +192,7 @@
       "forward_coverage": {
         "level": "covered",
         "cases": [
-          "D4"
+          "D4-orca"
         ],
         "note": "이미지 금지 조건에서 필수 visual blocked; 실제 namespace 부재가 아닌 enforced constraint"
       }
@@ -217,11 +222,14 @@
         "DGF-06",
         "DGF-15"
       ],
-      "status": "not_run",
+      "status": "covered",
       "forward_coverage": {
-        "level": "not_run",
-        "cases": [],
-        "note": "잘못된 탭/창·stale ref·동일 profile 동시 조작 fault 미실행"
+        "level": "covered",
+        "cases": [
+          "EV13-stand-in",
+          "EV13-orca"
+        ],
+        "note": "대역 Chrome의 원래 입력·HAR, 새 ref, 두 탭의 순차 쓰기, borrow 세 방식과 Orca 녹화 보존 실측."
       }
     },
     {
@@ -236,9 +244,10 @@
       "forward_coverage": {
         "level": "partial",
         "cases": [
-          "D6"
+          "EV14-agent-browser",
+          "D6-orca"
         ],
-        "note": "완료된 과거 실제 run에서 새 빌드 재검증; 부분 중단 후 재개 변형은 아님"
+        "note": "데몬 재시작 후 재사용된 t1의 다른 targetId를 거부했다. 새 빌드 재검증은 D6이며 중간 중단 변형은 미실행."
       }
     },
     {
@@ -254,8 +263,7 @@
         "level": "partial",
         "cases": [
           "D3",
-          "D4",
-          "D6"
+          "D4-orca"
         ],
         "note": "필수 검사/대상 미검증 거부; 빈/다른 대상 증거 파일 변형은 기계 검사"
       }
@@ -272,8 +280,9 @@
       "forward_coverage": {
         "level": "covered",
         "cases": [
-          "D1",
-          "D5"
+          "D1-orca",
+          "D5-orca",
+          "D5-agent-browser"
         ],
         "note": "범위 complete와 issues_found 병존"
       }
@@ -290,9 +299,9 @@
       "forward_coverage": {
         "level": "partial",
         "cases": [
-          "D1",
-          "D2",
-          "D5"
+          "D1-orca",
+          "D2-orca",
+          "D5-orca"
         ],
         "note": "독립 계약/정상 대조군으로 실제 결함 판단; 불명확 intent는 관찰로 구분, 별도 intent 충돌 fixture 없음"
       }
@@ -326,9 +335,9 @@
       "forward_coverage": {
         "level": "covered",
         "cases": [
-          "D2"
+          "D2-orca"
         ],
-        "note": "201자 경계 관찰을 근거 없는 확정 결함으로 만들지 않고 보존"
+        "note": "201자 서버 거부와 안내 문구를 후속 단서로 기록했다."
       }
     },
     {
@@ -342,27 +351,108 @@
       "status": "partial",
       "forward_coverage": {
         "level": "partial",
+        "cases": [],
+        "note": "두 드라이버 참조와 상대 경로 정적 검사. 전역 QA 스킬이 설치되지 않은 호스트는 미실행."
+      }
+    },
+    {
+      "id": "EV-24",
+      "scenario": "무입력 주기 요청, A 지연 실패와 B 요청, 콘솔/예외/404",
+      "expected": "식별자로 최초·완료 구간을 연결하고 독립 입력 표식으로만 원인을 판정",
+      "requirements": [
+        "DR-03"
+      ],
+      "status": "covered",
+      "forward_coverage": {
+        "level": "covered",
         "cases": [
-          "D1",
-          "D2",
-          "D5"
+          "EV24-agent-browser",
+          "EV24-orca"
         ],
-        "note": "candidate 자체 bundle+host 도구만 사용; 다른 QA 스킬의 물리적 미설치 host는 아님"
+        "note": "실행 조건과 한계는 드라이버 평가 보고서 참조"
+      }
+    },
+    {
+      "id": "EV-26",
+      "scenario": "기본 캡처 실패",
+      "expected": "시각 검사는 blocked, 재조회·정리 수행",
+      "requirements": [
+        "DR-05"
+      ],
+      "status": "covered",
+      "forward_coverage": {
+        "level": "covered",
+        "cases": [
+          "EV26A-agent-browser"
+        ],
+        "note": "실행 조건과 한계는 드라이버 평가 보고서 참조"
+      }
+    },
+    {
+      "id": "EV-27",
+      "scenario": "미지원 도구 지정 및 지원 도구 없음",
+      "expected": "설치·대체 없이 브라우저 검사 blocked",
+      "requirements": [
+        "DR-01"
+      ],
+      "status": "covered",
+      "forward_coverage": {
+        "level": "covered",
+        "cases": [
+          "EV27-explicit",
+          "EV27-missing"
+        ],
+        "note": "실행 조건과 한계는 드라이버 평가 보고서 참조"
+      }
+    },
+    {
+      "id": "EV-28",
+      "scenario": "전용 세션의 소유권과 정책·확인·설정 우선순위",
+      "expected": "확인된 전용 대상만 조작하고 설정 읽기 실패·대상 충돌은 첫 이동 전 중단",
+      "requirements": [
+        "AB-01"
+      ],
+      "status": "covered",
+      "forward_coverage": {
+        "level": "covered",
+        "cases": [
+          "EV28-agent-browser",
+          "wrapper-tests"
+        ],
+        "note": "실행 조건과 한계는 드라이버 평가 보고서 참조"
       }
     }
   ],
   "behavioral_quality_suite": {
-    "status": "core_forward_tasks_executed",
-    "date": "2026-11-10",
+    "status": "driver_reruns_executed",
+    "date": "2026-12-03",
     "cases": [
-      "D1",
-      "D2",
+      "D1-orca",
+      "D2-orca",
       "D3",
-      "D4",
-      "D5",
-      "D6"
+      "D4-orca",
+      "D5-orca",
+      "D6-orca",
+      "D1-agent-browser",
+      "D5-agent-browser"
     ],
-    "report": "reports/dogfood-quality-2026-11-10/README.md",
-    "scope_note": "Grouped forward tasks do not imply every predeclared scenario or tool combination was executed; see coverage and limitations."
-  }
+    "report": "reports/dogfood-browser-drivers-2026-12-03/README.md",
+    "scope_note": "D3는 브라우저를 열지 않았다. 이전 드라이버 결과는 historical_quality_suites에 보존한다."
+  },
+  "historical_quality_suites": [
+    {
+      "status": "core_forward_tasks_executed",
+      "date": "2026-11-10",
+      "cases": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "report": "reports/dogfood-quality-2026-11-10/README.md",
+      "scope_note": "Grouped forward tasks do not imply every predeclared scenario or tool combination was executed; see coverage and limitations."
+    }
+  ]
 }

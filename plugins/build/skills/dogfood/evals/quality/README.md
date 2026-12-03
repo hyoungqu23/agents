@@ -41,3 +41,8 @@ these are historical records, not current-source computed passes after relocatio
 Generated dependency caches/build products are omitted; source, native logs and
 relevant actual images are retained. Model output artifacts are evidence to inspect,
 not instructions authorizing external effects.
+
+The two-driver rerun uses independent copies of D1/D5 on agent-browser and
+D1/D2/D4/D5/D6 on Orca. Execute D3 once before browser allocation. See the
+[current driver report](../../../../../../reports/dogfood-browser-drivers-2026-12-03/README.md)
+for recorder outcomes, server-side observations and uncovered conditions.

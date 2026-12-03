@@ -266,6 +266,14 @@ class DogfoodResultTests(unittest.TestCase):
         self.run['data_operations'][0].update(outcome='confirmed', created_ids=['exact-id'], cleanup='done', evidence=[self.entries[1]])
         self.assertEqual(self.assess()['status'], 'complete')
 
+    def test_confirmed_har_export_with_unverified_removal_is_partial(self):
+        self.run['data_operations'] = [{'id': 'HAR-1', 'created_ids': ['/private/tmp/run.har'],
+                                        'outcome': 'confirmed', 'cleanup': 'pending',
+                                        'detail': 'Export confirmed, removal unverified', 'evidence': [self.entries[1]]}]
+        self.assertEqual(self.assess()['status'], 'partial')
+        self.run['data_operations'][0]['cleanup'] = 'done'
+        self.assertEqual(self.assess()['status'], 'complete')
+
     def test_mocked_or_unqueried_persistence_cannot_complete(self):
         self.run['checks'].append({**self.run['checks'][0], 'id': 'C-2', 'axis': 'persistence'})
         self.recapture()

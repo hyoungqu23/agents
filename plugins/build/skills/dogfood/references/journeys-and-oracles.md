@@ -6,8 +6,8 @@ and expected source anchors. Use relevant success, alternate, boundary and recov
 paths, not a universal state matrix.
 
 Observe before input; then act, wait for a meaningful change and observe again.
-Record browser input, OS input, accessibility action and synthetic DOM dispatch
-separately. A click acknowledgement or tool's text readback may verify delivery
+Record the actual browser input or accessibility action. If a check needs OS
+keyboard input, an IME or a native dialog, record it as `blocked` with the reason. A click acknowledgement or tool's text readback may verify delivery
 without verifying the final task. Keyboard claims need actual focus traversal and
 key behavior. Programmatic focus or DOM-event reproduction must be disclosed.
 
