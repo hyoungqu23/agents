@@ -151,6 +151,54 @@ class SyncTests(ImportFixture):
         self.assertFalse((self.plugin / 'skills/unwanted').exists())
         self.assertEqual(self.problems(), [])
 
+    def test_retired_skip_survives_syncs_and_still_excludes_returning_files(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        gone = self.pack / 'skills/gone/SKILL.md'
+        gone.unlink()
+        for name in ('first.md', 'second.md'):
+            self.write(self.pack / name, name)
+            self.commit(name)
+            report = import_upstream.sync(self.plugin, self.source, accept_new=True)
+            self.assertEqual((self.plugin / name).read_text(), name)
+            self.assertEqual(report['warnings'], [])
+        self.write(gone, 'returned')
+        self.commit('restore excluded folder')
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.assertFalse((self.plugin / 'skills/gone').exists())
+        self.assertEqual(self.problems(), [])
+
+    def test_gitlink_only_changes_do_not_trigger_a_release(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        lock = import_upstream.read_lock(self.plugin)
+        first = lock['commit']
+        path = 'vendor/pack/sub'
+        git(self.source, 'update-index', '--add', '--cacheinfo', f'160000,{first},{path}')
+        git(self.source, 'commit', '-qm', 'add a gitlink')
+        self.assertFalse(import_upstream.upstream_changed(lock, self.source))
+        added = import_upstream.checked_out_commit(self.source)
+        git(self.source, 'update-index', '--cacheinfo', f'160000,{added},{path}')
+        git(self.source, 'commit', '-qm', 'move the gitlink')
+        lock['commit'] = added
+        self.assertFalse(import_upstream.upstream_changed(lock, self.source))
+        git(self.source, 'update-index', '--force-remove', path)
+        git(self.source, 'commit', '-qm', 'remove the gitlink')
+        self.assertFalse(import_upstream.upstream_changed(lock, self.source))
+        self.write(self.source / path, 'now an ordinary file')
+        self.commit('replace gitlink with a blob')
+        self.assertTrue(import_upstream.upstream_changed(lock, self.source))
+
+    def test_execution_report_omits_a_preserved_file_that_became_a_link(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        script = self.pack / 'skills/beta/run.sh'
+        script.unlink()
+        script.symlink_to('SKILL.md')
+        self.commit('replace executable with symlink')
+        report = import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(report['changed_to_symlink'], ['skills/beta/run.sh'])
+        self.assertEqual(report['updated'], [])
+        self.assertEqual(report['runtime_changes'], [])
+        self.assertFalse((self.plugin / 'skills/beta/run.sh').is_symlink())
+
     def test_link_at_a_new_destination_is_not_written_through(self):
         import_upstream.sync(self.plugin, self.source, accept_new=True)
         self.write(self.pack / 'skills/fresh/SKILL.md', '# Fresh\n')

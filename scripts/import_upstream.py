@@ -195,6 +195,9 @@ def upstream_change_id(lock, source, revision='HEAD'):
     relevant = hashlib.sha256()
     found = False
     for change, name in zip(fields, fields):
+        old_mode, new_mode = change[1:].split()[:2]
+        if {old_mode, new_mode} <= {b'000000', b'160000'}:
+            continue  # Neither revision contains a blob the importer can read.
         path = name.decode('utf-8')
         skipped = (known[path] == 'skipped' if path in known else
                    any(under(path[len(root):], prefix) for prefix in lock.get('skip', [])))
@@ -269,7 +272,7 @@ def unmatched_skips(lock, files, root):
 
 def lock_warnings(lock, files, known, root, declined):
     warnings = [f'skip: {prefix} matches no upstream file (end folder prefixes with /)'
-                for prefix in unmatched_skips(lock, files, root)]
+                for prefix in unmatched_skips(lock, files, root) if prefix not in lock.get('retired_skip', [])]
     for prefix in lock.get('skip', []):
         for path in sorted(files):
             if (under(path[len(root):], prefix) and path in known
@@ -322,6 +325,20 @@ def sync(plugin, source, accept_new=False):
     commit = checked_out_commit(source)
     files = upstream_files(source, commit, root.rstrip('/'))
     unmatched = unmatched_skips(lock, files, root)
+    # A previously matched exclusion stays valid while its upstream files are
+    # gone. Keep that history across syncs, since the lock drops absent files.
+    retired = {prefix for prefix in unmatched
+               if prefix in lock.get('retired_skip', []) or any(
+                   entry['status'] == 'skipped' and under(path[len(root):], prefix)
+                   for path, entry in known.items())}
+    # An exact file exclusion cannot cover a directory that replaces the file.
+    retired -= {prefix for prefix in retired if not prefix.endswith('/')
+                and any(path.startswith(root + prefix + '/') for path in files)}
+    unmatched = [prefix for prefix in unmatched if prefix not in retired]
+    if retired:
+        lock['retired_skip'] = sorted(retired)
+    else:
+        lock.pop('retired_skip', None)
     if accept_new and unmatched:
         # Such a prefix leaves out nothing, so --accept-new would import the
         # files it was written for.
@@ -388,8 +405,8 @@ def sync(plugin, source, accept_new=False):
             # Listed apart, so a skipped change does not read as imported.
             if entry.get('upstream_blob') != blob:
                 report['skipped_changed'].append(upstream)
-        elif (entry.get('upstream_blob') != blob
-              or bool(entry.get('executable')) != executable):
+        elif mode != '120000' and (entry.get('upstream_blob') != blob
+                                   or bool(entry.get('executable')) != executable):
             report['updated'].append(upstream)
             # A file that loses its executable bit, or that the lock places
             # where the host loads it, is reviewed the same way.
