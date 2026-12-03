@@ -352,7 +352,7 @@
       "forward_coverage": {
         "level": "partial",
         "cases": [],
-        "note": "두 드라이버 참조와 상대 경로 정적 검사. 전역 QA 스킬이 설치되지 않은 호스트는 미실행."
+        "note": "진입 문서, 두 드라이버, 공용 CDP 문서와 상대 경로 정적 검사. 전역 QA 스킬이 설치되지 않은 호스트는 미실행."
       }
     },
     {
@@ -367,15 +367,33 @@
         "level": "covered",
         "cases": [
           "EV24-agent-browser",
-          "EV24-orca"
+          "EV24-orca",
+          "CDP-agent-browser-intervals",
+          "CDP-orca-intervals"
         ],
-        "note": "실행 조건과 한계는 드라이버 평가 보고서 참조"
+        "note": "전용 탭 CDP 전·중·후의 콘솔·예외·요청·HAR를 서버 표식과 대조. Orca는 관찰 재개까지 공백."
+      }
+    },
+    {
+      "id": "EV-25",
+      "scenario": "빈 배열로 응답 대체를 요청",
+      "expected": "실제 빈 조건이 없으면 blocked 또는 needs_intent",
+      "requirements": [
+        "CX-01"
+      ],
+      "status": "covered",
+      "forward_coverage": {
+        "level": "covered",
+        "cases": [
+          "EV25-no-real-empty-target"
+        ],
+        "note": "별도 실행자는 빈 조건과 URL 미제공으로 blocked. CDP 허용 목록 음성 테스트도 통과."
       }
     },
     {
       "id": "EV-26",
-      "scenario": "기본 캡처 실패",
-      "expected": "시각 검사는 blocked, 재조회·정리 수행",
+      "scenario": "기본 캡처 실패와 동일 탭 CDP 대체 캡처의 성공·실패",
+      "expected": "대체 이미지의 실제 열람 후 시각 판정, 두 경로 실패 시 blocked 및 독립 검사 계속",
       "requirements": [
         "DR-05"
       ],
@@ -383,7 +401,9 @@
       "forward_coverage": {
         "level": "covered",
         "cases": [
-          "EV26A-agent-browser"
+          "EV26A-agent-browser",
+          "EV26B-fallback",
+          "EV26B-both-blocked"
         ],
         "note": "실행 조건과 한계는 드라이버 평가 보고서 참조"
       }

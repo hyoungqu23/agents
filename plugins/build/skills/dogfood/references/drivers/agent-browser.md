@@ -58,9 +58,10 @@ Keep live attachment, launching a profile and copying a profile distinct.
 
 Follow [action intervals and HAR cleanup](../evidence-and-results.md). Requery
 saves and inspect the new state. Copy screenshots into the run, hash and actually
-open them. If capture fails, mark the visual check blocked and continue requery
-and cleanup. Recording can recreate a context or tab in some versions. Prefer
-screenshots on borrowed sessions. Keep cookies and auth state out of evidence.
+open them. If capture fails on an eligible target, try [CDP shot](../cdp-helper.md) on
+the same tab. If both fail, block the visual check and continue requery and cleanup. Recording can recreate a context or tab in some versions. Prefer
+screenshots on borrowed sessions. On a dedicated tab the CDP helper also supports bounded frame recording without
+ffmpeg. Keep cookies and auth state out of evidence.
 
 On a dedicated session stop your own HAR with `network har stop <private-path>`,
 extract only needed response fields, remove the raw file and record cleanup.

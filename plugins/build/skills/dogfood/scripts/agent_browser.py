@@ -76,7 +76,11 @@ def arguments(mode, args):
         if any(arg.startswith('-') and arg not in ACTION_FLAGS for arg in args):
             fail('Unsupported action option.')
         if [v for v in args if v != '--json'][:2] == ['get', 'cdp-url']:
-            fail('Use fingerprint to inspect the endpoint identity.')
+            if args != ['get', 'cdp-url', '--json'] or os.environ.get('DOGFOOD_ENDPOINT_PIPE') != '3':
+                fail('Use fingerprint to inspect the endpoint identity.')
+            stream_mode = os.fstat(3).st_mode
+            if not (stat.S_ISFIFO(stream_mode) or stat.S_ISSOCK(stream_mode)):
+                fail('A private endpoint pipe is required.')
         return args if '--json' in args else [*args, '--json']
     fail('Expected launch SESSION open about:blank --json, borrow SESSION CONNECTION, run SESSION ACTION, or fingerprint SESSION.')
 
@@ -117,17 +121,23 @@ def main():
         fail('Selected config redirects the dogfood session.')
     if cfg.get('autoConnect') and not (mode == 'borrow' and args == ['--auto-connect']):
         fail('Configured autoConnect can redirect later commands. Cannot verify a stable session.')
+    endpoint_pipe = mode == 'run' and args == ['get', 'cdp-url', '--json']
+    if endpoint_pipe and restricted(cfg):
+        fail('Direct capture is blocked by session restrictions.')
     result = call(session, command)
     data = result['data']
     keys = changes(data)
     if mode == 'launch' and (CONNECTION.intersection(keys) or data.get('lifecycle', {}).get('reused')):
         fail('Launch did not establish a fresh dedicated session.')
-    if mode == 'fingerprint':
+    if mode == 'fingerprint' or endpoint_pipe:
         if CONNECTION.intersection(keys):
             fail('Endpoint lookup changed the connection.')
         endpoint = data['cdpUrl']
         if urlsplit(endpoint).scheme not in ('ws', 'wss') or not urlsplit(endpoint).hostname:
             fail('Invalid CDP endpoint.')
+        if endpoint_pipe:
+            with os.fdopen(3, 'wb') as private:
+                private.write(endpoint.encode())
         print(hashlib.sha256(endpoint.encode()).hexdigest())
         return
     # Lifecycle settings can contain full proxy URLs, policy paths and endpoints.

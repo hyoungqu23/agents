@@ -42,7 +42,8 @@ Use the same rules for response excerpts and raw HAR cleanup.
 On an owned tab reapply device/viewport emulation after navigation and measure
 the actual viewport and DPR. Copy the file returned by
 `orca screenshot --page "$page_id" --json` to the run folder before it expires,
-hash it and open the image. A failed capture blocks the visual check. Continue
-independent checks. At teardown stop only your recording with
+hash it and open the image. If capture fails, try [CDP shot](../cdp-helper.md) on the same eligible tab.
+If both fail, block the visual check and continue independent checks. Record
+per-channel observation gaps after direct CDP. At teardown stop only your recording with
 `orca capture stop --page "$page_id" --json`. Clean up the exact returned HAR.
 Close only your own tab with `orca tab close --page "$page_id" --json`.

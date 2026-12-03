@@ -28,7 +28,8 @@ the browser checks `blocked`. Otherwise use [Orca](references/drivers/orca.md)
 when `orca worktree current` succeeds in this checkout, and
 [agent-browser](references/drivers/agent-browser.md) outside Orca. Record the
 reason when the selected driver is unavailable. Continue independent checks.
-Do not install or silently substitute a driver. Use one operator per profile.
+Do not install or silently substitute a driver. Use one operator per profile. For direct capture on an owned target, follow
+[CDP screenshots and observation gaps](references/cdp-helper.md).
 
 Write run.json and a report outside the inspected source using
 [evidence-and-results.md](references/evidence-and-results.md) and the

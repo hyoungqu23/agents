@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0 - 2026-12-03
+
+- Add a shared Node CDP helper for device-pixel screenshots and browser info on verified, owned tabs. Record Orca observation gaps per channel after a direct connection.
+- Record bounded JPEG frame sequences on a dedicated agent-browser tab, with normal and interrupted cleanup.
+
 ## 0.5.0 - 2026-12-03
 
 - Dogfood browser QA supports Orca and agent-browser. Use the embedded Orca browser in its worktree or the bundled agent-browser wrapper on other hosts. The host-browser, gstack and agent-desktop drivers have been removed. OS input and IME checks report blocked.

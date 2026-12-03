@@ -71,7 +71,8 @@ reference version/method/masks/limits). The helper reads PNG/JPEG dimensions onl
 matching header/inspection record cannot prove correct visual judgment or full
 image decoding. Copy the original into the run folder, hash it with SHA-256 and open that file
 in an image viewer. Scale is image pixels per CSS pixel across the same captured
-area. Record DPR separately. A failed capture blocks that visual check. Continue
+area. Record DPR separately. When the default fails, try the eligible same-tab CDP fallback and open its
+image. If no usable image remains, block that visual check. Continue
 independent requery and cleanup checks. Other image formats
 need an actual disclosed conversion or a blocked metadata check, never a fake image extension.
 
