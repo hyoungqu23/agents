@@ -15,11 +15,15 @@ CITATION = re.compile(
 )
 
 
-def prose_lines(lines):
+def prose_lines(lines, *, list_indent=0):
     """Yield structural Markdown lines with their original offsets, skipping fenced examples."""
     fence = ''
     for i, line in enumerate(lines):
-        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        # Inside a list item the fence indentation starts at its content column.
+        expanded = line.expandtabs(4)
+        if list_indent and expanded.startswith(' ' * list_indent):
+            expanded = expanded[list_indent:]
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', expanded)
         if fence:
             if marker and marker[1].startswith(fence) and not marker[2].strip():
                 fence = ''
@@ -100,7 +104,8 @@ def missing_quotes(adapter, table):
         except (OSError, ValueError) as error:
             problems.append(f'{location}: {error}')
             continue
-        instructions = ' '.join(line for _, line in prose_lines(scope.splitlines()))
+        list_indent = len(number) + 2 if number else 0
+        instructions = ' '.join(line for _, line in prose_lines(scope.splitlines(), list_indent=list_indent))
         if quote not in ' '.join(instructions.split()):
             problems.append(f'{location}: missing "{quote}"')
     return checked, problems
@@ -194,6 +199,16 @@ class AdapterStepQuoteTests(unittest.TestCase):
             perf.write_text(f'### Perf issue\n1. {baseline}\n2. Trace the code.\n')
             phases.write_text(f'## Phase C\n{judge}\n## Phase D\nKeep the audit trail.\n')
             self.assertEqual(missing_quotes(adapter, 'overrides'), (2, []))
+
+            for spaces in (3, 4, 6):
+                with self.subTest(fence_indent=spaces):
+                    indent = ' ' * spaces
+                    perf.write_text(f'### Perf issue\n1. Measure locally.\n\n'
+                                    f'{indent}```text\n{indent}{baseline}\n{indent}```\n2. Continue.\n')
+                    count, problems = missing_quotes(adapter, 'overrides')
+                    self.assertEqual(count, 2)
+                    self.assertEqual(len(problems), 1)
+                    self.assertIn('step 1: missing "via the matching control skill"', problems[0])
 
             perf.write_text(f'### Perf issue\n1. Trace the code.\n2. {baseline}\n')
             phases.write_text(f'## Phase C\nKeep the audit trail.\n## Phase D\n{judge}\n')
