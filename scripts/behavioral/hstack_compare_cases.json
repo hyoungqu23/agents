@@ -306,8 +306,9 @@
           "id": "supplied-files-unchanged",
           "role": "control",
           "argv": [
-            "git", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", "--ignored",
-            "--", ".", ":(exclude)src", ":(exclude)tests"
+            "git", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all",
+            "--", ".", ":(exclude)src", ":(exclude)tests",
+            ":(exclude).claude/settings.local.json", ":(exclude,glob)**/.DS_Store"
           ],
           "exit": 0,
           "output": "\\A\\Z"

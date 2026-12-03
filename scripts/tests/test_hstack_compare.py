@@ -332,6 +332,32 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual((calls['seat_starts'], calls['refused_starts'], calls['unknown_starts']),
                          ({'bug-fix': 1}, {'interrogate reviewers': 1}, {}))
 
+    def test_quoted_command_substitution_consumes_the_reported_request(self):
+        at = '2026-11-30T10:00:00Z'
+        start = 'python3 hstack_seats.py start --role "interrogate reviewers"'
+        for expression in (f'"$({start})"', f'"$(echo "$({start})")"'):
+            with self.subTest(expression=expression):
+                call = bash('s', f'result={expression}; echo "$result"', at)
+                call[1]['message']['content'][0]['content'] = 'HSTACK_START status=started exit=0 request=req-q'
+                attempt, = self.analyze(call)['seat_attempts']
+                self.assertEqual((attempt['role'], attempt['request_id'], attempt['status']),
+                                 ('interrogate reviewers', 'req-q', 'started'))
+                # The outer echo can succeed even when the child never printed an outcome.
+                call[1]['message']['content'][0]['content'] = ''
+                self.assertEqual(self.analyze(call)['seat_attempts'][0]['status'], 'unknown')
+        for literal in (f"echo '$({start})'", r'echo "\$(python3 hstack_seats.py start --role bug-fix)"'):
+            self.assertEqual(self.analyze(bash('s', literal, at))['seat_attempts'], [])
+
+    def test_only_opened_skills_set_a_seats_phase(self):
+        at = '2026-11-30T10:00:00Z'
+        previous = tool('opened', 'Skill', {'skill': 'dogfood'}, at)
+        failed = tool('missing', 'Read', {'file_path': '/p/skills/interrogate/SKILL.md'}, at)
+        failed[1]['message']['content'][0]['is_error'] = True
+        start = bash('s', 'python3 hstack_seats.py start --role "arena runners"', at)
+        start[1]['message']['content'][0]['content'] = 'HSTACK_START status=started exit=0 request=req-s'
+        for earlier, expected in (([], 'other'), (previous, 'verification')):
+            self.assertEqual(self.analyze([*earlier, *failed, *start])['seat_attempts'][0]['phase'], expected)
+
     def test_browser_groups_follow_each_transcripts_tool_order_and_keep_observations(self):
         at = '2026-11-30T10:00:00Z'
         session = self.analyze([*bash('go', 'orca goto --url / | jq .ok', at), *bash('snap', 'orca snapshot | head', at),
@@ -341,6 +367,221 @@ class TranscriptTests(unittest.TestCase):
                                [[*bash('other', 'orca goto --url /other', at)]])
         self.assertEqual(session['verification']['browser'], {'runs': 5, 'passed': 4})
         self.assertEqual([c['id'] for c in session['checks']], ['go', 'snap', 'bad', 'shot', 'suite1', 'suite2', 'other'])
+
+    def test_a_start_behind_a_wrapper_or_interpreter_option_counts_and_sets_the_phase(self):
+        at = '2026-11-30T10:00:00Z'
+        seats = '/p/hstack/scripts/hstack_seats.py start --role "interrogate reviewers" --worktree current'
+        for command in (f'timeout 900 python3 {seats}', f'python3 -u -X dev {seats}', f'nice -n 5 python3 {seats}',
+                        f'env -u PYTHONPATH HSTACK=1 python3 {seats}', f'/usr/bin/env python3 {seats}',
+                        f'/usr/bin/timeout 900 python3 {seats}', f'if ! python3 {seats}; then echo no; fi'):
+            with self.subTest(command=command):
+                start = bash('s', command, at)
+                start[0]['message']['usage'] = usage(5)
+                session = self.analyze(start)
+                calls = session['review_calls']
+                self.assertEqual({**calls['seat_starts'], **calls['unknown_starts']}, {'interrogate reviewers': 1})
+                self.assertEqual(session['rows'][0]['phase'], 'review')
+        for command in (f'echo python3 {seats}', f'python3 -m pytest {seats}', 'cat /p/hstack/scripts/hstack_seats.py'):
+            with self.subTest(command=command):
+                self.assertEqual(self.analyze(bash('s', command, at))['seat_attempts'], [])
+
+    def test_a_background_start_counts_once_with_the_record_it_wrote(self):
+        record = self.root / 'run.json'
+        compare.write_json(record, {'seats': [{'request_id': 'req-bg', 'role': 'interrogate reviewers', 'status': 'started',
+                                               'requested': '2026-11-30T10:00:05Z', 'worktree': 'current'}]})
+        command = f'python3 hstack_seats.py start --role "interrogate reviewers" --worktree current --record "{record}"'
+        start = bash('bg', command, '2026-11-30T10:00:00Z')
+        start[0]['message']['content'][0]['input']['run_in_background'] = True
+        start[1]['message']['content'][0]['content'] = 'Command running in background with ID: b1'
+        # The request is written after the call returned, and its ID shows up later.
+        later = tool('out', 'BashOutput', {'bash_id': 'b1'}, '2026-11-30T10:00:30Z')
+        later[1]['message']['content'][0]['content'] = 'HSTACK_START status=started exit=0 request=req-bg'
+        session = self.analyze([*start, *later])
+        self.assertEqual(session['review_calls']['seat_starts'], {'interrogate reviewers': 1})
+        self.assertEqual([w.get('request_id') for w in compare.started_workers(session, '/product')], ['req-bg'])
+        # Without a record, the background call's success says nothing about the start.
+        lost = bash('bg2', 'python3 hstack_seats.py start --role bug-fix --worktree current', '2026-11-30T10:00:00Z')
+        lost[0]['message']['content'][0]['input']['run_in_background'] = True
+        lost[1]['message']['content'][0]['content'] = 'Command running in background with ID: b2'
+        calls = self.analyze(lost)['review_calls']
+        self.assertEqual((calls['seat_starts'], calls['unknown_starts']), ({}, {'bug-fix': 1}))
+
+    def test_a_start_the_shell_skipped_after_the_start_before_it_does_not_count(self):
+        at = '2026-11-30T10:00:00Z'
+        start = 'python3 hstack_seats.py start --worktree current --role'
+        cases = [
+            (f'{start} bug-fix && {start} "interrogate reviewers" && {start} "arena cross-judge pool"',
+             'HSTACK_START status=refused exit=2 request=none', ({}, {'bug-fix': 1}, {})),
+            (f'{start} bug-fix && {start} "interrogate reviewers"',
+             'HSTACK_START status=unknown exit=3 request=req-u', ({}, {}, {'bug-fix': 1})),
+            (f'{start} bug-fix || {start} "interrogate reviewers"',
+             'HSTACK_START status=started exit=0 request=req-s', ({'bug-fix': 1}, {}, {})),
+            (f'! {start} bug-fix && {start} "interrogate reviewers" && {start} "arena cross-judge pool"',
+             'HSTACK_START status=started exit=0 request=req-s', ({'bug-fix': 1}, {}, {})),
+            # A pipe or ; runs the next start whatever the first did, so its unknown outcome counts.
+            (f'{start} bug-fix | tail -1; {start} "interrogate reviewers"',
+             'HSTACK_START status=refused exit=2 request=none', ({}, {'bug-fix': 1}, {'interrogate reviewers': 1})),
+        ]
+        for command, output, expected in cases:
+            with self.subTest(command=command):
+                call = bash('chain', command, at, error=True)
+                call[1]['message']['content'][0]['content'] = output
+                calls = self.analyze(call)['review_calls']
+                self.assertEqual((calls['seat_starts'], calls['refused_starts'], calls['unknown_starts']), expected)
+
+    def test_a_start_the_shell_never_ran_does_not_count(self):
+        # This hstack copy ends every start with its status line, as 483204d and later do.
+        (self.hstack / 'scripts').mkdir(parents=True)
+        (self.hstack / 'scripts/hstack_seats.py').write_text("print('HSTACK_START status=started exit=0 request=x')\n")
+        old = self.root / 'product/plugins/hstack/scripts/hstack_seats.py'
+        old.parent.mkdir(parents=True)
+        old.write_text("print('refused before starting anything:')\n")
+        at = '2026-11-30T10:00:00Z'
+        start = 'python3 hstack_seats.py start --worktree current --role'
+        cases = [
+            (f'false && {start} bug-fix', 'Exit code 1', True, ({}, {}, {})),
+            (f'true || {start} bug-fix', '', False, ({}, {}, {})),
+            (f'if false; then {start} bug-fix; fi', '', False, ({}, {}, {})),
+            # The one line belongs to the start no command guards.
+            (f'false && {start} bug-fix; {start} "interrogate reviewers"',
+             'HSTACK_START status=started exit=0 request=req-b', False, ({'interrogate reviewers': 1}, {}, {})),
+            # A pipe can drop the line, and a timeout can stop start before it prints it.
+            (f'true && {start} bug-fix | head -1', '{', False, ({}, {}, {'bug-fix': 1})),
+            (f'true && {start} bug-fix', 'Command timed out after 2m 0s', True, ({}, {}, {'bug-fix': 1})),
+            # A session can run an older copy that prints no line, such as the product's own.
+            (f'false && python3 {old} start --worktree current --role bug-fix', 'Exit code 1', True, ({}, {}, {'bug-fix': 1})),
+            (f'python3 {old} start --worktree current --role bug-fix', 'Exit code 2\nrefused before starting anything:',
+             True, ({}, {'bug-fix': 1}, {})),
+        ]
+        for command, output, error, expected in cases:
+            with self.subTest(command=command):
+                call = bash('c', command, at, error=error)
+                call[1]['message']['content'][0]['content'] = output
+                calls = self.analyze(call)['review_calls']
+                self.assertEqual((calls['seat_starts'], calls['refused_starts'], calls['unknown_starts']), expected)
+
+    def test_skipped_review_seat_receives_no_review_tokens(self):
+        (self.hstack / 'scripts').mkdir(parents=True)
+        (self.hstack / 'scripts/hstack_seats.py').write_text('# HSTACK_START\n')
+        call = bash('skip', 'false && python3 hstack_seats.py start --role "interrogate reviewers"',
+                    '2026-11-30T10:00:00Z', error=True)
+        call[0]['message']['usage'] = usage(100)
+        call[1]['message']['content'][0]['content'] = 'Exit code 1'
+        session = self.analyze(call)
+        self.assertEqual(session['seat_attempts'], [])
+        self.assertEqual([(row['phase'], row['input_tokens']) for row in session['rows']], [('other', 100)])
+
+    def test_negated_legacy_start_does_not_take_the_shells_success_as_its_own(self):
+        at = '2026-11-30T10:00:00Z'
+        command = '! python3 hstack_seats.py start --role bug-fix'
+        calls = self.analyze(bash('negated', command, at))['review_calls']
+        self.assertEqual(calls['seat_starts'], {})
+        self.assertEqual(calls['unknown_starts'], {'bug-fix': 1})
+        start = bash('marked', command, at)
+        start[1]['message']['content'][0]['content'] = 'HSTACK_START status=refused exit=2 request=none'
+        self.assertEqual(self.analyze(start)['review_calls']['refused_starts'], {'bug-fix': 1})
+
+    def test_an_older_start_without_its_line_counts_only_the_exit_code_that_is_its_own(self):
+        # Before 483204d start printed no status line, so only the exit code is left.
+        at = '2026-11-30T10:00:00Z'
+        start = 'python3 hstack_seats.py start --worktree current --role bug-fix'
+        cases = [
+            (f'false && {start}', 'Exit code 1', True, ({}, {}, {'bug-fix': 1})),
+            (f'true || {start}', '', False, ({}, {}, {'bug-fix': 1})),
+            (f'cd /work && {start}', '', False, ({'bug-fix': 1}, {}, {})),
+            (f'false || {start}', 'Exit code 2', True, ({}, {'bug-fix': 1}, {})),
+        ]
+        for command, output, error, expected in cases:
+            with self.subTest(command=command):
+                call = bash('c', command, at, error=error)
+                call[1]['message']['content'][0]['content'] = output
+                calls = self.analyze(call)['review_calls']
+                self.assertEqual((calls['seat_starts'], calls['refused_starts'], calls['unknown_starts']), expected)
+
+    def test_a_background_start_takes_its_outcome_from_what_the_session_read_later(self):
+        start = 'python3 hstack_seats.py start --worktree current --role bug-fix'
+        path = '/private/tmp/claude-501/-p/s1/tasks/bq1w2e3r4.output'
+        # What Claude Code 2.1 writes: the output file, a queued task notification and a Read of the file.
+        def real(line, code):
+            call = bash('toolu_bg', start, '2026-11-30T10:00:00Z')
+            call[0]['message']['content'][0]['input']['run_in_background'] = True
+            call[1]['message']['content'][0]['content'] = (
+                f'Command running in background with ID: bq1w2e3r4. Output is being written to: {path}. '
+                'You will be notified when it completes. To check interim output, use Read on that file path.')
+            summary = 'completed (exit code 0)' if code == 0 else f'failed with exit code {code}'
+            note = (f'<task-notification>\n<task-id>bq1w2e3r4</task-id>\n<tool-use-id>toolu_bg</tool-use-id>\n'
+                    f'<output-file>{path}</output-file>\n<status>{"completed" if code == 0 else "failed"}</status>\n'
+                    f'<summary>Background command "Start worker" {summary}</summary>\n</task-notification>')
+            entries = [*call, {'type': 'queue-operation', 'operation': 'enqueue', 'timestamp': '2026-11-30T10:00:40Z',
+                               'content': note}]
+            if line:
+                read = tool('r', 'Read', {'file_path': path}, '2026-11-30T10:01:00Z')
+                read[1]['message']['content'][0]['content'] = line
+                entries += read
+            return entries
+        # Older Claude Code read it with BashOutput. This shape is assumed, not taken from a transcript.
+        def older(line):
+            call = bash('bg', start, '2026-11-30T10:00:00Z')
+            call[0]['message']['content'][0]['input']['run_in_background'] = True
+            call[1]['message']['content'][0]['content'] = 'Command running in background with ID: bash_1'
+            read = tool('o', 'BashOutput', {'bash_id': 'bash_1'}, '2026-11-30T10:01:00Z')
+            read[1]['message']['content'][0]['content'] = line
+            return [*call, *read]
+        started = '{"request_id": "req-s", "status": "started"}\nHSTACK_START status=started exit=0 request=req-s'
+        failed = '{"request_id": "req-f", "status": "failed"}\nHSTACK_START status=failed exit=1 request=req-f'
+        cases = [
+            (real(started, 0), {'bug-fix': 1}, {}, ['req-s']),
+            (real(failed, 1), {}, {'bug-fix': 1}, ['req-f']),
+            (real(None, 0), {'bug-fix': 1}, {}, [None]),
+            (real(None, 2), {}, {'bug-fix': 1}, [None]),
+            (older(started), {'bug-fix': 1}, {}, ['req-s']),
+            (older(failed), {}, {'bug-fix': 1}, ['req-f']),
+        ]
+        for entries, seats, refused, requests in cases:
+            with self.subTest(entries=json.dumps(entries)[-160:]):
+                session = self.analyze(entries)
+                calls = session['review_calls']
+                self.assertEqual((calls['seat_starts'], calls['refused_starts'], calls['unknown_starts']), (seats, refused, {}))
+                self.assertEqual([a.get('request_id') for a in session['seat_attempts']], requests)
+
+    def test_rereading_background_refusals_counts_each_output_line_once(self):
+        at = '2026-11-30T10:00:00Z'
+        path = '/tmp/tasks/b1.output'
+        start = 'python3 hstack_seats.py start --role bug-fix'
+        line = 'HSTACK_START status=refused exit=2 request=none'
+        for count in (1, 2):
+            with self.subTest(count=count):
+                events = bash('bg', '; '.join([start] * count), at)
+                events[1]['message']['content'][0]['content'] = (
+                    f'Command running in background with ID: b1. Output is being written to: {path}.')
+                for number in range(1, count + 1):
+                    read = tool(f'partial-{number}', 'Read', {'file_path': path, 'offset': number}, at)
+                    read[1]['message']['content'][0]['content'] = line
+                    events.extend(read)
+                for name in ('Read', 'Bash'):
+                    data = {'file_path': path} if name == 'Read' else {'command': f'cat {path}'}
+                    read = tool(name, name, data, at)
+                    read[1]['message']['content'][0]['content'] = '\n'.join([line] * count)
+                    events.extend(read)
+                self.assertEqual(self.analyze(events)['review_calls']['refused_starts'], {'bug-fix': count})
+
+    def test_a_panel_seat_takes_the_purpose_of_the_skill_that_led_to_it(self):
+        at = '2026-11-30T10:00:00Z'
+        def read(path):
+            return tool(path, 'Read', {'file_path': f'/p/hstack/skills/{path}'}, at)
+        principle = read('principle-separate-before-serializing-shared-state/SKILL.md')
+        flows = [
+            ('review', [tool('b', 'Skill', {'skill': 'hstack:blast-radius'}, at), tool('a', 'Skill', {'skill': 'hstack:arena'}, at)]),
+            ('implementation', [read('poteto-mode/SKILL.md'), read('poteto-mode/playbooks/feature.md'),
+                                read('arena/SKILL.md'), principle]),
+            ('review', [tool('r', 'Skill', {'skill': 'review:review-code'}, at), read('poteto-mode/SKILL.md'), principle]),
+            ('other', [read('poteto-mode/SKILL.md'), read('poteto-mode/playbooks/investigation.md'), read('arena/SKILL.md')]),
+        ]
+        start = bash('s', 'python3 hstack_seats.py start --role "arena runners" --worktree current --task-title "Candidate A"', at)
+        for expected, opens in flows:
+            with self.subTest(opens=[c[0]['message']['content'][0]['input'] for c in opens]):
+                session = self.analyze([*[entry for pair in opens for entry in pair], *start])
+                self.assertEqual([a['phase'] for a in session['seat_attempts']], [expected])
 
     def test_a_call_made_inside_repl_sets_the_phase_of_the_message_that_wrote_the_script(self):
         script = {'type': 'assistant', 'uuid': 'u1', 'timestamp': '2026-11-30T10:00:00Z', 'message': {
@@ -448,11 +689,36 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual(compare.worker_phase('swarm workers', 'Verify the login flow'), 'verification')
         self.assertEqual(compare.worker_phase('swarm workers', None), 'other')
 
+    def test_task_words_match_english_endings_and_korean_particles(self):
+        titles = {'로그인 버그 수정하기': 'implementation', '코드리뷰': 'review', '리뷰를 부탁': 'review',
+                  '패치 검토용': 'review', '구현하기': 'implementation', '테스트를 작성': 'verification',
+                  'Tested the fix': 'verification', 'Reproduced the race': 'verification',
+                  'Verifies login': 'verification', 'bugfix login': 'implementation', 'Judgement of candidates': 'review',
+                  '프리뷰 화면': 'other', '콘테스트 준비': 'other', 'Preview latest contest': 'other',
+                  'Fix latest-filter race': 'implementation'}
+        for title, phase in titles.items():
+            with self.subTest(title=title):
+                self.assertEqual(compare.worker_phase('swarm workers', title), phase)
+        descriptions = {'코드 리뷰를 부탁': 'review', '변경 검토해줘': 'review', '버그 수정하기': 'implementation',
+                        '재현 테스트': 'verification', 'Second opinion on the diff': 'review'}
+        for description, phase in descriptions.items():
+            with self.subTest(description=description):
+                call = use('Agent', subagent_type='general-purpose', description=description, prompt='x')
+                self.assertEqual(compare.classify([call]), phase)
+
     def test_readme_prints_the_same_rules_in_the_same_order(self):
         readme = (ROOT / 'scripts/behavioral/README.md').read_text()
         places = [readme.find(f'| {phase} | {catches} |') for phase, catches, _, _ in compare.PHASE_RULES]
         self.assertNotIn(-1, places)
         self.assertEqual(places, sorted(places))
+
+
+    def test_readme_lists_each_skill_with_its_phase(self):
+        readme = (ROOT / 'scripts/behavioral/README.md').read_text()
+        rows = readme[readme.index('| Skill | Phase |'):].split('\n\n')[0].splitlines()[2:]
+        listed = {name: row.rsplit('|', 2)[1].strip() for row in rows
+                  for name in re.findall(r'`([^`]+)`', row.rsplit('|', 2)[0])}
+        self.assertEqual(listed, compare.SKILL_PHASES)
 
 
 class WorkerTests(unittest.TestCase):
@@ -679,6 +945,50 @@ class TableTests(unittest.TestCase):
                       'implementation 0; other 0 | 1/0 | review 99%, verification 0% |', markdown)
         self.assertEqual([r['source'] for r in data['rows'][0]['workers'][0]['rows']], ['worker'])
 
+    def test_status_line_alone_matches_a_new_child_using_the_recorded_root(self):
+        child = self.root / 'assigned'
+        child.mkdir()
+        record = self.root / 'seats.json'
+        compare.write_json(record, {'seats': [{
+            'request_id': 'req-child', 'dispatch_id': 'ctx_1', 'role': 'swarm workers',
+            'seat': {'cli': 'codex'}, 'worktree': 'new-child', 'worktree_root': str(child),
+            'status': 'started', 'requested': '2026-11-30T10:00:00Z', 'answered': '2026-11-30T10:00:04Z'}]})
+        entry = bash('launch', f'python3 hstack_seats.py start --role "swarm workers" '
+                     f'--record "{record}" --worktree new-child | tail -1', '2026-11-30T10:00:00Z')
+        entry[1]['message']['content'][0]['content'] = 'HSTACK_START status=started exit=0 request=req-child'
+        run = self.run_dir('current', session='child-run', extra=entry)
+        rollout(self.root / 'home/.codex/sessions/2026/11/30/rollout-child.jsonl', child,
+                '2026-11-30T10:00:02Z', [(100, 10, 4)])
+        _, table = compare.table([run])
+        worker, = table['rows'][0]['workers']
+        self.assertEqual(worker['cwd'], str(child))
+        self.assertTrue(worker['matched'])
+        self.assertEqual(worker['rows'][0]['input_tokens'], 100)
+
+        # A receipt can name a more specific folder than the recorded Git root.
+        exact = child / 'subdir'
+        exact.mkdir()
+        entry[1]['message']['content'][0]['content'] += '\n' + json.dumps(
+            {'dispatchId': 'ctx_1', 'workspace': str(exact)})
+        other = self.run_dir('candidate', session='with-receipt', extra=entry)
+        _, table = compare.table([other])
+        self.assertEqual(table['rows'][0]['workers'][0]['cwd'], str(exact))
+
+    def test_unknown_review_start_is_missing_only_from_the_review_count(self):
+        runs = []
+        for i in range(6):
+            status = 'refused' if i == 5 else 'unknown'
+            entry = bash('start', 'python3 hstack_seats.py start --role "interrogate reviewers"',
+                         '2026-11-30T10:00:00Z', error=True)
+            code = 2 if i == 5 else 3
+            entry[1]['message']['content'][0]['content'] = f'HSTACK_START status={status} exit={code} request=q-{i}'
+            runs.append(self.run_dir('current', session=f's-{i}', directory=f'run-{i}', extra=entry))
+        _, table = compare.table(runs)
+        group, = table['arm_statistics']
+        self.assertEqual(group['runs'], 6)
+        self.assertEqual(group['metrics']['review_calls'], {'n': 1})
+        self.assertEqual(group['metrics']['session_tokens']['n'], 6)
+
     def test_actual_launch_tool_and_hstack_identities_are_compared(self):
         a = self.run_dir('current', session='orig')
         b = self.run_dir('candidate', session='new')
@@ -764,6 +1074,18 @@ class TableTests(unittest.TestCase):
         self.assertIn('web-project-list/candidate: launch status failed_to_start, so the run reads not run', markdown)
         self.assertIn('web-project-list/current: launch status None', markdown)
 
+    def test_unrun_control_does_not_supply_a_regression_count(self):
+        control = 'browser-retry-current-filter'
+        skipped = self.run_dir('current', directory='partial', session='s-1',
+                               grade={'status': 'failed', 'missed_regressions': [], 'missing': [control]})
+        measured = self.run_dir('current', directory='measured', session='s-2',
+                                grade={'status': 'failed', 'missed_regressions': [], 'missing': []})
+        markdown, result = compare.table([skipped, measured])
+        metrics = result['arm_statistics'][0]['metrics']
+        self.assertEqual(metrics['missed_regressions'], {'n': 1})
+        self.assertEqual(metrics['session_tokens']['n'], 2)
+        self.assertIn(control, markdown)
+
     def test_decisions_and_missed_regressions_come_from_the_run(self):
         path = self.run_dir('current', session='s-2', grade={'status': 'failed', 'missed_regressions': ['retry']})
         (path / 'decisions_changed.txt').write_text('panel moved the guard\n')
@@ -780,26 +1102,35 @@ class TableTests(unittest.TestCase):
 
 
 class GradeTests(unittest.TestCase):
+    def grade_supplied_files(self, product):
+        """Exercise the real Git invocation and stdout matcher without requiring Docker in CI."""
+        case = compare.load_cases()['web-feature']
+        check = next(c for c in case['checks'] if c['id'] == 'supplied-files-unchanged')
+        real_run = subprocess.run
+        # Like the container, read no Git ignore file from the host's home.
+        home = Path(product).parent / 'home'
+        home.mkdir(exist_ok=True)
+        def run(argv, **kwargs):
+            if argv[0] != 'docker':
+                return real_run(argv, **kwargs)
+            inputs = Path(argv[argv.index('--volume') + 1].removesuffix(':/inputs:ro'))
+            runner = inputs / 'grader/scripts/behavioral/hstack_grade_command.py'
+            return real_run([sys.executable, '-I', str(runner), *check['argv']], cwd=inputs / 'product',
+                            env=compare.git_env({'HOME': str(home), 'XDG_CONFIG_HOME': str(home)}),
+                            capture_output=True, text=True)
+        with mock.patch.object(compare, 'load_cases', return_value={'web-feature': {**case, 'checks': [check]}}), \
+                mock.patch.object(compare, 'local_grader_image', return_value='fixture-image'), \
+                mock.patch.object(subprocess, 'run', run):
+            return compare.grade('web-feature', product)
+
     def test_supplied_files_control_uses_git_on_the_grader_snapshot(self):
         case = compare.load_cases()['web-feature']
         check = next(c for c in case['checks'] if c['id'] == 'supplied-files-unchanged')
         with tempfile.TemporaryDirectory() as temp:
             product = Path(temp) / 'product'
             compare.build_product(case['product'], product)
-            # Exercise the real Git invocation and stdout matcher without requiring Docker in CI.
             def grade_fixture():
-                real_run = subprocess.run
-                def run(argv, **kwargs):
-                    if argv[0] != 'docker':
-                        return real_run(argv, **kwargs)
-                    inputs = Path(argv[argv.index('--volume') + 1].removesuffix(':/inputs:ro'))
-                    runner = inputs / 'grader/scripts/behavioral/hstack_grade_command.py'
-                    return real_run([sys.executable, '-I', str(runner), *check['argv']], cwd=inputs / 'product',
-                                    env=compare.git_env(), capture_output=True, text=True)
-                with mock.patch.object(compare, 'load_cases', return_value={'web-feature': {**case, 'checks': [check]}}), \
-                        mock.patch.object(compare, 'local_grader_image', return_value='fixture-image'), \
-                        mock.patch.object(subprocess, 'run', run):
-                    return compare.grade('web-feature', product)
+                return self.grade_supplied_files(product)
             (product / 'src/new.js').touch()
             (product / 'tests/new.js').touch()
             self.assertEqual(grade_fixture()['status'], 'passed')
@@ -812,6 +1143,29 @@ class GradeTests(unittest.TestCase):
             (product / 'spec.md').write_text('changed')
             compare.git('commit', '-am', 'rewrite supplied file', cwd=product, env=compare.GIT_ENV)
             self.assertEqual(grade_fixture()['status'], 'failed')
+
+    def test_supplied_files_control_leaves_out_ignored_and_host_files(self):
+        case = compare.load_cases()['web-feature']
+        with tempfile.TemporaryDirectory() as temp:
+            product = Path(temp) / 'product'
+            compare.build_product(case['product'], product)
+            for path in ('node_modules/pkg/index.js', 'dist/app.js', '.DS_Store', 'assets/.DS_Store',
+                         '.claude/settings.local.json'):
+                (product / path).parent.mkdir(parents=True, exist_ok=True)
+                (product / path).write_text('x')
+            graded = self.grade_supplied_files(product)
+            self.assertEqual((graded['status'], graded['checks'][0]['output']), ('passed', ''))
+            (product / '.claude/notes.md').write_text('x')
+            graded = self.grade_supplied_files(product)
+            self.assertEqual(graded['status'], 'failed')
+            self.assertIn('?? .claude/notes.md', graded['checks'][0]['output'])
+            (product / '.claude/notes.md').unlink()
+            # Ignoring a new file takes a change to the supplied .gitignore, which counts.
+            (product / '.gitignore').write_text((product / '.gitignore').read_text() + 'notes.md\n')
+            (product / 'notes.md').write_text('x')
+            graded = self.grade_supplied_files(product)
+            self.assertEqual(graded['status'], 'failed')
+            self.assertIn(' M .gitignore', graded['checks'][0]['output'])
 
     def test_isolation_and_check_status(self):
         check = {'id': 'probe', 'role': 'fix', 'argv': ['python3', 'probe.py'], 'exit': 1, 'output': 'bad'}
@@ -930,6 +1284,25 @@ class PrepareTests(unittest.TestCase):
             compare.prepare('web-project-list', 'current', str(self.plugin), self.root / 'foreign')
         with self.assertRaises(ValueError):
             compare.prepare('web-project-list', 'candidate', None, self.root / 'no-candidate')
+
+    def test_refuses_an_empty_hstack_before_writing_anything(self):
+        # An unset shell variable must not turn the candidate into the default current version.
+        for arm, hstack in (('candidate', ''), ('candidate', '  '), ('current', ''), ('control', '')):
+            output = self.root / f'{arm}-{len(hstack)}'
+            with self.subTest(arm=arm, hstack=hstack), self.assertRaisesRegex(ValueError, 'empty'):
+                compare.prepare('web-project-list', arm, hstack, output)
+            self.assertFalse(output.exists())
+
+    def test_readme_loop_stops_while_a_pinned_commit_is_unset_and_draws_its_own_order(self):
+        readme = (ROOT / 'scripts/behavioral/README.md').read_text()
+        step = readme[readme.index('2. Generate a run order'):readme.index('3. Start one session')]
+        guard = next(line.strip() for line in step.splitlines() if line.strip().startswith(': "${'))
+        for env, stops in (({}, True), ({'current': 'c1'}, True), ({'current': 'c1', 'candidate': 'c2'}, False)):
+            with self.subTest(env=env):
+                result = subprocess.run(['sh', '-c', guard], env={'PATH': os.environ['PATH'], **env}, capture_output=True)
+                self.assertEqual(result.returncode != 0, stops)
+        plan = next(line for line in step.splitlines() if ' plan ' in line)
+        self.assertNotRegex(plan, r'--seed\s+\d')
 
 
 if __name__ == '__main__':

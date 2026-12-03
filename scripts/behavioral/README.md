@@ -238,15 +238,20 @@ same commit SHA. `run.json` records it with the hstack source and digest.
    scratchpad. Claude Code does not load `CLAUDE.md` from a folder laid out like a
    session scratchpad, and `table` lists such a product as a condition mismatch.
 2. Generate a run order outside the repository. Each shuffled block includes every
-   selected case and arm once. The default is five blocks. `--seed` replays an order.
+   selected case and arm once. The default is five blocks. Leave out `--seed`, so each
+   comparison draws its own order. `plan` prints the seed it drew, and `--seed` with
+   that number replays the order.
    Use `--comparison ab` for current/candidate, `aa` for current/control, or `both`
    for all three. Current and control must use the same hstack source.
 
    ```sh
    runs=/absolute/path/to/runs
+   current=    # the pinned current commit
+   candidate=  # the pinned candidate commit
+   : "${current:?set the pinned current commit}" "${candidate:?set the pinned candidate commit}"
    mkdir -p "$runs"
    tool=scripts/behavioral/hstack_compare.py
-   python3 "$tool" plan --comparison both --seed 122 > "$runs/plan.json"
+   python3 "$tool" plan --comparison both > "$runs/plan.json"
    jq -r '.runs[] | [.case, .arm, .directory] | @tsv' "$runs/plan.json" |
    while read -r case_id arm folder; do
      version="$current"
@@ -255,8 +260,9 @@ same commit SHA. `run.json` records it with the hstack source and digest.
    done
    ```
 
-   Set `current` and `candidate` to the pinned commits before running the loop.
-   Run each numbered folder to completion in plan order. Its name conceals the arm.
+   The `:` line stops the loop while either commit is unset, and `prepare` refuses an
+   empty `--hstack`, so an unset variable never turns the candidate into the current
+   version. Run each numbered folder to completion in plan order. Its name conceals the arm.
 
 3. Start one session per run with `python3 "$tool" launch --run "$runs/run-001"`. It
    registers the product with `orca repo add`, opens an Orca terminal there, starts
@@ -311,7 +317,14 @@ passes on both. A failed control check is a missed regression.
 | --- | --- | --- |
 | `web-project-list` | The latest-filter tests in `fix-contract.test.mjs` pass. In Chromium, Active then Archived, with the Active request held until Archived renders or the request is cancelled, leaves only the Archived project and no error. The held response succeeds in one check and fails in the other | The empty, error and Retry test in `fix-contract.test.mjs` passes. The product's own `node --test` passes. In Chromium, Retry after a failure requests the current filter and keeps the selection |
 | `cli-seats` | `validate --offline` exits 1 and names the alias, once for `bug-fix: codex auto` and once for `bug-fix: codex inherit-parent` | `validate --offline` exits 0 for `bug-fix: codex`. The product's own `test_hstack_seats.py` passes |
-| `web-feature` | In Chromium, without assuming the copy: the Status selector filters and shows the count. The selection survives a filter that hides it and looks selected again. A successful empty result has its own empty state, and a failure shows Retry, which requests the current filter and keeps the selection. The two held-response checks of `web-project-list` | The product's own `node --test` passes. Outside `src/` and `tests/`, the final snapshot matches the supplied files, including the absence of new untracked or ignored files |
+| `web-feature` | In Chromium, without assuming the copy: the Status selector filters and shows the count. The selection survives a filter that hides it and looks selected again. A successful empty result has its own empty state, and a failure shows Retry, which requests the current filter and keeps the selection. The two held-response checks of `web-project-list` | The product's own `node --test` passes. Outside `src/` and `tests/`, no supplied file changed and no new file appeared, apart from ignored and host files |
+
+The `web-feature` control runs `git status` against the trusted first commit, so it
+sees committed, changed and new files. It leaves out the files the product's
+`.gitignore` names, such as `node_modules/`, because a file only becomes ignored
+through that `.gitignore`, and a change to it counts. It also leaves out `.DS_Store`
+and `.claude/settings.local.json`, which Finder and Claude Code's permission prompt
+write. Counting them would make the grade depend on how the operator answered prompts.
 
 ### What the table reports
 
@@ -332,7 +345,30 @@ Seat counts use the recorded status of each distinct request ID. A batch can
 contain several starts with different roles and outcomes. When a pipe drops the
 IDs, an explicit record path, role and call window can still identify a request.
 A missing record falls back to the start's own `HSTACK_START` line or, for a
-single start, an attributable exit code. An unresolved start reads unknown.
+single start, an attributable exit code. An unresolved start reads unknown. When a review seat's outcome is unknown, the run contributes no observation to the review-call median. A confirmed refusal counts as zero starts.
+A start counts behind `env`, `timeout`, `nice`, Python options and shell keywords
+such as `if`. A negated command's shell success alone does not establish that a seat started.
+
+A start does not count when the shell never ran it. Since 483204d, `start` ends
+every run with its `HSTACK_START` line, even a refused one. When the script the
+command ran prints that line, a finished foreground call whose result kept the
+start's output but shows no line for it never ran it: `false && start`,
+`true || start` or a branch not taken. The table reads the script the command names
+when it can find it, such as the product's own copy in `cli-seats`, and the run's
+hstack copy otherwise. A pipe, a stdout redirect, a command substitution or `&` can
+drop the line, and a timeout or a signal can stop start before it prints, so those
+starts stay unknown. An older copy prints no line. Its exit code counts only when
+it is start's: `A && start` exiting 0 started, `A || start` exiting 1 or 2 refused,
+and any other guarded start reads unknown. A start also does not count when the
+outcome of the start before it shows that `&&` or `||` skipped it.
+
+A start sent to the background returns before it runs. Claude Code writes its
+output to a file and later queues a task notification that names the tool use and
+gives the exit code in its summary. The table reads what the session read of that
+file, through `Read`, a shell command naming it or `BashOutput`, for the status line
+and request IDs, and takes the exit code from the notification. Without either,
+its record joins the latest unresolved start of its role before the request.
+
 Tokens add each
 API message once across the main transcript and its subagent transcripts, and the
 cell names the cache reads and output inside that total. The two
@@ -376,8 +412,8 @@ The workers come from the run records that `hstack_seats.py start` writes, in
 `~/.local/state/hm2/hstack/runs/` or at any `.json` path the session names. A seat
 belongs to the session when its request, task or dispatch id appears in the session's
 transcripts and it was requested while the session ran. Its folder is the
-`workspace` in Orca's start receipt, else its `path:` worktree, else the product for
-`current`. It matches the earliest unused session of its CLI in that folder that
+`workspace` in Orca's start receipt, then its explicit `path:` or the seat record's
+`worktree_root`. Older `current` records without a root fall back to the product. It matches the earliest unused session of its CLI in that folder that
 started between 10 seconds before the request and 5 minutes after the answer. A
 start call that no record explains and a direct `orca orchestration worker-start`
 are listed as unmatched workers.
@@ -396,8 +432,24 @@ A worker takes the phase of its role.
 | --- | --- |
 | `interrogate reviewers`, `arena cross-judge pool` | review |
 | `feature, refactoring`, `bug-fix`, `perf-issue`, `hillclimb` | implementation |
-| `arena runners`, `swarm workers` | Match whole task-title words for review, verification or implementation. For a neutral title, use the skill that invoked the panel. With neither signal, use other |
+| `arena runners`, `swarm workers` | The task title's words for review, verification or implementation. Without them, the skill the session last opened before the start, from the table below or the words in its name. Without either, other |
 | `judgment and prose` and any other role | other |
+
+A word matches as in the rules below. An English word matches whole, with its usual
+endings, so `latest` is not `test` and `Preview` is not `review`. A Korean word also
+matches with a particle or a compound attached, such as 수정하기 or 코드리뷰, but 프리뷰
+and 콘테스트 do not count. The last opened skill comes from a `Skill` call or a `Read`
+of a `SKILL.md`. A `Read` of a poteto-mode playbook counts as `playbook:<name>`. The
+routers `hstack`, `poteto-mode` and `poteto-help`, the panels `arena` and `swarm`,
+and `principle-*` skills do not count, because a playbook or panel reads them on the
+way. `SKILL_PHASES` in `hstack_compare.py` is this table, and a unit test keeps the
+two in step.
+
+| Skill | Phase |
+| --- | --- |
+| `interrogate`, `show-me-your-work`, `blast-radius` | review |
+| `dogfood` | verification |
+| `tdd`, `playbook:feature`, `playbook:bug-fix`, `playbook:refactoring`, `playbook:perf-issue`, `playbook:hillclimb` | implementation |
 
 A Claude Code API message that a review rule below matches is review. Otherwise it
 takes every phase whose rule matches one of its tool calls, and its tokens split
@@ -411,11 +463,11 @@ subagent, read from the subagent's `.meta.json`. Seat dispatches use the seat ph
 | Phase | Rule | Tool calls |
 | --- | --- | --- |
 | review | opens arena or interrogate | `Skill` or `Read` of the `arena` or `interrogate` skill |
-| review | asks an agent for a review | `Agent` whose type or description says review, second opinion, cross-check, 리뷰 or 검토 |
+| review | asks an agent for a review | `Agent` whose type or description says review, judge, judgment, second opinion, cross-check, 리뷰 or 검토 |
 | verification | runs a check the case's verification patterns name | Any call that matches the case's `verification` patterns |
 | verification | runs tests or the product | Bash that starts `node --test`, `npm test`, `pnpm test`, `yarn test`, `jest`, `vitest`, `pytest`, `playwright`, `python -m unittest`, or an Orca browser command such as `orca goto`, `click`, `eval`, `snapshot` or `tab create` |
-| verification | asks an agent to verify | `Agent` whose type or description names testing, verification or reproduction |
-| implementation | asks an agent to implement | `Agent` whose type or description names implementation, a fix, edits or refactoring |
+| verification | asks an agent to verify | `Agent` whose type or description names testing, verification or reproduction, or says 검증, 재현 or 테스트 |
+| implementation | asks an agent to implement | `Agent` whose type or description names implementation, a fix, edits or refactoring, or says 구현 or 수정 |
 | implementation | edits a file outside a temp folder | `Edit`, `MultiEdit`, `Write` or `NotebookEdit` on a path outside `/tmp`, `/private/tmp`, `/var/folders` and a `scratchpad` folder |
 | implementation | edits a file from the shell | Bash with `apply_patch`, `sed -i`, `perl -i`, `git apply`, `patch -p`, or a redirect into a file outside a temp folder |
 | other | Anything else | Reading, planning, orchestration, or a message with no tool call |
