@@ -34,7 +34,14 @@ def prose_lines(lines, *, list_indent=0):
 
 
 def section(text, anchor, *, include_subsections=False):
+    # A comment may start before the cited heading or step. Mask fenced examples
+    # first so a literal comment opener in example code cannot hide later prose.
     lines = text.splitlines()
+    prose = dict(prose_lines(lines))
+    structural = '\n'.join(prose.get(i, '') for i in range(len(lines)))
+    visible = re.sub(r'<!--.*?(?:-->|\Z)', lambda m: '\n' * m[0].count('\n'), structural, flags=re.S)
+    lines = [visible_line if i in prose else line
+             for i, (visible_line, line) in enumerate(zip(visible.split('\n'), lines))]
     headings = []
     for i, line in prose_lines(lines):
         match = re.match(r'^(#{1,6}) (.+)$', line)
@@ -199,6 +206,9 @@ class AdapterStepQuoteTests(unittest.TestCase):
             perf.write_text(f'### Perf issue\n1. {baseline}\n2. Trace the code.\n')
             phases.write_text(f'## Phase C\n{judge}\n## Phase D\nKeep the audit trail.\n')
             self.assertEqual(missing_quotes(adapter, 'overrides'), (2, []))
+
+            perf.write_text(f'### Perf issue\n1. Measure locally. <!--\n   {baseline} -->\n2. Continue.\n')
+            self.assertEqual(len(missing_quotes(adapter, 'overrides')[1]), 1)
 
             for spaces in (3, 4, 6):
                 with self.subTest(fence_indent=spaces):
