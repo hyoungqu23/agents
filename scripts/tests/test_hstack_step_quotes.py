@@ -33,13 +33,21 @@ def prose_lines(lines, *, list_indent=0):
             yield i, line
 
 
+# Match inline code as a unit, before interpreting any comment delimiters
+# inside it. Backtick runs must have equal length. A span can wrap a line
+# within its Markdown block but cannot cross a blank line or an ATX heading.
+CODE_OR_COMMENT = re.compile(
+    r'(?<!`)(?P<ticks>`+)(?!`)(?:[^\n]|\n(?![ \t]*(?:\n|#{1,6}(?:\s|$))))*?'
+    r'(?<!`)(?P=ticks)(?!`)|(?P<comment><!--.*?(?:-->|\Z))', re.S)
+
+
 def section(text, anchor, *, include_subsections=False):
     # A comment may start before the cited heading or step. Mask fenced examples
     # first so a literal comment opener in example code cannot hide later prose.
     lines = text.splitlines()
     prose = dict(prose_lines(lines))
     structural = '\n'.join(prose.get(i, '') for i in range(len(lines)))
-    visible = re.sub(r'<!--.*?(?:-->|\Z)', lambda m: '\n' * m[0].count('\n'), structural, flags=re.S)
+    visible = CODE_OR_COMMENT.sub(lambda m: '\n' * m[0].count('\n') if m['comment'] else m[0], structural)
     lines = [visible_line if i in prose else line
              for i, (visible_line, line) in enumerate(zip(visible.split('\n'), lines))]
     headings = []
@@ -133,6 +141,15 @@ class AdapterStepQuoteTests(unittest.TestCase):
         for table, expected in TABLES.items():
             with self.subTest(table=table):
                 self.assertEqual(table_problems(ADAPTER, table, expected), [])
+
+    def test_literal_comment_openers_leave_later_headings_visible(self):
+        for example in ('`<!--`', '``a ` <!-- token``', '`one\n<!-- two`'):
+            with self.subTest(example=example):
+                doc = f'Example: {example}.\n## First\nKeep this.\n<!-- hide\n## Hidden\n-->\n## Phase C\nUse a judge.'
+                self.assertIn('Keep this.', section(doc, 'first'))
+                self.assertEqual(section(doc, 'phase-c'), '## Phase C\nUse a judge.')
+                with self.assertRaisesRegex(ValueError, 'found 0'):
+                    section(doc, 'hidden')
 
     def test_count_mismatch_names_the_constant_to_update(self):
         with tempfile.TemporaryDirectory() as temp:
