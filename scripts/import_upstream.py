@@ -233,7 +233,7 @@ def runtime_entry(lock, entry, relative, executable):
             or runtime_path(entry.get('path', '')))
 
 
-def returned_components(source, lock, known, files):
+def returned_components(lock, known, files, previous):
     """Imported runtime components the lock's commit lacked and the checkout has again.
 
     Sync reported each one as deleted upstream and its entry is still here. The
@@ -247,9 +247,7 @@ def returned_components(source, lock, known, files):
                                     files[upstream][1] == '100755')}
     if not candidates or not lock.get('commit'):
         return set()
-    try:
-        previous = upstream_files(source, lock['commit'], root.rstrip('/'))
-    except subprocess.CalledProcessError:
+    if previous is None:
         raise SystemExit(
             f"nothing was written: the checkout lacks the lock's commit {lock['commit']}, "
             'which tells whether an imported runtime component was deleted upstream; fetch it')
@@ -357,7 +355,13 @@ def sync(plugin, source, accept_new=False):
     entries = [entry for entry in lock['files'] if not entry.get('upstream')]
     anchor = (inject_rule(lock) or {}).get('anchor')
     included = set(lock.get('include', []))
-    returned = returned_components(source, lock, known, files)
+    previous_files = {}
+    if lock.get('commit'):
+        try:
+            previous_files = upstream_files(source, lock['commit'], root.rstrip('/'))
+        except subprocess.CalledProcessError:
+            previous_files = None
+    returned = returned_components(lock, known, files, previous_files)
     returned.update(path for path, entry in known.items()
                     if entry.get('needs_include') and entry['status'] in IMPORTED)
     # A folder skip does not reclassify existing imports. An exact skip can
@@ -403,7 +407,8 @@ def sync(plugin, source, accept_new=False):
             continue
         elif entry['status'] == 'skipped':
             # Listed apart, so a skipped change does not read as imported.
-            if entry.get('upstream_blob') != blob:
+            old_file = previous_files.get(upstream) if previous_files else None
+            if entry.get('upstream_blob') != blob or (old_file and old_file[1] != mode):
                 report['skipped_changed'].append(upstream)
         elif mode != '120000' and (entry.get('upstream_blob') != blob
                                    or bool(entry.get('executable')) != executable):

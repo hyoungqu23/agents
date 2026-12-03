@@ -1137,6 +1137,14 @@ class SyncPullRequestTests(ImportFixture):
         self.assertTrue(import_upstream.is_executable(self.plugin / 'skills/beta/SKILL.md'))
         self.assertEqual(self.problems(), [])
 
+    def test_pr_lists_skipped_mode_change_when_an_import_changes(self):
+        (self.pack / 'skills/gone/SKILL.md').chmod(0o755)
+        self.write(self.pack / 'README.md', 'updated readme')
+        self.commit('change skipped mode and imported content')
+        body = self.prepare()
+        self.assertEqual(self.section(body, '바뀌었지만 `skip`이라 들이지 않은 원문 파일'),
+                         '- `vendor/pack/skills/gone/SKILL.md`')
+
     def test_pr_lists_changed_skipped_files_apart_from_imports(self):
         self.write(self.pack / 'skills/gone/SKILL.md', '# Gone 2\n')
         self.write(self.pack / 'README.md', 'new upstream readme\n')
