@@ -278,7 +278,7 @@ python3 <hstack>/scripts/hstack_seats.py start --role <role> --worktree <selecto
 - `--instructions` replaces the kickoff line `Read <path>/worker.md before anything else.` that `poteto-mode` asks for. Do not also write that line into the spec.
 - `--worktree current` for a worker that only reads. A worker that writes gets its own: `--worktree new-child --name <short-name>`. Its spec tells it to commit there and to report the worktree path, branch and commits. Its changes are not in your checkout, so before a later step reproduces, checks, stages or commits them, bring the commits in with `git cherry-pick`, or run that step in the worker's worktree.
 - Use one `--record` file for the whole run. A new run gets a path that does not exist yet, such as `~/.local/state/hm2/hstack/runs/<date>-<HHMMSS>-<slug>.json`. `start` joins the Run an existing record names, so reuse a path only to resume that run. Add `--run <run id>` only when this session is bound to another Run.
-- The run's `base_commit` records the coordinator's HEAD when the record was created. For each `path:` start, the seat's `worktree` names the resolved directory and `worktree_head` holds its Git HEAD, or `null` if it has no readable HEAD. When an older record contains relative `path:` selectors, resume it from the original coordinator directory.
+- The run's `base_commit` records the coordinator's HEAD when the record was created. Each seat's `worktree_head` records the HEAD of the folder it starts in: the directory a `path:` start names, the Orca coordinator terminal's checkout for `current` (even after a shell directory change), and for any other selector the `workspace` that Orca's answer names. It is `null` when that folder has no readable HEAD or Orca's answer names none. The record keeps the resolved `worktree_root` for collision checks. A recovered start reads the same workspace fields from its receipt. A `path:` seat's `worktree` names the resolved directory. When an older record contains relative `path:` selectors, resume it from the original coordinator directory.
 - An agy worker reads nothing outside its own workspace without asking. Pass every other path it must read with `--reads`. When `start` refuses those reads, start another seat of the role with `--index` or report that the step did not run.
 - Keep at most four workers open at once.
 - Run each `start` as its own shell call and read all of its output. Do not pipe it into `tail`, `head` or `grep`, and do not put several starts in one shell call: the shell then reports only the last command's exit code.
@@ -315,6 +315,8 @@ python3 <hstack>/scripts/hstack_seats.py finish --record <record> --dispatch <di
 ```
 
 Add `--usage '{"input_tokens":1800,"output_tokens":320,"cost_usd":0.03}'` with the figures the CLI or transcript reports for that Dispatch. Omit unreported metrics. If none are available, omit `--usage` and the record stores `null`. A dropout with no contributions gets counts of zero and the cause in `--reason`.
+
+A start that failed before Orca gave it a Dispatch has no Dispatch id. Name it with `--request <request id>` instead of `--dispatch`, taking the id from its `HSTACK_START` line or the record. A seat that `start` refused has no entry in the record, so name it only in the report.
 
 When verification or the arena pick is still pending, omit both counts and say what is pending in `--reason`. Run `finish` again with both counts and the decision once known. The first call records the UTC finish time in `finished`. Completing a pending decision or repeating a call keeps that time and the measured usage. Each retry has its own Dispatch.
 
@@ -397,7 +399,14 @@ Then, for each seat:
 
    When it fails, do not start the seat. Report the command and its output, then compare `git -C <worktree> status` with yours and fix the copy by hand, or treat the seat as a dropout. When `cmp` reports a difference, the seat's files differ from yours even though `apply` succeeded. A rename that changes only letter case, and an untracked folder that is a Git repository of its own, are known to fail here.
 
-4. Start the seat in it with `--worktree path:<worktree>`. Within a run record, each directory belongs to one panel role and seat index. `start` resolves the path and refuses a second panel seat that names the same directory with exit 2, even when both starts arrive together. A retry or agy fallback for the original role and index can reuse it.
+4. Start the seat in it with `--worktree path:<worktree>`. A panel seat takes no other selector. `start` refuses with exit 2, before it starts anything:
+
+   - a panel seat whose path is in the Orca coordinator terminal's worktree or the Git worktree the shell runs in.
+   - a `path:` start in a Git worktree that another seat already uses in the same run record, when either of the two is a panel seat. A seat is its role, its index and whether it is a race arm. A retry or agy fallback of the same seat can reuse its worktree.
+
+   `start` compares the tops of the Git worktrees, so a subfolder, a symbolic link or another spelling of a path counts as the same worktree. A path outside Git is compared as itself. For an ordinary seat, an existing-worktree selector such as `name:`, `branch:` or `active` is resolved with local Orca first. The start uses the exact path it checked. If the lookup fails, the start is refused. It checks the recorded root under the record's lock, including folders Orca assigned to earlier race arms. When an older selector has no saved root, the receipt must identify it before a panel can use the folder. Neither check looks at other run records.
+
+   An arm of swarm's model race also takes an `arena runners` seat, but `start` reads it as a race arm only with `--race`. A race arm is not a panel seat. It may start on `current` or `new-child` and may share a worktree with another race arm or with a seat outside a panel, but not with a panel seat. The record marks it with `"race": true`.
 
 ### Spec
 
@@ -467,16 +476,16 @@ Follow the skill with Panels, `arena runners` as the role and `candidate` as the
 - Phase F runs in your checkout.
 - The synthesis note names candidates by letter and adds each letter's seat from the run record, so the reader learns which vendor wrote what only after the pick.
 
-Release the judge after its report. Ask before deleting the candidate worktrees; an unpicked candidate's work lives only there.
+After the judge reports, record its result and release it as Workers' Finishing says. Ask before deleting the candidate worktrees; an unpicked candidate's work lives only there.
 
 ## swarm
 
-- Phase A step 3. The worker seat is the `swarm workers` line from `hstack_seats.py seats`. A `claude` seat runs as `Agent` calls, as Models says. A `codex` or `agy` seat runs each worker as an Orca worker through `start --role "swarm workers"`. A model race takes its arms from the seats of `arena runners`, one arm per seat with `start --role "arena runners" --index <n>`, and names each arm's seat up front. Before the first Orca worker, run `preflight` for the role, as Panels' Seats step 1 says.
-- Phase B. With Orca workers, start at most four at a time. When a batch has reported, read the results, release those workers, and start the next. Their worktrees stay.
+- Phase A step 3. The worker seat is the `swarm workers` line from `hstack_seats.py seats`. A `claude` seat runs as `Agent` calls, as Models says. A `codex` or `agy` seat runs each worker as an Orca worker through `start --role "swarm workers"`. A model race takes its arms from the seats of `arena runners`, one arm per seat with `start --role "arena runners" --index <n> --race`, and names each arm's seat up front. Without `--race`, `start` reads the arm as an arena panel seat and refuses `current` and `new-child`. A retry or agy fallback of an arm keeps `--race`. Before the first Orca worker, run `preflight` for the role, as Panels' Seats step 1 says.
+- Phase B. With Orca workers, start at most four at a time. When a batch has reported, read the results, record each worker's result and release it as Workers' Finishing says, then start the next. Their worktrees stay.
   - A worker that writes gets `--worktree new-child --name <slug>-<n>`, plus `--base-branch <ref>` when the brief names a branch or commit, which is what `environment: "cloud"` and `cloud_base_branch` map to.
   - A worker that verifies or measures named SHAs, or must read another branch, gets its own worktree at that ref with `--worktree new-child --name <slug>-<n> --base-branch <ref>`, so your uncommitted changes never reach a result that names a commit. Any other worker that only reads gets `--worktree current`, and its brief forbids `git checkout` and `git switch`, so it never moves your checkout. This replaces the Claude Code adapter's "Tell the worker to check out `<b>` first" for Orca workers.
-- Phase C. A worker that reported but left out its SHAs or method finished its Task, so it is not retried. Ask again once the way it first ran. An Orca worker, a `claude` arm of a model race included, gets a new Task on the same seat: `start` with the same `--role` and `--index`, a spec that names what was missing, and the same worktree (`path:<worktree>`, or `current`). A worker that first ran as an `Agent` call gets a new `Agent` call. `--task` with `--retry-of` is only for a Dispatch that failed or was lost.
-- Every worker that started is released before the report, which lists them and the kept worktrees.
+- Phase C. A worker that reported but left out its SHAs or method finished its Task, so it is not retried. Ask again once the way it first ran. An Orca worker, a `claude` arm of a model race included, gets a new Task on the same seat: `start` with the same `--role` and `--index`, and `--race` for an arm, a spec that names what was missing, and the same worktree (`path:<worktree>`, or `current`). A worker that first ran as an `Agent` call gets a new `Agent` call. `--task` with `--retry-of` is only for a Dispatch that failed or was lost.
+- Every worker that started has its result recorded and is released before the report, as Workers' Finishing says. The report lists them and the kept worktrees.
 
 ## setup-pstack
 

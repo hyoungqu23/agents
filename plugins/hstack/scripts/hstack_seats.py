@@ -5,7 +5,7 @@
     validate   check the seats file; setup-pstack runs this before it finishes
     preflight  check that the seats of the named roles can start now
     start      check one seat, record the request, then start it as an Orca worker
-    finish     record a settled worker's finish time, usage and outcome by Dispatch
+    finish     record a settled worker's finish time, usage and outcome by Dispatch or request
 
 A seat is `<cli> [<model> [<effort>]]` with cli `claude`, `codex` or `agy`.
 agy takes a Google model id that carries its own effort and nothing else.
@@ -66,6 +66,11 @@ CROSS_VENDOR = PANELS
 NAMED_ROLES = ('arena runners', 'interrogate reviewers')
 # A panel compares seats, so it needs two to start.
 PANEL_RUNNERS = ('arena runners', 'interrogate reviewers')
+# A panel seat works in its own worktree, named with path: so start can check that no
+# other seat uses it. An arm of swarm's model race (start --race) takes an arena runners
+# seat but is not a panel seat: read-only arms start on current, the others on new-child.
+PANEL_WORKTREES = ('path',)
+RACE_WORKTREES = ('path', 'current', 'new-child')
 VENDOR_WORDS = re.compile(r'claude|codex|agy|gemini|gpt|openai|anthropic|google|opus|fable|sonnet'
                           r'|haiku|neon|argon|hydrogen|flash', re.I)
 REPORT_RULES = ('command(orca orchestration send)', 'command(orca orchestration check)')
@@ -294,41 +299,119 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
 
 
+def git_env():
+    """The environment for a Git command run with -C: a coordinator in a Git hook can
+    have GIT_DIR set, which overrides -C."""
+    return {key: value for key, value in os.environ.items()
+            if key not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')}
+
+
 def base_commit(directory=None):
     try:
         if directory is None:
             result = run('git', 'rev-parse', 'HEAD')
         else:
-            # A coordinator in a Git hook can have GIT_DIR set. It overrides -C.
-            env = {key: value for key, value in os.environ.items()
-                   if key not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')}
-            result = run('git', '-C', str(directory), 'rev-parse', '--verify', 'HEAD', env=env)
+            result = run('git', '-C', str(directory), 'rev-parse', '--verify', 'HEAD',
+                         env=git_env())
         return result.stdout.strip() if result.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
         return None
 
 
 def worktree_path(selector):
-    if not selector or not selector.startswith('path:'):
+    if not isinstance(selector, str) or not selector.startswith('path:'):
         return None
     if selector == 'path:':
         raise ValueError('path: needs a worktree directory')
     return Path(selector[5:]).expanduser().resolve()
 
 
-def check_panel_path(data, role, index, path):
-    """A panel's role and index keep their directory across retries and fallback."""
+def existing_worktree_path(selector):
+    """Resolve an existing Orca selection once, then start on that exact path."""
+    try:
+        result = run('orca', 'worktree', 'show', '--environment', 'local', '--worktree', selector, '--json')
+        reply = json.loads(result.stdout)
+        if result.returncode or not reply['ok']:
+            raise ValueError('Orca could not identify a unique worktree')
+        folder = reply['result']['worktree']['path']
+        if not isinstance(folder, str) or not os.path.isabs(folder):
+            raise ValueError('Orca did not return an absolute worktree path')
+        return Path(folder).resolve()
+    except (OSError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
+        raise ValueError(f'cannot resolve worktree {selector}: {error}') from error
+
+
+def worktree_root(path):
+    """The top of the Git worktree that holds path, or path itself outside Git."""
+    try:
+        result = run('git', '-C', str(path), 'rev-parse', '--show-toplevel', env=git_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return path
+    top = result.stdout.strip()
+    return Path(top).resolve() if result.returncode == 0 and top else path
+
+
+def same_folder(one, other):
+    # samefile also catches case aliases on a case-insensitive filesystem.
+    try:
+        return one == other or (one.exists() and other.exists() and one.samefile(other))
+    except OSError:
+        return False
+
+
+def panel_seat(role, race):
+    """Whether a start with this role is a panel seat, not an arm of swarm's model race."""
+    return role in PANEL_RUNNERS and not race
+
+
+def coordinator_root():
+    """worker-start's current selector belongs to the terminal, even after a shell cd."""
+    try:
+        result = run('orca', 'terminal', 'show', '--environment', 'local', '--terminal',
+                     os.environ['ORCA_TERMINAL_HANDLE'], '--json')
+        reply = json.loads(result.stdout)
+        if result.returncode or not reply['ok']:
+            raise ValueError('Orca could not identify the coordinator terminal')
+        folder = reply['result']['terminal']['worktreePath']
+        if not isinstance(folder, str) or not os.path.isabs(folder):
+            raise ValueError('Orca did not return an absolute worktree path')
+        return worktree_root(Path(folder).resolve())
+    except (KeyError, TypeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise ValueError(f'cannot resolve the coordinator worktree: {error}') from error
+
+
+def shared_worktree(data, role, index, race, root):
+    """An earlier seat in the worktree at root, when either of the two
+    is a panel seat. A seat is its role, its index and whether it is a race arm, and keeps
+    its worktree across retries and fallback. Race arms and seats outside a panel may share."""
     for seen in data['seats']:
-        other = seen.get('role')
-        if other not in PANEL_RUNNERS or (other, seen.get('index')) == (role, index):
+        if (seen.get('role'), seen.get('index'), bool(seen.get('race'))) == (role, index, race) or \
+                not (panel_seat(role, race) or panel_seat(seen.get('role'), seen.get('race'))):
             continue
-        previous = worktree_path(seen.get('worktree'))
-        if previous is None:
-            continue
-        # samefile also catches case aliases on a case-insensitive filesystem.
-        if previous == path or (previous.exists() and path.exists() and previous.samefile(path)):
-            raise ValueError(f'{path} already belongs to seat {seen.get("index")} of {other} '
-                             'in this record; give each panel seat its own worktree')
+        previous = seen.get('worktree_root')
+        if not previous:
+            path = worktree_path(seen.get('worktree'))
+            if path is not None:
+                previous = worktree_root(path)
+            elif seen.get('worktree') and seen.get('status') != 'failed':
+                # Older records kept only the selector. The commit cannot identify a worktree.
+                kept = kept_answer(seen) if seen.get('request_id') else None
+                previous = kept.get('worktree_root') if isinstance(kept, dict) else None
+                if not previous:
+                    raise ValueError(f'cannot confirm the worktree for {seen.get("worktree")}; '
+                                     'check the earlier worker before starting a panel in this record')
+        if previous and same_folder(Path(previous), root):
+            return seen
+    return None
+
+
+def answered_folder(receipt):
+    """The worker's folder that Orca's answer names, as `<repo>::<path>` or a path, or None."""
+    workspace = find(receipt, 'workspace')
+    if not isinstance(workspace, str):
+        return None
+    folder = workspace.rpartition('::')[2]
+    return Path(folder) if folder.startswith('/') else None
 
 
 def find(data, *keys):
@@ -409,6 +492,15 @@ def checked_arguments(args):
         problems.append('a retry reuses its Task\'s spec; leave out --spec-file and --instructions')
     if not args.task and not args.spec_file:
         problems.append('a new worker needs --spec-file')
+    if args.race and args.role != 'arena runners':
+        problems.append('--race starts an arm of swarm\'s model race, which takes arena runners seats')
+    kinds = RACE_WORKTREES if args.race else PANEL_WORKTREES if args.role in PANEL_RUNNERS else ()
+    kind = 'path' if args.worktree.startswith('path:') else args.worktree
+    if kinds and (kind not in kinds or args.worktree == 'path'):
+        allowed = ' or '.join('path:<its own worktree>' if kind == 'path' else kind for kind in kinds)
+        hint = ('; an arm of swarm\'s model race adds --race'
+                if args.role == 'arena runners' and not args.race else '')
+        problems.append(f'{args.role} takes --worktree {allowed}, not {args.worktree}{hint}')
     if args.role in NAMED_ROLES:
         # The judge reads candidates by path, so no name on the way may say who wrote one.
         kind, _, selector = args.worktree.partition(':')
@@ -456,14 +548,21 @@ def outcome(returncode, receipt):
     return 'unknown'
 
 
-def answer_fields(status, receipt, run_id=None, task_id=None):
-    """The record fields that an answer from Orca fills in."""
-    return {'status': status, 'answered': now(),
-            'run_id': find(receipt, 'runId', 'run_id') or run_id,
-            'task_id': find(receipt, 'taskId', 'task_id') or task_id,
-            'dispatch_id': find(receipt, 'dispatchId', 'dispatch_id'),
-            'worker': find(receipt, 'terminal'),
-            'stage': find(receipt, 'failedStage', 'stage') if status != 'started' else None}
+def answer_fields(status, receipt, entry):
+    """Read the same placement and IDs from a direct or recovered start receipt."""
+    fields = {'status': status, 'answered': now(),
+              'run_id': find(receipt, 'runId', 'run_id') or entry.get('run_id'),
+              'task_id': find(receipt, 'taskId', 'task_id') or entry.get('task_id'),
+              'dispatch_id': find(receipt, 'dispatchId', 'dispatch_id'),
+              'worker': find(receipt, 'terminal'),
+              'stage': find(receipt, 'failedStage', 'stage') if status != 'started' else None}
+    if status == 'started' and not entry.get('worktree_root'):
+        folder = answered_folder(receipt)
+        if folder:
+            fields['worktree_root'] = str(worktree_root(folder))
+        if 'worktree_head' not in entry:
+            fields['worktree_head'] = base_commit(folder) if folder else None
+    return fields
 
 
 def known_ids(fields):
@@ -535,7 +634,7 @@ def kept_answer(entry):
     if state == 'pending' and isinstance(receipt, dict):
         # Still running or cut off. Its receipt may already name the Dispatch Orca
         # accepted (receipt.accepted.dispatchId), which the record keeps.
-        return {**answer_fields('unknown', receipt, entry.get('run_id'), entry.get('task_id')),
+        return {**answer_fields('unknown', receipt, entry),
                 'reason': 'Orca reports the request pending'}
     if state != 'completed':
         return f'Orca reports the request {state}'
@@ -544,7 +643,7 @@ def kept_answer(entry):
     # Read the receipt as the start's own answer would have been read.
     live = receipt.get('state') in LIVE_STATES
     status = outcome(0 if live else 1, {'ok': live, 'result': receipt})
-    return {**answer_fields(status, receipt, entry.get('run_id'), entry.get('task_id')),
+    return {**answer_fields(status, receipt, entry),
             'recovered': 'request-show'}
 
 
@@ -585,7 +684,7 @@ def start_checked(args, attempt):
     # Orca takes only a UUID here.
     request = str(uuid.uuid4())
     record = Path(args.record).resolve() if args.record else state_dir() / f'hstack-{request}.json'
-    same_seat = seat_matcher(args.role, index, args.fallback)
+    same_seat = seat_matcher(args.role, index, args.fallback, args.race)
     data = peek(record)
     # A start that names another Run must not touch this record, not even to recover it.
     if args.run and data.get('run_id') and args.run != data['run_id']:
@@ -600,23 +699,39 @@ def start_checked(args, attempt):
         return refuse([f'use an Agent call for the claude seat of {args.role}'])
     try:
         path = worktree_path(args.worktree)
+        is_panel = panel_seat(args.role, args.race)
+        coordinator = coordinator_root() if args.worktree == 'current' or (is_panel and path) else None
+        if (path is None and args.role not in PANEL_RUNNERS and not args.race
+                and args.worktree not in ('current', 'new-child', 'new-top-level')):
+            path = existing_worktree_path(args.worktree)
     except (OSError, RuntimeError, ValueError) as error:
         return refuse([str(error)])
+    root = None
     if path is not None:
         args.worktree = f'path:{path}'
-    refused = checked_arguments(args) + preflight([seat], args.reads)
+        root = worktree_root(path)
+    elif args.worktree == 'current':
+        root = coordinator
+    refused = checked_arguments(args)
+    if is_panel and root is not None and (same_folder(root, coordinator)
+                                          or same_folder(root, worktree_root(Path.cwd()))):
+        refused.append(f'{args.worktree} is in {root}, the coordinator or the checkout start runs in; '
+                       'give each panel seat its own worktree')
+    refused += preflight([seat], args.reads)
     if refused:
         return refuse(refused)
 
     with contextlib.ExitStack() as binding:
-        return start_worker(args, seat, index, binding, attempt, request, record, same_seat, path)
+        return start_worker(args, seat, index, binding, attempt, request, record, same_seat,
+                            path, root)
 
 
-def seat_matcher(role, index, fallback):
-    """Whether a record entry is this seat: its role, its index and whether it is the fallback."""
+def seat_matcher(role, index, fallback, race):
+    """Identify the seat to recover. Older records may not distinguish race arms."""
     def same_seat(seen):
-        return (seen.get('role'), seen.get('index'), bool(seen.get('fallback'))) == \
-            (role, index, bool(fallback))
+        return (seen.get('role') == role and seen.get('index') == index
+                and bool(seen.get('fallback')) == bool(fallback)
+                and ('race' not in seen or seen['race'] == race))
     return same_seat
 
 
@@ -655,13 +770,14 @@ class Unconfirmed(Exception):
         self.entries = entries
 
 
-def start_worker(args, seat, index, binding, attempt, request, record, same_seat, path):
+def start_worker(args, seat, index, binding, attempt, request, record, same_seat, path, root):
     command = ['orca', 'orchestration', 'worker-start', '--environment', 'local',
                '--agent', CLIS[seat['cli']], '--worktree', args.worktree,
                '--retry-request', request, '--json']
     wait = args.timeout_ms / 1000 + 120 if args.timeout_ms else 900
     entry = {'request_id': request, 'role': args.role, 'index': index, 'seat': seat,
-             'fallback': args.fallback, 'worktree': args.worktree, 'name': args.name,
+             'fallback': args.fallback, 'race': args.race, 'worktree': args.worktree,
+             'name': args.name,
              'run_id': args.run, 'status': 'starting', 'pid': os.getpid()}
     if args.task:
         # Another attempt at the same Task keeps Orca's retry chain and its breaker.
@@ -698,10 +814,16 @@ def start_worker(args, seat, index, binding, attempt, request, record, same_seat
         blocking = in_the_way(data, same_seat, bound=True)
         if blocking:
             raise Unconfirmed(blocking)
-        if path is not None:
-            if args.role in PANEL_RUNNERS:
-                check_panel_path(data, args.role, index, path)
-            entry['worktree_head'] = base_commit(path)
+        shared = (shared_worktree(data, args.role, index, args.race, root)
+                  if root is not None else None)
+        if shared:
+            kind = 'race arm' if shared.get('race') else 'seat'
+            raise ValueError(f'{args.worktree} is in {root}, which {kind} {shared.get("index")} of '
+                             f'{shared.get("role")} already uses in this record; '
+                             'give each panel seat its own worktree')
+        if root is not None:
+            entry['worktree_root'] = str(root)
+            entry['worktree_head'] = base_commit(path or root)
         # Counted from now, not from before the wait for the binding lock: past the
         # deadline, a start still marked starting has stopped without an answer.
         requested = datetime.datetime.now(datetime.timezone.utc)
@@ -762,7 +884,7 @@ def answered(args, record, entry, result):
     except json.JSONDecodeError:
         receipt = None
     status = 'unknown' if lost else outcome(result.returncode, receipt)
-    found = answer_fields(status, receipt, entry['run_id'], args.task)
+    found = answer_fields(status, receipt, entry)
     if lost:
         found['error'] = (str(lost) or type(lost).__name__)[-2000:]
     if status == 'started' and result.returncode != 0:
@@ -854,17 +976,20 @@ def refuse(problems):
 def finish(args):
     counts = (args.accepted, args.rejected)
     outcome = {'accepted': args.accepted, 'rejected': args.rejected, 'reason': args.reason.strip()}
+    # A start that failed before Orca named a Dispatch has only its request id.
+    key, label, value = (('dispatch_id', 'Dispatch', args.dispatch) if args.dispatch is not None
+                         else ('request_id', 'request', args.request))
 
     def settle(data):
-        entries = [entry for entry in data['seats'] if entry.get('dispatch_id') == args.dispatch]
+        entries = [entry for entry in data['seats'] if entry.get(key) == value]
         if len(entries) != 1:
-            raise ValueError(f'expected one entry for Dispatch {args.dispatch}, found {len(entries)}')
+            raise ValueError(f'expected one entry for {label} {value}, found {len(entries)}')
         entry = entries[0]
         prior = entry.get('outcome')
         if prior and prior['accepted'] is not None and prior != outcome:
-            raise ValueError('this Dispatch already has a final outcome')
+            raise ValueError(f'this {label} already has a final outcome')
         if args.usage is not None and entry.get('usage') not in (None, args.usage):
-            raise ValueError('this Dispatch already has different usage')
+            raise ValueError(f'this {label} already has different usage')
         entry.setdefault('finished', now())
         entry['usage'] = args.usage if args.usage is not None else entry.get('usage')
         entry['outcome'] = outcome
@@ -873,6 +998,8 @@ def finish(args):
         record = args.record.resolve()
         if not record.is_file():
             raise ValueError(f'no run record at {args.record}')
+        if not value:
+            raise ValueError(f'--{label.lower()} needs an id')
         if counts.count(None) == 1 or any(count < 0 for count in counts if count is not None):
             raise ValueError('give --accepted and --rejected together as nonnegative counts')
         if not outcome['reason']:
@@ -909,6 +1036,8 @@ def main(argv=None):
     begin.add_argument('--index', type=int,
                        help="the seat's place in the role's list; the judge pool skips claude seats")
     begin.add_argument('--fallback', action='store_true', help='use the agy fallback seat')
+    begin.add_argument('--race', action='store_true',
+                       help="an arm of swarm's model race on an arena runners seat, not a panel seat")
     begin.add_argument('--task-title', default='hstack worker')
     begin.add_argument('--spec-file')
     begin.add_argument('--task', help='retry: the Task whose attempt failed')
@@ -927,7 +1056,9 @@ def main(argv=None):
     begin.add_argument('--record', help='run record file; one is created when omitted')
     end = commands.add_parser('finish')
     end.add_argument('--record', required=True, type=Path, help='existing run record file')
-    end.add_argument('--dispatch', required=True, help='the settled worker Dispatch')
+    named = end.add_mutually_exclusive_group(required=True)
+    named.add_argument('--dispatch', help='the settled worker Dispatch')
+    named.add_argument('--request', help='the start request id, for a start without a Dispatch')
     end.add_argument('--usage', type=json.loads, help='JSON object of measured usage, if available')
     end.add_argument('--accepted', type=int, help='number of accepted findings or contributions')
     end.add_argument('--rejected', type=int, help='number rejected; omit both counts until decided')
