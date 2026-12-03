@@ -26,13 +26,17 @@ class AgentBrowserTests(unittest.TestCase):
         self.log = self.root / 'calls'
         self.env = dict(PATH=tmp.name + ':' + os.environ['PATH'], HOME=tmp.name)
         self.response = self.root / 'response'
-        self.reply()
+        self.reply_blank_launch()
         fake = self.root / 'agent-browser'
         fake.write_text("""#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
-(Path(__file__).parent / 'calls').write_text(json.dumps([sys.argv[1:], {k:v for k,v in os.environ.items() if k.startswith('AGENT_BROWSER_')}]))
-print((Path(__file__).parent / 'response').read_text())
+with (Path(__file__).parent / 'calls').open('a') as log:
+    print(json.dumps([sys.argv[1:], {k:v for k,v in os.environ.items() if k.startswith('AGENT_BROWSER_')}]), file=log)
+if sys.argv[3:] == ['session', 'list', '--json']:
+    print(json.dumps({'success': True, 'data': {'sessions': os.getenv('ACTIVE_SESSIONS', '').split()}}))
+else:
+    print((Path(__file__).parent / 'response').read_text())
 print('ws://localhost/private-test-token user:secret@', file=sys.stderr)
 sys.exit(int(os.getenv('EXIT', '0')))
 """)
@@ -40,6 +44,56 @@ sys.exit(int(os.getenv('EXIT', '0')))
 
     def reply(self, **data):
         self.response.write_text(json.dumps({'success': True, 'data': data}))
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def reply_blank_launch(self, **lifecycle):
+        self.reply(tabs=[{'tabId': 't1', 'active': True, 'targetId': 'original', 'url': 'about:blank', 'title': ''}],
+                   lifecycle={'launched': True, 'reused': False, **lifecycle})
+
+    def test_repeated_launch_never_sends_a_navigation(self):
+        self.env['ACTIVE_SESSIONS'] = 'qa'
+        self.invoke(*LAUNCH, ok=False)
+        inventory = ['--session', 'qa', 'session', 'list', '--json']
+        self.assertEqual([args for args, _ in self.calls()], [inventory])
+        del self.env['ACTIVE_SESSIONS']
+        # A second caller took the name between inventory and initialization.
+        self.reply_blank_launch(launched=False, reused=True)
+        self.invoke(*LAUNCH, ok=False)
+        self.assertEqual([args for args, _ in self.calls()],
+                         [inventory, ['--session', 'qa', '--no-auto-connect', 'tab', 'list', '--json']])
+        self.reply(tabs=[{'targetId': 'ambiguous', 'active': True, 'url': 'about:blank'}])
+        self.invoke(*LAUNCH, ok=False)
+
+    def test_literal_text_never_changes_the_connection(self):
+        for action in ('fill', 'type'):
+            for value in ('-1', '-', '--profile=other', '--json', '한 글'):
+                for args in ([value], [value, '--json'], ['--', value]):
+                    self.invoke('run', 'qa', action, '@e1', *args)
+                    argv, _ = self.calls()[-1]
+                    self.assertEqual(argv, ['--session', 'qa', action, '@e1', '--json', '--', value])
+            self.invoke('run', 'qa', action, '--json', '@e1', '-1')
+            self.assertEqual(self.calls()[-1][0], ['--session', 'qa', action, '@e1', '--json', '--', '-1'])
+            for extra in (['--cdp', '1922'], ['value', '--session', 'other']):
+                self.invoke('run', 'qa', action, '@e1', *extra, ok=False)
+                self.assertFalse(self.log.exists())
+
+    def test_restrictions_use_effective_confirmation_setting(self):
+        for config, env_value, expected in [
+            ({'confirmInteractive': False}, None, False), ({}, '0', False),
+            ({}, 'NO', False), ({}, 'False', False), ({}, '', False),
+            ({'confirmInteractive': False}, 'yes', True), ({'confirmInteractive': True}, '0', True),
+            ({'confirmInteractive': False, 'allowedDomains': []}, None, True),
+        ]:
+            with self.subTest(config=config, env=env_value):
+                self.config.write_text(json.dumps(config))
+                self.env.pop('AGENT_BROWSER_CONFIRM_INTERACTIVE', None)
+                if env_value is not None:
+                    self.env['AGENT_BROWSER_CONFIRM_INTERACTIVE'] = env_value
+                result = json.loads(self.invoke(*LAUNCH))['data']
+                self.assertIs(result['dogfood']['userRestrictions'], expected)
+                self.assertEqual((result['targetId'], result['url']), ('original', 'about:blank'))
 
     def invoke(self, *args, ok=True):
         self.log.unlink(missing_ok=True)
@@ -72,10 +126,10 @@ sys.exit(int(os.getenv('EXIT', '0')))
         self.env.update(AGENT_BROWSER_CONFIG=str(self.config), AGENT_BROWSER_PROXY=proxy)
         original = json.dumps({'proxy': proxy, 'allowedDomains': ['example.invalid']})
         self.config.write_text(original)
-        self.reply(lifecycle={'effectiveLaunch': {'proxy': proxy}})
+        self.reply_blank_launch(effectiveLaunch={'proxy': proxy})
         self.invoke(*LAUNCH)
-        args, env = json.loads(self.log.read_text())
-        self.assertEqual(args, ['--session', 'qa', '--no-auto-connect', *LAUNCH[2:]])
+        args, env = self.calls()[-1]
+        self.assertEqual(args, ['--session', 'qa', '--no-auto-connect', 'tab', 'list', '--json'])
         self.assertEqual(env, {'AGENT_BROWSER_' + k: self.env['AGENT_BROWSER_' + k] for k in allowed})
         self.assertEqual(original, self.config.read_text())
         self.assertEqual(list(self.run_dir.iterdir()), [])
@@ -86,7 +140,7 @@ sys.exit(int(os.getenv('EXIT', '0')))
         project = self.run_dir / 'agent-browser.json'
         project.write_text('{"profile":"ignored","allowedDomains":["invalid"]}')
         self.invoke(*LAUNCH)
-        self.assertNotIn('--config', json.loads(self.log.read_text())[0])
+        self.assertNotIn('--config', self.calls()[-1][0])
         self.assertFalse(self.config.exists())
 
     def test_unusable_files_never_reach_cli(self):
@@ -108,20 +162,20 @@ sys.exit(int(os.getenv('EXIT', '0')))
 
     def test_configured_auto_connect_cannot_redirect_followup_queries(self):
         self.config.write_text('{"autoConnect":true}')
-        for action in (LAUNCH, ('run', 'qa', 'tab', 'list'), ('fingerprint', 'qa')):
+        for action in (LAUNCH, ('borrow', 'qa', '--auto-connect'), ('run', 'qa', 'tab', 'list'), ('fingerprint', 'qa')):
             self.invoke(*action, ok=False)
             self.assertFalse(self.log.exists())
 
     def test_borrow_and_run_arguments(self):
         for option in (['--auto-connect'], ['--cdp', '12345'], ['--profile', '/tmp/test profile']):
             self.invoke('borrow', 'qa', *option)
-            self.assertEqual(json.loads(self.log.read_text())[0], ['--session', 'qa', *option, 'tab', 'list', '--json'])
+            self.assertEqual(self.calls()[-1][0], ['--session', 'qa', *option, 'tab', 'list', '--json'])
         for option in ([], ['--cdp'], ['--profile','--cdp'], ['--auto-connect','--auto-connect'],
                        ['--cdp','12','open','url'], ['--auto-connect','--profile','x']):
             self.invoke('borrow', 'qa', *option, ok=False)
             self.assertFalse(self.log.exists())
         self.invoke('run', 'qa', 'tab', 'list', '--json')
-        self.assertEqual(json.loads(self.log.read_text())[0], ['--session', 'qa', 'tab', 'list', '--json'])
+        self.assertEqual(self.calls()[-1][0], ['--session', 'qa', 'tab', 'list', '--json'])
         for flag in ('--no-auto-connect', '--session=other', '--config', '--profile'):
             self.invoke('run', 'qa', 'snapshot', flag, ok=False)
             self.assertFalse(self.log.exists())
@@ -137,5 +191,5 @@ sys.exit(int(os.getenv('EXIT', '0')))
 
     def test_connection_change_stops_launch(self):
         for setting in ('cdp', 'auto-connect', 'provider'):
-            self.reply(lifecycle={'settings': {'changes': [{'option': setting}]}})
+            self.reply_blank_launch(settings={'changes': [{'option': setting}]})
             self.invoke(*LAUNCH, ok=False)

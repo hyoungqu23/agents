@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
-import { lstat, mkdir, open, readFile, realpath, unlink } from 'node:fs/promises';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { lstat, open, readFile, realpath, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -12,7 +12,7 @@ const allowedMethods = new Set([
   'Page.startScreencast', 'Page.screencastFrameAck', 'Page.stopScreencast',
 ]);
 const connectionChanges = new Set(['cdp', 'auto-connect', 'profile', 'provider', 'state', 'restore']);
-const restrictions = ['ALLOWED_DOMAINS', 'ACTION_POLICY', 'CONFIRM_ACTIONS', 'CONFIRM_INTERACTIVE'];
+const restrictions = ['ALLOWED_DOMAINS', 'ACTION_POLICY', 'CONFIRM_ACTIONS'];
 
 class ObservationError extends Error {}
 
@@ -87,8 +87,10 @@ function getEndpoint(args) {
 
 function checkTarget(args, recorded) {
   requireThat(recorded?.driver === args.driver && recorded.ownership === 'own', 'An owned target is required.');
-  requireThat(!recorded.userRestrictions && !restrictions.some(k => 'AGENT_BROWSER_' + k in process.env),
-    'Direct CDP is blocked by user restrictions.');
+  const interactive = (process.env.AGENT_BROWSER_CONFIRM_INTERACTIVE ?? '').toLowerCase();
+  const envRestricted = !['', '0', 'false', 'no'].includes(interactive) ||
+    restrictions.some(k => 'AGENT_BROWSER_' + k in process.env);
+  requireThat(!recorded.userRestrictions && !envRestricted, 'Direct CDP is blocked by user restrictions.');
   if (args.driver === 'orca') {
     requireThat(recorded.browserPageId === args.page && recorded.orcaVersion === child('orca', ['--version']),
       'Orca page or version mismatch.');
@@ -115,7 +117,7 @@ export function verifyMethod(method) {
 
 // One outstanding request at a time. A deadline covers the handshake and each
 // reply, including a peer that silently stops sending after accepting a socket.
-async function connect(endpoint, WebSocketClass, timeout) {
+async function connect(endpoint, WebSocketClass, timeout, signal) {
   const socket = new WebSocketClass(endpoint);
   let nextId = 0;
   let onFrame;
@@ -133,7 +135,7 @@ async function connect(endpoint, WebSocketClass, timeout) {
       pending = { id, resolve, reject, timer: setTimeout(() => settle('CDP timed out.'), timeout) };
     });
   }
-  socket.addEventListener('open', () => settle(null));
+  socket.addEventListener('open', () => settle(null, true));
   socket.addEventListener('error', () => settle('CDP connection failed.'));
   socket.addEventListener('close', () => settle('CDP connection closed.'));
   socket.addEventListener('message', event => {
@@ -145,11 +147,20 @@ async function connect(endpoint, WebSocketClass, timeout) {
       settle('Invalid CDP response.');
     }
   });
+  const opening = wait(0);
+  const cancelOpening = () => settle(null, false);
+  signal?.addEventListener('abort', cancelOpening, { once: true });
+  if (signal?.aborted) cancelOpening();
   try {
-    await wait(0);
+    if (!await opening) {
+      socket.close();
+      return null;
+    }
   } catch (error) {
     socket.close();
     throw error;
+  } finally {
+    signal?.removeEventListener('abort', cancelOpening);
   }
   return {
     async send(method, params = {}, sessionId) {
@@ -174,8 +185,11 @@ async function connect(endpoint, WebSocketClass, timeout) {
   };
 }
 
+const cancelledBeforeRecording = Object.freeze({ frames: 0, interrupted: true });
+
 async function recordFrames(args, connection, sessionId, signal) {
-  await mkdir(args.out, { mode: 0o700 });
+  if (signal?.aborted) return cancelledBeforeRecording;
+  mkdirSync(args.out, { mode: 0o700 });
   let frames = 0;
   let stop;
   const finished = new Promise(resolve => { stop = resolve; });
@@ -184,7 +198,7 @@ async function recordFrames(args, connection, sessionId, signal) {
   const timer = setTimeout(stop, args.seconds * 1000);
   signal?.addEventListener('abort', interrupted, { once: true });
   connection.setFrameHandler(event => {
-    if (event.sessionId !== sessionId || failure) return;
+    if (event.sessionId !== sessionId || failure || signal?.aborted) return;
     try {
       const bytes = Buffer.from(event.params.data, 'base64');
       requireThat(bytes[0] === 0xff && bytes[1] === 0xd8, 'Invalid JPEG frame.');
@@ -214,7 +228,9 @@ async function recordFrames(args, connection, sessionId, signal) {
 }
 
 async function observe(args, connection, signal) {
+  if (signal?.aborted) return cancelledBeforeRecording;
   const { targetInfos } = await connection.send('Target.getTargets');
+  if (signal?.aborted) return cancelledBeforeRecording;
   let sessionId;
   let target;
   if (args.driver === 'agent-browser') {
@@ -253,6 +269,8 @@ const fingerprint = value => createHash('sha256').update(value).digest('hex');
 
 export async function run(argv, { WebSocketClass = globalThis.WebSocket, timeout = 8000, signal } = {}) {
   const args = parse(argv);
+  const recordingSignal = args.action === 'screencast' ? signal : undefined;
+  if (recordingSignal?.aborted) return cancelledBeforeRecording;
   const runPath = await realpath(args.run);
   const recorded = parseRecord(await readFile(runPath, 'utf8')).browser;
   let output;
@@ -269,16 +287,18 @@ export async function run(argv, { WebSocketClass = globalThis.WebSocket, timeout
       if (error.code !== 'ENOENT') throw error;
     }
   }
+  if (recordingSignal?.aborted) return cancelledBeforeRecording;
   checkTarget(args, recorded);
   const endpoint = getEndpoint(args);
   if (args.driver === 'agent-browser' && fingerprint(endpoint) !== recorded.cdpFingerprint) {
     const stable = fingerprint(getEndpoint(args)) === fingerprint(endpoint);
     throw new ObservationError(stable ? 'Fingerprint mismatch; connection unchanged.' : 'Fingerprint mismatch; connection changed.');
   }
-  const connection = await connect(endpoint, WebSocketClass, timeout);
+  const connection = await connect(endpoint, WebSocketClass, timeout, recordingSignal);
+  if (!connection) return cancelledBeforeRecording;
   let result;
   try {
-    result = await observe({ ...args, out: output }, connection, signal);
+    result = await observe({ ...args, out: output }, connection, recordingSignal);
   } finally {
     connection.close();
   }

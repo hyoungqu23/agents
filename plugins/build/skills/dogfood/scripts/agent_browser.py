@@ -17,7 +17,7 @@ ALLOWED_ENV = {
 }
 RESTRICTIONS = {
     'ALLOWED_DOMAINS': 'allowedDomains', 'ACTION_POLICY': 'actionPolicy',
-    'CONFIRM_ACTIONS': 'confirmActions', 'CONFIRM_INTERACTIVE': 'confirmInteractive',
+    'CONFIRM_ACTIONS': 'confirmActions',
 }
 CONNECTION = {'cdp', 'auto-connect', 'provider', 'profile', 'state', 'restore'}
 # Only per-action options may follow the command. Global flags can redirect a
@@ -58,9 +58,39 @@ def config():
         fail('Cannot read or parse the selected agent-browser config.')
 
 
+def text_arguments(args):
+    action, *parts = args
+    if parts[:1] == ['--json']:
+        parts.pop(0)
+    if len(parts) < 2 or parts[0].startswith('-'):
+        fail('Expected a selector and a text value.')
+    selector, *tail = parts
+    if '--' in tail and len(tail) > 1:
+        delimiter = tail.index('--')
+        if len(tail) != delimiter + 2:
+            fail('Expected one literal value after --.')
+        options, value = tail[:delimiter], tail[-1]
+    else:
+        if len(tail) > 1 and tail[-1] == '--json':
+            tail.pop()
+        options, value = tail[:-1], tail[-1]
+    flags = []
+    while options:
+        option = options.pop(0)
+        if option == '--json':
+            continue
+        if action == 'type' and option == '--clear':
+            flags.append(option)
+        elif action == 'type' and option == '--delay' and options and re.fullmatch(r'[0-9]+', options[0]):
+            flags.extend((option, options.pop(0)))
+        else:
+            fail('Unsupported text action option.')
+    return [action, selector, *flags, '--json', '--', value]
+
+
 def arguments(mode, args):
     if mode == 'launch' and args == ['open', 'about:blank', '--json']:
-        return ['--no-auto-connect', *args]
+        return ['--no-auto-connect', 'tab', 'list', '--json']
     if mode == 'borrow':
         if args == ['--auto-connect'] or (len(args) == 2 and args[0] in ('--cdp', '--profile')
                                           and args[1] and not args[1].startswith('-')):
@@ -68,8 +98,10 @@ def arguments(mode, args):
     if mode == 'fingerprint' and not args:
         return ['get', 'cdp-url', '--json']
     if mode == 'run' and args:
+        if args[0] in ('fill', 'type'):
+            return text_arguments(args)
         if args[0] not in ('tab', 'open', 'back', 'forward', 'reload', 'wait', 'snapshot',
-                           'click', 'dblclick', 'fill', 'type', 'press', 'keyboard', 'hover',
+                           'click', 'dblclick', 'press', 'keyboard', 'hover',
                            'select', 'check', 'uncheck', 'scroll', 'focus', 'find', 'get', 'eval',
                            'console', 'errors', 'network', 'screenshot', 'record', 'close', 'set', 'is'):
             fail('Unsupported dogfood action.')
@@ -105,6 +137,9 @@ def changes(data):
 
 
 def restricted(cfg):
+    interactive = os.environ.get('AGENT_BROWSER_CONFIRM_INTERACTIVE', '').lower()
+    if cfg.get('confirmInteractive', False) is not False or interactive not in ('', '0', 'false', 'no'):
+        return True
     return any(key in cfg or 'AGENT_BROWSER_' + env in os.environ for env, key in RESTRICTIONS.items())
 
 
@@ -119,16 +154,31 @@ def main():
     if any(cfg.get(key) not in (None, False, '') for key in
            ('cdp', 'provider', 'profile', 'state', 'restore', 'sessionName', 'session', 'namespace')):
         fail('Selected config redirects the dogfood session.')
-    if cfg.get('autoConnect') and not (mode == 'borrow' and args == ['--auto-connect']):
+    if cfg.get('autoConnect'):
         fail('Configured autoConnect can redirect later commands. Cannot verify a stable session.')
+    if mode == 'launch':
+        sessions = call(session, ['session', 'list', '--json'])['data']['sessions']
+        if not isinstance(sessions, list) or not all(isinstance(name, str) for name in sessions):
+            fail('Cannot verify active sessions.')
+        if session in sessions:
+            fail('Session name is already in use. Resume with the recorded identity.')
     endpoint_pipe = mode == 'run' and args == ['get', 'cdp-url', '--json']
     if endpoint_pipe and restricted(cfg):
         fail('Direct capture is blocked by session restrictions.')
     result = call(session, command)
     data = result['data']
     keys = changes(data)
-    if mode == 'launch' and (CONNECTION.intersection(keys) or data.get('lifecycle', {}).get('reused')):
-        fail('Launch did not establish a fresh dedicated session.')
+    if mode == 'launch':
+        # Both supported CLIs open a blank tab on the first tab list. A racing
+        # caller can only inspect the winner's tab; it never navigates it.
+        lifecycle = data.get('lifecycle', {})
+        fresh = lifecycle.get('launched') is True and lifecycle.get('reused') is False
+        if not fresh or CONNECTION.intersection(keys):
+            fail('Launch did not establish a fresh dedicated session.')
+        active = [tab for tab in data['tabs'] if tab.get('active') is True]
+        if len(active) != 1 or active[0].get('url') != 'about:blank' or not active[0].get('targetId'):
+            fail('Launch did not identify a fresh blank tab.')
+        data = result['data'] = {key: active[0].get(key) for key in ('url', 'title', 'targetId')}
     if mode == 'fingerprint' or endpoint_pipe:
         if CONNECTION.intersection(keys):
             fail('Endpoint lookup changed the connection.')

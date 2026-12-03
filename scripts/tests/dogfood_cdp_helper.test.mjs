@@ -71,11 +71,13 @@ print(json.dumps({'success':True,'data':data}))
       super();
       assert.equal(address, endpoint);
       sockets.push(this);
+      behavior.onConnect?.();
       if (!behavior.hang) setImmediate(() => this.dispatchEvent(new Event('open')));
     }
     send(raw) {
       const msg = JSON.parse(raw);
       messages.push(msg);
+      behavior.onSend?.(msg);
       const result = {
         'Target.getTargets': { targetInfos: (identity.driver === 'orca' ? ['orca-proxy-target'] :
           ['target1','target2']).map(targetId => ({ targetId, type: 'page', url: 'https://same.invalid' })) },
@@ -206,11 +208,44 @@ test('rejects unsupported methods, untrusted output locations and existing evide
   assert.equal(await readFile(join(f.evidence, 'shot.png'), 'utf8'), 'previous');
 });
 
-test('frames use the attached session and stop before detach on interruption', async t => {
+test('cancelling before connection never creates a folder, socket or driver call', async t => {
   const f = await setup(t);
   const controller = new AbortController();
   const recording = f.run(f.args('screencast'), controller.signal);
   controller.abort();
+  assert.deepEqual(await recording, { frames: 0, interrupted: true });
+  assert.deepEqual(await readdir(f.evidence), []);
+  assert.deepEqual(await f.calls(), []);
+  assert.equal(f.sockets.length, 0);
+});
+
+test('cancelling during the handshake closes the socket before requesting targets', async t => {
+  const f = await setup(t);
+  const controller = new AbortController();
+  f.behavior.hang = true;
+  f.behavior.onConnect = () => setImmediate(() => controller.abort());
+  assert.deepEqual(await f.run(f.args('screencast'), controller.signal), { frames: 0, interrupted: true });
+  assert.equal(f.sockets[0].readyState, 3);
+  assert.deepEqual(f.messages, []);
+  assert.deepEqual(await readdir(f.evidence), []);
+});
+
+test('cancelling while attaching releases the session without starting capture', async t => {
+  const f = await setup(t);
+  const controller = new AbortController();
+  f.behavior.onSend = m => { if (m.method === 'Target.attachToTarget') controller.abort(); };
+  const result = await f.run(f.args('screencast'), controller.signal);
+  assert.deepEqual(result, { frames: 0, interrupted: true });
+  assert.deepEqual(await readdir(f.evidence), []);
+  assert.deepEqual(f.messages.map(m => m.method), ['Target.getTargets','Target.attachToTarget','Target.detachFromTarget']);
+  assert.equal(f.sockets[0].readyState, 3);
+});
+
+test('frames use the attached session and stop before detach on interruption', async t => {
+  const f = await setup(t);
+  const controller = new AbortController();
+  f.behavior.onSend = m => { if (m.method === 'Page.screencastFrameAck') controller.abort(); };
+  const recording = f.run(f.args('screencast'), controller.signal);
   const result = await recording;
   assert.deepEqual(result, { frames: 1, interrupted: true });
   assert.deepEqual(await readdir(join(f.evidence, 'frames')), ['frame-00001.jpg']);
@@ -225,4 +260,22 @@ test('Orca refuses frame recording before contacting the page proxy', async t =>
   const f = await setup(t, orca);
   await assert.rejects(f.run(f.args('screencast')));
   assert.deepEqual(await f.calls(), []);
+});
+
+test('explicitly disabled confirmation allows the same-target CDP fallback', async t => {
+  const f = await setup(t);
+  const file = join(f.dir, 'selected.json');
+  await writeFile(file, JSON.stringify({ confirmInteractive: false }));
+  process.env.AGENT_BROWSER_CONFIG = file;
+  process.env.AGENT_BROWSER_CONFIRM_INTERACTIVE = 'NO';
+  assert.deepEqual((await f.run(f.args('shot'))).pixels, [1, 1]);
+});
+
+test('Orca honors enabled and explicitly disabled interactive confirmation', async t => {
+  const f = await setup(t, orca);
+  process.env.AGENT_BROWSER_CONFIRM_INTERACTIVE = '0';
+  assert.equal((await f.run()).page, 'page2');
+  process.env.AGENT_BROWSER_CONFIRM_INTERACTIVE = 'true';
+  await assert.rejects(f.run(), /restrictions/);
+  assert.equal(f.sockets.length, 1);
 });

@@ -41,6 +41,16 @@ python3 -B "${skill_dir:?set skill_dir to the active skill directory}/scripts/do
 python3 -B "${skill_dir:?set skill_dir to the active skill directory}/scripts/dogfood_result.py" assess --run /state/run.json --before /state/target-before.json --after /state/target-after.json --output /state/assessment.json
 ```
 
+Record the original binding in `run.json.browser` before the first browser
+capture. Version 2 snapshots bind driver and ownership plus the Orca page ID,
+or the agent-browser session, tab ID, target ID and dedicated endpoint fingerprint.
+For a borrowed agent-browser session include the fingerprint only if already recorded.
+Additional notes about the same tab can change during the run. Start a new run
+with fresh evidence when the binding changes. API-only runs can omit `browser`.
+Version 1 snapshots remain readable; their evidence cannot verify a subsequently
+declared browser binding. The recorder reports `browser_identity_unverified`
+in that case.
+
 Capture before and after execution. `digest` identifies the entire scope snapshot.
 Use `observation_target` for run-level target evidence and `check_targets[check_id]`
 for each completed check and its issues. These bind observations to the actual

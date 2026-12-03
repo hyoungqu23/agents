@@ -4,8 +4,7 @@ Check the installed `agent-browser --version` and command help. The verified
 minimum is 0.43.0. On older versions use only verified capabilities. Run browser
 commands through the installed skill's `scripts/agent_browser.sh` (below, `ab`).
 Use a new random short session name for each run. Resume an existing run with
-the recorded pair and `run`; launching again can navigate an existing tab. A session name alone cannot prove
-ownership. Preserve the operator's policy, confirmations and network settings.
+the recorded pair and `run`. A session name alone cannot prove ownership. Preserve the operator's policy, confirmations and network settings.
 
 ## Dedicated session
 
@@ -15,14 +14,17 @@ ownership. Preserve the operator's policy, confirmations and network settings.
    setting stops the run. With `autoConnect: true` the CLI can redirect the
    first option-free tab query to an existing browser even after a dedicated
    blank launch. The wrapper therefore stops before launching in this case.
-   It also checks the config again before subsequent commands. Leave the CLI's project-config discovery in place.
-2. Stop before visiting the app if launch fails or reports an attached browser.
-   Launch checks lifecycle settings for cdp, auto-connect and provider changes.
-   `effectiveLaunch.browserLaunched` also occurs on borrowed browsers.
+   The wrapper checks the config again before subsequent commands. Leave the
+   CLI's project-config discovery in place.
+2. Launch checks the active session names, then uses a non-navigating tab list
+   to initialize the session. Both supported CLIs start it at `about:blank`.
+   Require a fresh lifecycle, an active blank tab with a targetId, and no
+   connection changes. A duplicate launch stops without opening a URL.
 3. In run.json record `browser` with `driver: agent-browser`, `ownership: own`,
    `session`, `tabId`, `targetId`, `userRestrictions` from the launch result and
    `cdpFingerprint` from `"$ab" fingerprint "$session"`. Never print the endpoint.
    Read `"$ab" run "$session" tab list --json` immediately after launch.
+   Record this original binding before the initial evidence capture.
    Require the active targetId to equal the one returned by the blank launch.
    If either lookup fails or a dedicated-session lookup reports a connection
    change in `data.dogfood.settingsChanged`, stop before navigation, capture
@@ -35,7 +37,9 @@ tabId's current targetId with the original. Stop if absent or different, even
 when the URL or tabId still matches. If inactive, use `tab "$tab_id"`, relist and
 verify the active pair. A restarted daemon can recycle t1. Reacquire refs from
 a fresh snapshot after rendering or navigation. One operator controls the
-profile at a time. Do not rely on `--pin-tab` or modifier state across commands.
+profile at a time. For text input use `fill "$ref" "$value"` or `type "$ref" "$value"`.
+The wrapper passes the value literally, including negative numbers or flag-shaped text.
+Do not rely on `--pin-tab` or modifier state across commands.
 
 ## Borrowed session
 
@@ -46,7 +50,10 @@ Use a fresh session name and exactly the connection the user authorized:
 # Alternatively: borrow "$session" --auto-connect OR --profile "$profile"
 ```
 
-The first command returns the tab list. Record `ownership: borrowed`. On resume
+A selected config with `autoConnect: true` blocks borrowing before the first
+CLI call, because later option-free calls could change the target. Explicit
+`--auto-connect` is supported when the selected config leaves automatic
+reconnection disabled. An accepted first command returns the tab list. Record `ownership: borrowed`. On resume
 use `run "$session" tab list --json`. Identify a named existing tab in place.
 For a separate QA tab use `tab new` without a URL, list and record the new pair,
 then navigate there. Use no connection flags on subsequent calls. Preserve

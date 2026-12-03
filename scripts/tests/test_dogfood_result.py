@@ -172,6 +172,54 @@ class DogfoodResultTests(unittest.TestCase):
                 self.assertEqual(target['observation_target'], original['observation_target'])
                 self.assertNotEqual(target['check_targets']['C-1'], original['check_targets']['C-1'])
 
+    def test_browser_identity_binds_initial_capture_and_observations(self):
+        original = {'driver': 'agent-browser', 'ownership': 'own', 'session': 'qa', 'tabId': 't1',
+                    'targetId': 'first', 'cdpFingerprint': 'a' * 64}
+        self.run['browser'] = original.copy()
+        self.recapture()
+        old_check = self.run['checks'][0]['target']
+        old_target = self.run['target_evidence']['target']
+        self.run['browser']['capabilities'] = ['screenshots']
+        self.assertEqual(self.assess()['status'], 'complete')
+        for field, replacement in [('targetId', 'second'), ('cdpFingerprint', 'b' * 64), ('session', 'other')]:
+            self.run['browser'] = {**original, field: replacement}
+            self.write(self.run_path, self.run)
+            new = gate.capture(self.run_path)
+            self.assertNotEqual(new['observation_target'], old_target)
+            self.assertNotEqual(new['check_targets']['C-1'], old_check)
+            self.write(self.after, new)
+            self.run['target_evidence']['target'] = new['observation_target']
+            self.run['checks'][0]['target'] = new['check_targets']['C-1']
+            self.assertEqual(self.assess()['status'], 'invalid')  # Unchanged original before.
+
+    def test_orca_page_or_ownership_change_invalidates_resume(self):
+        self.run['browser'] = {'driver': 'orca', 'ownership': 'own', 'browserPageId': 'one', 'orcaVersion': '1'}
+        self.recapture()
+        self.run['browser']['browserPageId'] = 'two'
+        self.assertEqual(self.assess()['status'], 'invalid')
+        self.run['browser'].update(browserPageId='one', ownership='borrowed')
+        self.assertEqual(self.assess()['status'], 'invalid')
+        del self.run['browser']
+        self.assertEqual(self.assess()['status'], 'invalid')
+
+    def test_borrowed_tab_binds_without_endpoint(self):
+        self.run['browser'] = {'driver': 'agent-browser', 'ownership': 'borrowed', 'session': 'qa',
+                               'tabId': 't1', 'targetId': 'first'}
+        self.recapture()
+        self.assertEqual(self.assess()['status'], 'complete')
+        self.run['browser']['targetId'] = 'replacement'
+        self.assertEqual(self.assess()['status'], 'invalid')
+
+    def test_legacy_browser_snapshot_does_not_vouch_for_new_tab_identity(self):
+        self.run['browser'] = {'driver': 'agent-browser', 'ownership': 'own', 'session': 'qa',
+                               'tabId': 't1', 'targetId': 'first', 'cdpFingerprint': 'a' * 64}
+        self.write(self.run_path, self.run)
+        legacy = gate.capture(self.run_path, schema_version=1)
+        self.write(self.before, legacy); self.write(self.after, legacy)
+        self.run['checks'][0]['target'] = legacy['check_targets']['C-1']
+        self.run['target_evidence']['target'] = legacy['observation_target']
+        self.assertIn('browser_identity_unverified', str(self.assess()['gaps']))
+
     def test_new_check_cannot_borrow_another_checks_target(self):
         self.run['checks'].append({**self.run['checks'][0], 'id': 'C-2', 'axis': 'functional'})
         self.write(self.run_path, self.run)
@@ -191,7 +239,7 @@ class DogfoodResultTests(unittest.TestCase):
         self.assertEqual(self.assess()['status'], 'invalid')
 
     def test_legacy_captures_and_full_digest_observations_remain_readable(self):
-        value = gate.capture(self.run_path)
+        value = gate.capture(self.run_path, schema_version=1)
         for key in ('digest', 'observation_target', 'check_targets'):
             value.pop(key, None)
         value['digest'] = gate.digest(value)
@@ -201,7 +249,7 @@ class DogfoodResultTests(unittest.TestCase):
         self.assertEqual(self.assess()['status'], 'complete')
 
     def test_new_check_cannot_claim_legacy_initial_scope_digest(self):
-        value = json.loads(self.before.read_text())
+        value = gate.capture(self.run_path, schema_version=1)
         for key in ('digest', 'observation_target', 'check_targets'):
             value.pop(key, None)
         value['digest'] = gate.digest(value)

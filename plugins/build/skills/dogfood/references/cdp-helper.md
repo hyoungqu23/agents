@@ -44,7 +44,8 @@ node "$skill_dir/scripts/cdp_helper.mjs" screencast --driver agent-browser --run
 
 Wait for the first frame before input. The default duration is five seconds
 (1–60 supported). SIGINT/SIGTERM stop capture and detach. An interrupted
-recording retains its frames and returns exit 130. Inspect and hash the actual
+recording retains its collected frames and returns exit 130. Cancellation
+before recording starts produces zero frames and releases any attached target. Inspect and hash the actual
 before/after frames. A static image or an incomplete recording cannot establish
 a transition. Orca page commands displace the recording socket.
 
