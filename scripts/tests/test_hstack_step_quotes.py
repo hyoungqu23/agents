@@ -15,27 +15,52 @@ CITATION = re.compile(
 )
 
 
-def section(text, anchor):
-    headings = re.split(r'^#{1,6} (.+)$', text, flags=re.MULTILINE)
-    matches = [title + body for title, body in zip(headings[1::2], headings[2::2])
+def prose_lines(lines):
+    """Yield structural Markdown lines with their original offsets, skipping fenced examples."""
+    fence = ''
+    for i, line in enumerate(lines):
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ''
+        elif marker and (marker[1][0] == '~' or '`' not in marker[2]):
+            fence = marker[1]
+        else:
+            yield i, line
+
+
+def section(text, anchor, *, include_subsections=False):
+    lines = text.splitlines()
+    headings = []
+    for i, line in prose_lines(lines):
+        match = re.match(r'^(#{1,6}) (.+)$', line)
+        if match:
+            headings.append((i, len(match[1]), match[2]))
+    matches = [n for n, (_, _, title) in enumerate(headings)
                if re.sub(r'[^\w -]', '', title.lower()).replace(' ', '-') == anchor]
     if len(matches) != 1:
         raise ValueError(f'expected one heading #{anchor}, found {len(matches)}')
-    return matches[0]
+    n, = matches
+    start, level, _ = headings[n]
+    end = next((i for i, depth, _ in headings[n + 1:]
+                if not include_subsections or depth <= level), len(lines))
+    return '\n'.join(lines[start:end])
 
 
 def numbered_step(text, number):
     lines = text.splitlines()
-    starts = [i for i, line in enumerate(lines) if line.startswith(f'{number}. ')]
+    starts = [i for i, line in prose_lines(lines) if line.startswith(f'{number}. ')]
     if len(starts) != 1:
         raise ValueError(f'expected one step {number}, found {len(starts)}')
     start, = starts
     body = [lines[start]]
+    content_indent = len(number) + 2  # The width of "1. " or "10. ".
     for line in lines[start + 1:]:
-        if re.match(r'^(?:\d+\. |#{1,6} )', line):
-            break
-        if not body[-1].strip() and line and not line[0].isspace():
-            break  # An unindented paragraph after a blank line is outside the list.
+        expanded = line.expandtabs(4)
+        content = expanded.lstrip(' ')
+        if content and len(expanded) - len(content) < content_indent:
+            if not body[-1].strip() or re.match(r'(?:[-*+]|\d+[.)]|#{1,6})(?:\s|$)|>|`{3,}|~{3,}', content):
+                break  # A peer block ends this step; an indented child belongs to it.
         body.append(line)
     return '\n'.join(body)
 
@@ -69,24 +94,83 @@ def missing_quotes(adapter, table):
         if number:
             location += f' step {number}'
         try:
-            scope = section((adapter.parent / path).read_text(), anchor)
+            scope = section((adapter.parent / path).read_text(), anchor, include_subsections=number is None)
             if number:
                 scope = numbered_step(scope, number)
         except (OSError, ValueError) as error:
             problems.append(f'{location}: {error}')
             continue
-        if quote not in ' '.join(scope.split()):
+        instructions = ' '.join(line for _, line in prose_lines(scope.splitlines()))
+        if quote not in ' '.join(instructions.split()):
             problems.append(f'{location}: missing "{quote}"')
     return checked, problems
+
+
+def table_problems(adapter, table, expected):
+    checked, problems = missing_quotes(adapter, table)
+    if checked != expected:
+        # A dropped row or quote changes the count, so removing one takes an edit here too.
+        problems.append(
+            f'{adapter.name}#{table}: {checked} quotes, but TABLES in {Path(__file__).name} '
+            f'expects {expected}. Set it to {checked} if you added or removed a row or quote on purpose.')
+    return problems
 
 
 class AdapterStepQuoteTests(unittest.TestCase):
     def test_every_quote_in_the_shipped_tables(self):
         for table, expected in TABLES.items():
             with self.subTest(table=table):
-                checked, problems = missing_quotes(ADAPTER, table)
-                self.assertEqual(problems, [])
-                self.assertEqual(checked, expected)
+                self.assertEqual(table_problems(ADAPTER, table, expected), [])
+
+    def test_count_mismatch_names_the_constant_to_update(self):
+        with tempfile.TemporaryDirectory() as temp:
+            plugin = Path(temp)
+            adapter = plugin / 'docs/harness/orca.md'
+            phases = plugin / 'skills/figure-it-out/SKILL.md'
+            adapter.parent.mkdir(parents=True)
+            phases.parent.mkdir(parents=True)
+            phases.write_text('## Phase C\nPair delegated work with a judge.\n')
+            row = ('| [Phase C](../../skills/figure-it-out/SKILL.md#phase-c), '
+                   '"Pair delegated work with a judge" | Verify it |\n')
+            adapter.write_text('### Overrides\n\n| pstack text or step | Here |\n| --- | --- |\n' + row * 2)
+            self.assertEqual(table_problems(adapter, 'overrides', 2), [])
+            self.assertEqual(table_problems(adapter, 'overrides', 1), [
+                'orca.md#overrides: 2 quotes, but TABLES in test_hstack_step_quotes.py expects 1. '
+                'Set it to 2 if you added or removed a row or quote on purpose.',
+            ])
+
+    def test_phase_citations_include_descendants_but_not_the_next_phase(self):
+        with tempfile.TemporaryDirectory() as temp:
+            plugin = Path(temp)
+            adapter = plugin / 'docs/harness/orca.md'
+            skill = plugin / 'skills/figure-it-out/SKILL.md'
+            adapter.parent.mkdir(parents=True)
+            skill.parent.mkdir(parents=True)
+            adapter.write_text('### Overrides\n\n| pstack text or step | Here |\n| --- | --- |\n'
+                               '| [Phase C](../../skills/figure-it-out/SKILL.md#phase-c), "Use a judge" | Verify |\n')
+            phase = '## Phase C\n### Delegation\n#### Verification\n'
+            for where, valid in [('', True), ('## Phase D\n', False), ('# Appendix\n', False)]:
+                with self.subTest(where=where):
+                    skill.write_text(phase + where + 'Use a judge.\n')
+                    count, missing = missing_quotes(adapter, 'overrides')
+                    self.assertEqual(count, 1)
+                    self.assertEqual(bool(missing), not valid)
+
+    def test_a_peer_list_ends_the_step_but_a_nested_list_belongs_to_it(self):
+        for bullet in ('-', '*', '+'):
+            with self.subTest(bullet=bullet):
+                text = f'1. Capture a baseline.\n   {bullet} Keep this detail.\n{bullet} Separate advice.\n2. Continue.'
+                self.assertEqual(numbered_step(text, '1'),
+                                 f'1. Capture a baseline.\n   {bullet} Keep this detail.')
+
+    def test_numbered_examples_do_not_count_as_the_cited_step(self):
+        for fence in ('```', '~~~~'):
+            with self.subTest(fence=fence):
+                text = (f'### Playbook\n{fence}text\n### Playbook\n1. Old instruction.\n{fence}\n'
+                        '1. Current instruction.\n2. Continue.\n')
+                self.assertEqual(numbered_step(section(text, 'playbook'), '1'), '1. Current instruction.')
+                with self.assertRaisesRegex(ValueError, 'found 0'):
+                    numbered_step(section(text.replace('1. Current instruction.', ''), 'playbook'), '1')
 
     def test_quote_moved_to_another_step_or_phase(self):
         # A file-wide search would pass both before and after these moves.
