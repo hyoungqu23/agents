@@ -809,6 +809,17 @@ class PanelCommandTests(unittest.TestCase):
         self.assertNotEqual(panel('changed', top, snapshot, a).returncode, 0)
         self.assertEqual((snapshot / 'a.index').read_bytes(), index)
 
+    def test_seed_refuses_coordinator_before_staging(self):
+        top = new_repo(self.run_dir, {'note': 'base'})
+        (top / 'untracked').write_text('keep')
+        snapshot = self.run_dir / 'snapshot'
+        self.assertEqual(panel('snapshot', top, snapshot).returncode, 0)
+        result = panel('seed', top, snapshot, top)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('coordinator', result.stderr)
+        self.assertEqual(git(top, 'diff', '--cached', '--name-only'), '')
+        self.assertFalse((snapshot / 'a.tree').exists())
+
     def test_seed_rejects_a_second_letter_for_the_same_worktree(self):
         top = new_repo(self.run_dir, {'note': 'base'})
         snapshot, seat = seat_from_scope(self, top, top, self.run_dir)

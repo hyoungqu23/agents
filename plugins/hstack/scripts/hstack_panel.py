@@ -224,6 +224,9 @@ def seed(args):
 def seed_worktree(args):
     snap, seat = args.snapshot, args.worktree
     identity = worktree_identity(seat)
+    coordinator = json.loads((snap / 'coordinator.json').read_text(encoding='utf-8'))
+    if same_worktree(coordinator, worktree_identity(repo_root(seat))):
+        raise ValueError('cannot seed a seat in the coordinator worktree')
     for binding in snap.glob('[a-z].worktree'):
         saved = json.loads(binding.read_text(encoding='utf-8'))
         if binding.stem == args.letter:
