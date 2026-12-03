@@ -98,6 +98,11 @@ def arguments(mode, args):
     if mode == 'fingerprint' and not args:
         return ['get', 'cdp-url', '--json']
     if mode == 'run' and args:
+        if args[0] in ('confirm', 'deny'):
+            decision = args[:-1] if args[-1] == '--json' else args
+            if len(decision) != 2 or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_-]*', decision[1]):
+                fail('Expected one confirmation ID.')
+            return [*decision, '--json']
         if args[0] in ('fill', 'type'):
             return text_arguments(args)
         if args[0] not in ('tab', 'open', 'back', 'forward', 'reload', 'wait', 'snapshot',

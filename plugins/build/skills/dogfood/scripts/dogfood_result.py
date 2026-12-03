@@ -286,7 +286,10 @@ def assess(run_path, before_path, after_path):
 
         gaps = value['gaps']
         browser = browser_identity(run)
-        if browser is not None and (after['schema_version'] == 1 or browser['ownership'] not in ('own', 'borrowed')
+        observed_visual = any(c['axis'] == 'visual' and c['status'] in ('passed', 'failed') for c in checks.values())
+        if browser is None and after['schema_version'] == 2 and observed_visual:
+            gaps.append({'reason': 'browser_identity_unverified'})
+        elif browser is not None and (after['schema_version'] == 1 or browser['ownership'] not in ('own', 'borrowed')
                                     or not all(text(v) for v in browser.values())):
             gaps.append({'reason': 'browser_identity_unverified'})
         target_evidence = run.get('target_evidence', {})

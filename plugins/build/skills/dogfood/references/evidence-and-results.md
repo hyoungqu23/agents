@@ -49,7 +49,8 @@ Additional notes about the same tab can change during the run. Start a new run
 with fresh evidence when the binding changes. API-only runs can omit `browser`.
 Version 1 snapshots remain readable; their evidence cannot verify a subsequently
 declared browser binding. The recorder reports `browser_identity_unverified`
-in that case.
+in that case. A version 2 snapshot also reports this gap when a passed or
+failed visual check has no recognized browser binding.
 
 Capture before and after execution. `digest` identifies the entire scope snapshot.
 Use `observation_target` for run-level target evidence and `check_targets[check_id]`

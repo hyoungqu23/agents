@@ -180,6 +180,16 @@ sys.exit(int(os.getenv('EXIT', '0')))
             self.invoke('run', 'qa', 'snapshot', flag, ok=False)
             self.assertFalse(self.log.exists())
 
+    def test_operator_can_answer_a_pending_action_in_the_same_session(self):
+        self.reply(confirmation_required=True, confirmation_id='c_8f3a1234')
+        pending = json.loads(self.invoke('run', 'qa', 'click', '@e1'))
+        token = pending['data']['confirmation_id']
+        for decision in ('confirm', 'deny'):
+            self.invoke('run', 'qa', decision, token)
+            self.assertEqual(self.calls()[-1][0], ['--session', 'qa', decision, token, '--json'])
+            self.invoke('run', 'qa', decision, '--session', 'other', ok=False)
+            self.assertFalse(self.log.exists())
+
     def test_fingerprint_never_echoes_raw_output(self):
         self.reply(cdpUrl=ENDPOINT)
         self.assertEqual(self.invoke('fingerprint', 'qa').strip(), hashlib.sha256(ENDPOINT.encode()).hexdigest())

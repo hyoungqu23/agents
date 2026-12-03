@@ -38,7 +38,7 @@ class DogfoodResultTests(unittest.TestCase):
         (self.state / 'screen.png').write_bytes(png())
         (self.state / 'trace.txt').write_text('Synthetic mechanical-test trace, not actual image inspection')
         self.entries = [{'path': f, 'sha256': hashlib.sha256((self.state / f).read_bytes()).hexdigest()} for f in ('screen.png', 'trace.txt')]
-        self.run = {'schema_version': 1,
+        self.run = {'schema_version': 1, 'browser': {'driver': 'orca', 'ownership': 'own', 'browserPageId': 'page'},
                     'target': {'url': 'http://127.0.0.1/', 'environment': 'fixture', 'role': 'anonymous',
                                'backend': 'fixture', 'served_build': 'test', 'local_root': str(self.source)},
                     'journeys': [{'id': 'J-1', 'goal': 'Inspect fixture'}],
@@ -238,7 +238,15 @@ class DogfoodResultTests(unittest.TestCase):
         self.write(self.after, gate.capture(self.run_path))
         self.assertEqual(self.assess()['status'], 'invalid')
 
+    def test_visual_observation_requires_supported_browser(self):
+        for browser in (None, {'driver': 'typo'}):
+            self.run['browser'] = browser
+            self.recapture()
+            self.assertIn('browser_identity_unverified', str(self.assess()['gaps']))
+
     def test_legacy_captures_and_full_digest_observations_remain_readable(self):
+        del self.run['browser']
+        self.write(self.run_path, self.run)
         value = gate.capture(self.run_path, schema_version=1)
         for key in ('digest', 'observation_target', 'check_targets'):
             value.pop(key, None)
