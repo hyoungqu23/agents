@@ -415,6 +415,20 @@ class TranscriptTests(unittest.TestCase):
                 self.assertEqual(calls['seat_starts'], {'interrogate reviewers': 1})
                 self.assertEqual(calls['unknown_starts'], {'bug-fix': 1})
 
+    def test_relative_record_after_cd_recovers_start_with_truncated_output(self):
+        at = '2026-11-30T10:00:00Z'
+        product = self.root / 'my product'
+        product.mkdir()
+        compare.write_json(product / 'run.json', {'seats': [
+            {'request_id': 'req-review', 'role': 'interrogate reviewers', 'requested': at, 'status': 'started'}]})
+        cmd = ("cd -- 'my product' && python3 hstack_seats.py start --role 'interrogate reviewers' "
+               "--worktree current --record run.json | head -1")
+        call = bash('review', cmd, at)
+        call[0]['cwd'] = str(self.root)
+        call[1]['message']['content'][0]['content'] = '{'
+        attempt, = self.analyze(call)['seat_attempts']
+        self.assertEqual((attempt['status'], attempt['request_id']), ('started', 'req-review'))
+
     def test_a_background_start_counts_once_with_the_record_it_wrote(self):
         record = self.root / 'run.json'
         compare.write_json(record, {'seats': [{'request_id': 'req-bg', 'role': 'interrogate reviewers', 'status': 'started',
@@ -955,6 +969,14 @@ class TableTests(unittest.TestCase):
         self.assertTrue(any('A/A control' in m for m in compare.mismatches(data['rows'])))
         small = compare.arm_statistics([control])[0]['metrics']['session_tokens']
         self.assertEqual(small, {'n': 1})
+
+    def test_grade_counts_when_the_started_run_has_no_transcript(self):
+        path = self.run_dir('current', session='started', grade={'status': 'failed', 'missed_regressions': ['retry']})
+        (self.root / 'config/projects/slug/started.jsonl').unlink()
+        summary, = compare.arm_statistics([compare.summarize(path)])
+        self.assertEqual(summary['runs'], 1)
+        self.assertEqual(summary['metrics']['missed_regressions'], {'n': 1})
+        self.assertEqual(summary['metrics']['session_tokens'], {'n': 0})
 
     def test_the_row_splits_tokens_by_phase_and_adds_the_workers(self):
         runs = self.root / 'home/.local/state/hm2/hstack/runs'

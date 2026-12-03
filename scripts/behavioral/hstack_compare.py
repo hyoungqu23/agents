@@ -860,6 +860,7 @@ SHELL_PART = re.compile(r'(?:[^;|&()\n]|(?<=[<>])&|&(?=>))+')
 
 def scope_starts(script, plain, *, substitution):
     joins, end = None, 0
+    directory = Path()
     # Keep quoted option values intact. The & in a file descriptor redirect is not a separator.
     for part in SHELL_PART.finditer(plain):
         text = script[part.start():part.end()]
@@ -875,6 +876,17 @@ def scope_starts(script, plain, *, substitution):
         guard = operators[-1] if operators and operators[-1] in ('&&', '||') else None
         if guard is None and words and words[0] in ('then', 'else', 'do'):
             guard = 'body'
+        if between.strip() != '&&':
+            directory = Path()
+        if words[:1] == ['cd']:
+            target = words[1:]
+            if target[:1] == ['--']:
+                target = target[1:]
+            if len(target) == 1 and not target[0].startswith('-') and not re.search(r'[~$`*?\[{}]', target[0]):
+                directory /= target[0]
+            else:
+                directory = Path()
+            continue
         found = seat_arguments(words)
         if found is None:
             continue
@@ -894,6 +906,10 @@ def scope_starts(script, plain, *, substitution):
             key, eq, value = word.partition('=')
             if key in ('--role', '--task-title', '--record'):
                 options[key] = value if eq else (args[i + 1] if i + 1 < len(args) else None)
+        if directory != Path():
+            if options.get('--record') and not options['--record'].startswith('~'):
+                options['--record'] = str(directory / options['--record'])
+            invoked = str(directory / invoked)
         if options.get('--role'):
             after = next(iter(joins)) if joins and len(joins) == 1 else None
             output, background = shell_output(plain, part, substitution)
@@ -2047,7 +2063,7 @@ def arm_statistics(rows):
     groups = {}
     for row in rows:
         group = groups.setdefault((row['case'], row['arm']), [])
-        if row['session'] is not None:
+        if row['launch_status'] == 'started':
             group.append(row)
     summaries = []
     for (case, arm), group in groups.items():
@@ -2055,7 +2071,12 @@ def arm_statistics(rows):
                                          'review_tokens', 'verification_tokens', 'repro_to_verified_seconds',
                                          'cost_usd', 'missed_regressions')}
         for row in group:
+            if (row['grade'] in ('passed', 'failed', 'incomplete') and not row['missing_controls']
+                    and row['missed_regressions'] is not None):
+                metrics['missed_regressions'].append(len(row['missed_regressions']))
             session = row['session']
+            if session is None:
+                continue
             review_seats = [a['status'] for a in session['seat_attempts'] if a['phase'] == 'review']
             if 'unknown' not in review_seats:
                 reviews = sum(session['review_calls']['agent'].values()) + review_seats.count('started')
@@ -2073,9 +2094,6 @@ def arm_statistics(rows):
             for key in ('cost_usd', 'repro_to_verified_seconds'):
                 if session[key] is not None:
                     metrics[key].append(session[key])
-            if (row['grade'] in ('passed', 'failed', 'incomplete') and not row['missing_controls']
-                    and row['missed_regressions'] is not None):
-                metrics['missed_regressions'].append(len(row['missed_regressions']))
         stats = {}
         for key, values in metrics.items():
             stats[key] = {'n': len(values)}
