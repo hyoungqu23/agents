@@ -409,6 +409,12 @@ def answered_folder(receipt):
     """The worker's folder that Orca's answer names, as `<repo>::<path>` or a path, or None."""
     workspace = find(receipt, 'workspace')
     if not isinstance(workspace, str):
+        effects = find(receipt, 'effects')
+        if isinstance(effects, list):
+            workspace = next((effect['id'] for effect in effects
+                              if isinstance(effect, dict) and effect.get('kind') == 'worktree'
+                              and isinstance(effect.get('id'), str)), None)
+    if not isinstance(workspace, str):
         return None
     folder = workspace.rpartition('::')[2]
     return Path(folder) if folder.startswith('/') else None
@@ -985,6 +991,8 @@ def finish(args):
         if len(entries) != 1:
             raise ValueError(f'expected one entry for {label} {value}, found {len(entries)}')
         entry = entries[0]
+        if key == 'request_id' and (entry.get('status') != 'failed' or entry.get('dispatch_id')):
+            raise ValueError('--request requires a confirmed failed start without a Dispatch')
         prior = entry.get('outcome')
         if prior and prior['accepted'] is not None and prior != outcome:
             raise ValueError(f'this {label} already has a final outcome')
@@ -1008,6 +1016,11 @@ def finish(args):
             if not isinstance(args.usage, dict):
                 raise ValueError('--usage needs a JSON object of measured usage')
             json.dumps(args.usage, allow_nan=False)
+            for metric, amount in args.usage.items():
+                if metric.endswith('_tokens') and (type(amount) is not int or amount < 0):
+                    raise ValueError(f'{metric} must be a nonnegative integer')
+                if metric == 'cost_usd' and (type(amount) not in (int, float) or amount < 0):
+                    raise ValueError('cost_usd must be a nonnegative finite number')
         update_record(record, settle)
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         print(f'cannot finish: {error}', file=sys.stderr)

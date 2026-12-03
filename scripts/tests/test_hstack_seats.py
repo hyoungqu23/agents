@@ -1319,9 +1319,25 @@ class FinishTests(Fixture):
         before = self.record.read_bytes()
         for extra in [('--accepted', '1'), ('--accepted', '-1', '--rejected', '0'),
                       ('--usage', 'not-json'), ('--usage', '[]'), ('--usage', '{"cost_usd":NaN}'),
+                      ('--usage', '{"input_tokens":"1800"}'), ('--usage', '{"output_tokens":-1}'),
+                      ('--usage', '{"output_tokens":true}'), ('--usage', '{"input_tokens":0.5}'),
+                      ('--usage', '{"cost_usd":-1}'), ('--usage', '{"cost_usd":false}'),
                       ('--dispatch', 'missing')]:
             with self.subTest(extra=extra):
                 self.assertEqual(self.finish('--reason', 'Decision', *extra).returncode, 2)
+                self.assertEqual(self.record.read_bytes(), before)
+
+    def test_finish_by_request_requires_failure_before_dispatch(self):
+        for status, dispatch in [('unknown', None), ('starting', None), ('started', 'ctx_1'),
+                                 ('failed', 'ctx_1')]:
+            with self.subTest(status=status, dispatch=dispatch):
+                self.record.parent.mkdir(parents=True, exist_ok=True)
+                self.record.write_text(json.dumps({'seats': [{'request_id': 'req-1', 'status': status,
+                                                              'dispatch_id': dispatch}]}))
+                before = self.record.read_bytes()
+                result = self.cli('finish', '--record', str(self.record), '--request', 'req-1',
+                                  '--accepted', '0', '--rejected', '0', '--reason', 'Dropout')
+                self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(self.record.read_bytes(), before)
 
     def test_finish_names_a_start_without_a_dispatch_by_its_request(self):
@@ -1355,10 +1371,12 @@ class FinishTests(Fixture):
                 self.record = self.root / f'{mode}.json'
                 child = self.root / f'candidate-{mode}'
                 head = git_repo(child)
-                receipt = {'state': 'ready', 'runId': 'run_1', 'workspace': f'repo::{child}'}
+                workspace = f'repo::{child}'
+                receipt = {'state': 'ready', 'runId': 'run_1', 'effects': [
+                    {'kind': 'terminal', 'id': 'term_1'}, {'kind': 'worktree', 'id': workspace}]}
                 os.environ.update(FAKE_START='ready' if mode == 'ready' else 'garbled',
                                   FAKE_REQUEST='absent' if mode == 'later' else 'completed',
-                                  FAKE_WORKSPACE=receipt['workspace'], FAKE_RECEIPT=json.dumps(receipt))
+                                  FAKE_WORKSPACE=workspace, FAKE_RECEIPT=json.dumps(receipt))
                 args = ('--race', '--worktree', 'new-child', '--name', child.name)
                 if mode == 'later':
                     self.assertEqual(self.start(*args), 3)
