@@ -120,9 +120,11 @@ def body(old, new, report, version):
         f"`{new['commit']}`로 맞춥니다. 더 새로운 커밋에서 돌리면 이 목록에 없는 파일까지 들어옵니다. "
         '들이지 않을 파일의 경로를 아래에 '
         '적힌 그대로 먼저 잠금 파일의 `skip`에 더합니다. 실행 구성요소는 내용을 검토한 뒤 가져올 파일의 '
-        '정확한 경로를 잠금 파일의 `include` 배열에 한 개씩 적습니다. 그다음 '
+        '정확한 경로를 잠금 파일의 `include` 배열에 한 개씩 적습니다. 삭제 후 돌아온 실행 파일의 새 버전을 '
+        '거절하려면 그 파일의 정확한 경로를 `skip`에 적습니다. 마지막으로 승인한 파일은 `local`로 남습니다. '
+        '결정을 기록한 뒤 '
         '`python3 scripts/import_upstream.py sync --accept-new --plugin <플러그인 경로> '
-        '--source <원문 체크아웃 경로>`를 실행합니다.',
+        '--source <원문 체크아웃 경로>`를 실행합니다. 로컬 사본도 필요 없으면 동기화 후 파일과 해당 `local` 항목을 함께 지웁니다.',
         '',
     ]
     # Keep paths ready to paste into skip or include, both relative to the root.
@@ -142,8 +144,14 @@ def body(old, new, report, version):
     if runtime_items:
         lines += [f'### 별도 검토가 필요한 새 실행 구성요소 (`{root}` 기준 경로)', '']
         lines += runtime_items + ['']
+    # Kept out of the lists below, which read like routine imports.
+    runtime_changes = set(report['runtime_changes'])
+    lines += listing('들여왔거나 바뀐 실행 구성요소', report['runtime_changes'], '없음')
+    if runtime_changes:
+        lines += ['병합하면 플러그인을 업데이트한 사용자 환경에서 실행될 수 있습니다. '
+                  '파일마다 바뀐 내용과 실행 권한을 확인하세요.', '']
     if report['warnings']:
-        lines += ['### skip 경고', '', *(f'- {warning}' for warning in report['warnings']), '']
+        lines += ['### skip·include 경고', '', *(f'- {warning}' for warning in report['warnings']), '']
     if report['changed_to_symlink']:
         lines += listing('심볼릭 링크로 바뀐 파일 (수동 분류)', report['changed_to_symlink'], '없음')
         lines += ['기존 파일과 잠금 항목을 삭제하거나 로컬 파일로 전환하세요. '
@@ -151,8 +159,12 @@ def body(old, new, report, version):
     lines += listing('원문에서 지워진 파일', report['removed'], '없음')
     lines += listing('충돌이 남은 파일', report['conflicts'], '없음')
     lines += listing('사람이 고쳐 둔 파일 (`patched`)', report['patched'], '없음')
-    lines += listing('내용 또는 실행 권한이 바뀐 원문 파일', report['updated'], '없음')
-    lines += listing('잠금 파일에 새로 적은 원문 파일', report['new'], '없음')
+    lines += listing('내용 또는 실행 권한이 바뀐 원문 파일',
+                     [path for path in report['updated'] if path not in runtime_changes], '없음')
+    lines += listing('잠금 파일에 새로 적은 원문 파일',
+                     [path for path in report['new'] if path not in runtime_changes], '없음')
+    if report['skipped_changed']:
+        lines += listing('바뀌었지만 `skip`이라 들이지 않은 원문 파일', report['skipped_changed'], '없음')
     return '\n'.join(lines)
 
 
