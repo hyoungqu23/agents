@@ -48,3 +48,4 @@ jobs:
       - run: node --test plugins/design/evals/tests/fixtures.test.mjs
       - run: node --test plugins/build/skills/implement/evals/files/feature-app/tests/*.test.mjs
       - run: node --test plugins/build/skills/fix/evals/files/project-list/tests/*.test.mjs
+      - run: node --test scripts/tests/dogfood_cdp_helper.test.mjs

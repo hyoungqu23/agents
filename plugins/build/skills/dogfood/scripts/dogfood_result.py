@@ -127,10 +127,31 @@ def local_source(target):
             'excluded_runtime': sorted(ignored)}
 
 
+def browser_identity(run):
+    browser = run.get('browser')
+    if not isinstance(browser, dict):
+        return None
+    driver = browser.get('driver')
+    if driver == 'orca':
+        fields = ['driver', 'ownership', 'browserPageId']
+    elif driver == 'agent-browser':
+        fields = ['driver', 'ownership', 'session', 'tabId', 'targetId']
+        if browser.get('ownership') == 'own' or 'cdpFingerprint' in browser:
+            fields.append('cdpFingerprint')
+    else:
+        return None
+    # Missing values stay visible in blocked runs. Mutable notes and browser
+    # output must never enter the identity or invalidate existing observations.
+    return {key: browser.get(key) for key in fields}
+
+
 def observation_targets(value):
     """Bind observations to their source and definition, not unrelated scope."""
     definition = value['plan']
-    target = digest({'target': definition['target'], 'local_source': value['local_source']})
+    identity = {'target': definition['target'], 'local_source': value['local_source']}
+    if 'browser_identity' in definition:
+        identity['browser_identity'] = definition['browser_identity']
+    target = digest(identity)
     journeys = rows(definition['journeys'], 'journeys')
     return {'observation_target': target,
             'check_targets': {check['id']: digest({'target': target, 'check': check,
@@ -138,25 +159,29 @@ def observation_targets(value):
                               for check in definition['checks']}}
 
 
-def capture(run_path):
+def capture(run_path, *, schema_version=2):
     run_path = Path(run_path).absolute()
     run = load(run_path)
     definition = plan(run)
+    if schema_version == 2:
+        browser = browser_identity(run)
+        if browser is not None:
+            definition['browser_identity'] = digest(browser)
     local = local_source(definition['target'])
     if local['mode'] == 'local' and run_path.resolve().is_relative_to(Path(local['root'])):
         raise RecordError('Keep QA artifacts outside the inspected source tree')
-    value = {'schema_version': 1, 'plan': definition, 'local_source': local}
+    value = {'schema_version': schema_version, 'plan': definition, 'local_source': local}
     value.update(observation_targets(value))
     return {**value, 'digest': digest(value)}
 
 
 def snapshot(path):
     value = load(Path(path))
-    if value.get('schema_version') != 1 or value.get('digest') != digest({k: v for k, v in value.items() if k != 'digest'}):
+    if value.get('schema_version') not in (1, 2) or value.get('digest') != digest({k: v for k, v in value.items() if k != 'digest'}):
         raise RecordError('Invalid capture digest')
     if not isinstance(value.get('plan'), dict) or not isinstance(value.get('local_source'), dict):
         raise RecordError('Incomplete capture')
-    if 'observation_target' in value or 'check_targets' in value:
+    if value['schema_version'] == 2 or 'observation_target' in value or 'check_targets' in value:
         if any(value.get(k) != v for k, v in observation_targets(value).items()):
             raise RecordError('Observation targets disagree with captured definitions')
     return value
@@ -231,12 +256,15 @@ def assess(run_path, before_path, after_path):
         run_path = Path(run_path).resolve()
         run = load(run_path)
         before, after = snapshot(before_path), snapshot(after_path)
-        current = capture(run_path)
+        current = capture(run_path, schema_version=after['schema_version'])
         if 'observation_target' not in after:
             # Compare old captures in their original shape without rewriting them.
             for field in ('digest', 'observation_target', 'check_targets'):
                 current.pop(field)
             current['digest'] = digest(current)
+        if (before['schema_version'] > after['schema_version']
+                or before['plan'].get('browser_identity') != after['plan'].get('browser_identity')):
+            raise RecordError('Browser binding changed; start a new run and collect new evidence')
         if current != after or before['local_source'] != after['local_source'] or before['plan']['target'] != after['plan']['target']:
             raise RecordError('Source/target changed; reconcile and reverify under a new run')
         # Exploration can append checks, but cannot erase or weaken the initial scope.
@@ -257,6 +285,13 @@ def assess(run_path, before_path, after_path):
             return allowed
 
         gaps = value['gaps']
+        browser = browser_identity(run)
+        observed_visual = any(c['axis'] == 'visual' and c['status'] in ('passed', 'failed') for c in checks.values())
+        if browser is None and after['schema_version'] == 2 and observed_visual:
+            gaps.append({'reason': 'browser_identity_unverified'})
+        elif browser is not None and (after['schema_version'] == 1 or browser['ownership'] not in ('own', 'borrowed')
+                                    or not all(text(v) for v in browser.values())):
+            gaps.append({'reason': 'browser_identity_unverified'})
         target_evidence = run.get('target_evidence', {})
         if target_evidence.get('target') not in {targets['observation_target'], before['digest'], after['digest']}:
             gaps.append({'reason': 'target_unverified'})
