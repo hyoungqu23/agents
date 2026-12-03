@@ -421,13 +421,20 @@ class TranscriptTests(unittest.TestCase):
         product.mkdir()
         compare.write_json(product / 'run.json', {'seats': [
             {'request_id': 'req-review', 'role': 'interrogate reviewers', 'requested': at, 'status': 'started'}]})
-        cmd = ("cd -- 'my product' && python3 hstack_seats.py start --role 'interrogate reviewers' "
-               "--worktree current --record run.json | head -1")
-        call = bash('review', cmd, at)
-        call[0]['cwd'] = str(self.root)
-        call[1]['message']['content'][0]['content'] = '{'
-        attempt, = self.analyze(call)['seat_attempts']
-        self.assertEqual((attempt['status'], attempt['request_id']), ('started', 'req-review'))
+        start = ("python3 hstack_seats.py start --role 'interrogate reviewers' "
+                 "--worktree current --record run.json | head -1")
+        for prefix, cwd, expected in [
+            ("cd -- 'my product' && ", self.root, 'started'),
+            ('cd "$(pwd)" && ', product, 'started'),
+            ('cd "$(other)" && ', product, 'unknown'),
+        ]:
+            with self.subTest(prefix=prefix):
+                call = bash('review', prefix + start, at)
+                call[0]['cwd'] = str(cwd)
+                call[1]['message']['content'][0]['content'] = '{'
+                attempt, = self.analyze(call)['seat_attempts']
+                self.assertEqual(attempt['status'], expected)
+                self.assertEqual(attempt['request_id'], 'req-review' if expected == 'started' else None)
 
     def test_a_background_start_counts_once_with_the_record_it_wrote(self):
         record = self.root / 'run.json'

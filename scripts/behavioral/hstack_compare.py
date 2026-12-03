@@ -850,7 +850,7 @@ def seat_commands(script):
         return [{'role': role[1], 'task_title': None, 'record': None, 'after': None, 'guard': None,
                  'output': 'indirect', 'script': None}] if role else []
     starts = [(offset + end, slot) for offset, source, plain in scopes
-              for end, slot in scope_starts(source, plain, substitution=offset != 0)]
+              for end, slot in scope_starts(source, plain, original=script[offset:offset + len(source)], substitution=offset != 0)]
     # A substitution runs before the outer command that consumes its output.
     return [slot for _, slot in sorted(starts, key=lambda item: item[0])]
 
@@ -858,7 +858,7 @@ def seat_commands(script):
 SHELL_PART = re.compile(r'(?:[^;|&()\n]|(?<=[<>])&|&(?=>))+')
 
 
-def scope_starts(script, plain, *, substitution):
+def scope_starts(script, plain, *, original, substitution):
     joins, end = None, 0
     directory = Path()
     # Keep quoted option values intact. The & in a file descriptor redirect is not a separator.
@@ -882,10 +882,18 @@ def scope_starts(script, plain, *, substitution):
             target = words[1:]
             if target[:1] == ['--']:
                 target = target[1:]
-            if len(target) == 1 and not target[0].startswith('-') and not re.search(r'[~$`*?\[{}]', target[0]):
+            raw_cd = original[part.start():part.end()].strip()
+            if re.fullmatch(r'cd\s+(?:--\s+)?"\$\(pwd\)"', raw_cd):
+                continue  # This substitution returns the current shell directory.
+            # shell_scopes masks substitutions to find operators. Its placeholder
+            # is never a directory; only follow a literal operand from the transcript.
+            if (raw_cd != text.strip() or len(target) != 1 or target[0].startswith('-')
+                    or re.search(r'[~$`*?\[{}]', target[0])):
+                directory = None
+            elif Path(target[0]).is_absolute():
+                directory = Path(target[0])
+            elif directory is not None:
                 directory /= target[0]
-            else:
-                directory = Path()
             continue
         found = seat_arguments(words)
         if found is None:
@@ -906,10 +914,11 @@ def scope_starts(script, plain, *, substitution):
             key, eq, value = word.partition('=')
             if key in ('--role', '--task-title', '--record'):
                 options[key] = value if eq else (args[i + 1] if i + 1 < len(args) else None)
-        if directory != Path():
-            if options.get('--record') and not options['--record'].startswith('~'):
-                options['--record'] = str(directory / options['--record'])
-            invoked = str(directory / invoked)
+        record = options.get('--record')
+        if record and not record.startswith('~') and not Path(record).is_absolute():
+            options['--record'] = str(directory / record) if directory is not None else None
+        if not Path(invoked).is_absolute() and not invoked.startswith('~'):
+            invoked = str(directory / invoked) if directory is not None else None
         if options.get('--role'):
             after = next(iter(joins)) if joins and len(joins) == 1 else None
             output, background = shell_output(plain, part, substitution)
