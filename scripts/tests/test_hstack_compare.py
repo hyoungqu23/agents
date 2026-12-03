@@ -385,6 +385,36 @@ class TranscriptTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.analyze(bash('s', command, at))['seat_attempts'], [])
 
+    def test_a_skipped_foreground_start_does_not_claim_a_later_shared_record(self):
+        at = '2026-11-30T10:00:00Z'
+        (self.hstack / 'scripts').mkdir(parents=True)
+        (self.hstack / 'scripts/hstack_seats.py').write_text('# HSTACK_START\n')
+        record = self.root / 'shared.json'
+        compare.write_json(record, {'seats': [{'requested': '2026-11-30T10:00:05Z',
+                                               'role': 'bug-fix', 'request_id': 'another', 'status': 'started'}]})
+        command = f'false && python3 hstack_seats.py start --role bug-fix --record "{record}"'
+        call = bash('skip', command, at, error=True)
+        call[1]['message']['content'][0]['content'] = 'Exit code 1'
+        self.assertEqual(self.analyze(call)['seat_attempts'], [])
+        # An interrupted call can stay unknown, but cannot claim the unrelated request.
+        call[1]['message']['content'][0]['content'] = 'interrupted'
+        attempt, = self.analyze(call)['seat_attempts']
+        self.assertEqual((attempt['request_id'], attempt['status']), (None, 'unknown'))
+
+    def test_file_redirects_belong_to_the_start_or_its_enclosing_group(self):
+        at = '2026-11-30T10:00:00Z'
+        (self.hstack / 'scripts').mkdir(parents=True)
+        (self.hstack / 'scripts/hstack_seats.py').write_text('# HSTACK_START\n')
+        start = 'python3 hstack_seats.py start --role'
+        for first in (f'{start} bug-fix >/dev/null', f'({start} bug-fix) > seat.log',
+                      f'(({start} bug-fix; echo done)) > seat.log'):
+            with self.subTest(first=first):
+                batch = bash('batch', f'{first}; {start} "interrogate reviewers"', at)
+                batch[1]['message']['content'][0]['content'] = 'HSTACK_START status=started exit=0 request=req-review'
+                calls = self.analyze(batch)['review_calls']
+                self.assertEqual(calls['seat_starts'], {'interrogate reviewers': 1})
+                self.assertEqual(calls['unknown_starts'], {'bug-fix': 1})
+
     def test_a_background_start_counts_once_with_the_record_it_wrote(self):
         record = self.root / 'run.json'
         compare.write_json(record, {'seats': [{'request_id': 'req-bg', 'role': 'interrogate reviewers', 'status': 'started',

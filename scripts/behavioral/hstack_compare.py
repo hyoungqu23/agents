@@ -837,8 +837,8 @@ def seat_commands(script):
     only && joins them, so it ran only if that start exited 0, 'or' when only || joins
     them, so it ran only if that start did not, and None otherwise. guard says whether
     any command decides if the start runs: '&&' or '||' right before it, 'body' inside
-    then, else or do, and None otherwise. kept says whether start's own output reaches
-    the call's result, with no pipe, stdout redirect, substitution or & in its way.
+    then, else or do, and None otherwise. output distinguishes direct, indirect and
+    file-redirected output. A shell background job can outlive its Bash call.
     """
     if 'hstack_seats.py' not in script:
         return []
@@ -848,17 +848,20 @@ def seat_commands(script):
         # The shell rejected it, but a legacy transcript can still identify the attempted role.
         role = re.search(SEAT_START + r"""(?:=|\s+)['"]?([\w ,\-]+)""", script)
         return [{'role': role[1], 'task_title': None, 'record': None, 'after': None, 'guard': None,
-                 'kept': False, 'script': None}] if role else []
+                 'output': 'indirect', 'script': None}] if role else []
     starts = [(offset + end, slot) for offset, source, plain in scopes
               for end, slot in scope_starts(source, plain, substitution=offset != 0)]
     # A substitution runs before the outer command that consumes its output.
     return [slot for _, slot in sorted(starts, key=lambda item: item[0])]
 
 
+SHELL_PART = re.compile(r'(?:[^;|&()\n]|(?<=[<>])&|&(?=>))+')
+
+
 def scope_starts(script, plain, *, substitution):
     joins, end = None, 0
     # Keep quoted option values intact. The & in a file descriptor redirect is not a separator.
-    for part in re.finditer(r'(?:[^;|&()\n]|(?<=[<>])&|&(?=>))+', plain):
+    for part in SHELL_PART.finditer(plain):
         text = script[part.start():part.end()]
         if not text.strip():
             continue
@@ -893,26 +896,41 @@ def scope_starts(script, plain, *, substitution):
                 options[key] = value if eq else (args[i + 1] if i + 1 < len(args) else None)
         if options.get('--role'):
             after = next(iter(joins)) if joins and len(joins) == 1 else None
+            output, background = shell_output(plain, part, substitution)
             yield part.end(), {'role': options['--role'], 'task_title': options.get('--task-title'),
                                'record': options.get('--record'), 'after': after, 'guard': guard,
-                               'kept': not substitution and output_kept(plain, part), 'script': invoked,
+                               'output': output, 'shell_background': background, 'script': invoked,
                                'negated': negated, 'substitution': substitution}
             joins = set()
 
 
-def output_kept(plain, part):
-    """Whether one command's stdout reaches the Bash call's result. stderr does too, so
-    2>&1, >&2 and 2>/dev/null keep it. Read on the masked script, so quotes cannot fool it."""
-    following = re.match(r'[ \t]*(\|\||&&|\||&)?', plain[part.end():])[1]
-    if following in ('|', '&') or '`' in plain[part.start():part.end()]:
-        return False
-    if re.search(r'[$<>]\($', plain[:part.start()].rstrip(' \t')):
-        return False
-    for found in re.finditer(r'(\d*)(&>>?|>>?\|?)\s*(&\d)?', plain[part.start():part.end()]):
-        fd, operator, target = found[1] or '1', found[2], found[3]
-        if operator.startswith('&') or fd == '1' and target != '&2':
-            return False
-    return True
+def shell_output(plain, part, substitution):
+    """Follow stdout through the simple command and any enclosing subshells."""
+    segments = [(part.group(), part.end())]
+    opens = []
+    for token in re.finditer(r'[()]', plain):
+        if token.group() == '(':
+            opens.append(token.start())
+        elif opens:
+            opening = opens.pop()
+            if not opening < part.start() <= token.start():
+                continue
+            suffix = SHELL_PART.match(plain, token.end())
+            segments.append((suffix.group() if suffix else '', suffix.end() if suffix else token.end()))
+
+    indirect = substitution or '`' in part.group() or bool(re.search(r'[$<>]\($', plain[:part.start()].rstrip()))
+    redirected = background = False
+    for segment, end in segments:
+        operator = re.match(r'[ \t]*(\|\||&&|\||&)?', plain[end:])[1]
+        background |= operator == '&'
+        indirect |= operator in ('|', '&')
+        for found in re.finditer(r'(\d*)(&>>?|>>?\|?)\s*(&\d)?', segment):
+            fd, redirect, target = found[1] or '1', found[2], found[3]
+            if redirect.startswith('&') or fd == '1' and target != '&2':
+                redirected = True
+    if redirected:
+        return 'file', background
+    return ('indirect' if indirect else 'direct'), background
 
 
 # --- phases -----------------------------------------------------------------
@@ -1306,7 +1324,7 @@ def transcript_outcomes(call):
 
 
 # What seat_commands adds to a start for resolve_starts alone, left out of the table.
-SLOT_ONLY = ('after', 'guard', 'kept', 'script', 'negated', 'substitution')
+SLOT_ONLY = ('after', 'guard', 'output', 'shell_background', 'script', 'negated', 'substitution')
 
 
 def resolve_starts(calls, text, times, prints_line=False):
@@ -1439,7 +1457,8 @@ def resolve_starts(calls, text, times, prints_line=False):
             # A start sent to the background returns before it writes its request, so no
             # call window holds it. The latest unresolved start of the role before it is the one.
             earlier = [(call, slot) for call, slot in pending
-                       if slot['role'] == record['role'] and call['at'] and slot.get('status', 'unknown') == 'unknown'
+                       if (call.get('background') or slot.get('shell_background'))
+                       and slot['role'] == record['role'] and call['at'] and slot.get('status', 'unknown') == 'unknown'
                        and claims(slot, record, linked) and parse_time(call['at']).replace(microsecond=0) <= requested]
             match = max(earlier, key=lambda pair: parse_time(pair[0]['at']), default=None)
         if match:
@@ -1449,7 +1468,9 @@ def resolve_starts(calls, text, times, prints_line=False):
             observe(None, {}, record, 'record')
     for call, preferred, request, status in unrecorded_outcomes:
         slots = [held for owner, held in pending if owner is call]
-        # A start no command guards ran for sure, so a line of unknown order is its first.
+        # A piped status may still reach the transcript, unlike one redirected to a file.
+        slots = [slot for slot in slots if slot.get('output') != 'file'] or slots
+        # Prefer an unconditional start when the line has no other identifier.
         unguarded = next((held for held in slots if not held.get('guard')), None)
         slot = (preferred if any(held is preferred for held in slots)
                 else unguarded or next(iter(slots), call['starts'][-1]))
@@ -1464,7 +1485,7 @@ def resolve_starts(calls, text, times, prints_line=False):
         # start's output but shows no line for it never ran it: && or || skipped it, or the
         # shell stopped first. A timeout, a signal or an unread background file prove nothing.
         code = call.get('exit_code')
-        if (slot.get('kept') and not call.get('in_background') and code is not None
+        if (slot.get('output') == 'direct' and not call.get('in_background') and code is not None
                 and code != 124 and code <= 128 and prints(call, slot)):
             skipped = True
         if skipped:
