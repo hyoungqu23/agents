@@ -809,6 +809,51 @@ class PanelCommandTests(unittest.TestCase):
         self.assertNotEqual(panel('changed', top, snapshot, a).returncode, 0)
         self.assertEqual((snapshot / 'a.index').read_bytes(), index)
 
+    def test_seed_rejects_a_second_letter_for_the_same_worktree(self):
+        top = new_repo(self.run_dir, {'note': 'base'})
+        snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
+        result = subprocess.run([sys.executable, str(PANEL), 'seed', 'b', '--snapshot', str(snapshot),
+                                 '--worktree', str(seat)], env=environment(), capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('already belongs to seat a', result.stderr)
+        self.assertFalse((snapshot / 'b.tree').exists())
+
+    def test_patch_refuses_another_coordinator_checkout(self):
+        top = new_repo(self.run_dir, {'note': 'base'})
+        snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
+        other = self.run_dir / 'sibling'
+        git(top, 'worktree', 'add', '-q', '--detach', str(other), 'HEAD')
+        (seat / 'note').write_text('chosen')
+        self.assertEqual(panel('changed', top, snapshot, seat).returncode, 0)
+        wrong = panel('patch', other, snapshot, seat)
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn('coordinator', wrong.stderr)
+        self.assertEqual((other / 'note').read_text(), 'base')
+        self.assertEqual(panel('patch', top, snapshot, seat).returncode, 0)
+        self.assertEqual((top / 'note').read_text(), 'chosen')
+
+    def test_patch_keeps_the_verified_revision_it_opened(self):
+        top = new_repo(self.run_dir, {'note': 'base'})
+        snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
+        for text in ('later', 'selected'):
+            (seat / 'note').write_text(text)
+            self.assertEqual(panel('changed', top, snapshot, seat).returncode, 0)
+            if text == 'later':
+                shutil.copyfile(snapshot / 'a.index', snapshot / 'next.index')
+        # Publish another complete comparison as Git starts reading the candidate.
+        shim = self.run_dir / 'bin'
+        shim.mkdir()
+        wrapper = shim / 'git'
+        wrapper.write_text('#!/bin/sh\ncase " $* " in *" write-tree "*)\n'
+                           '  if test -f "$NEXT"; then mv "$NEXT" "$PUBLISHED" || exit 1; fi;;\nesac\n'
+                           f'exec "{shutil.which("git")}" "$@"\n')
+        wrapper.chmod(0o755)
+        result = panel('patch', top, snapshot, seat, path=shim,
+                       variables={'NEXT': str(snapshot / 'next.index'), 'PUBLISHED': str(snapshot / 'a.index')})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((snapshot / 'next.index').exists())
+        self.assertEqual((top / 'note').read_text(), 'selected')
+
     def test_verified_unchanged_candidate_is_a_successful_noop(self):
         top = new_repo(self.run_dir, {'a.txt': 'base\n'})
         snapshot, seat = seat_from_scope(self, top, top, self.run_dir)

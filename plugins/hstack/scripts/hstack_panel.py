@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -163,6 +164,7 @@ def snapshot(args):
     snap.mkdir(parents=True)
     try:
         (snap / 'files').mkdir()
+        (snap / 'coordinator.json').write_text(json.dumps(worktree_identity(repo)), encoding='utf-8')
         (snap / 'head').write_bytes(head)
         (snap / 'base').write_bytes(base)
         (snap / 'paths.json').write_text(json.dumps(paths), encoding='utf-8')
@@ -203,8 +205,32 @@ def case_renames(seat, paths, expected):
             if os.fsdecode(path).casefold() in gone]
 
 
+def worktree_identity(worktree):
+    info = worktree.stat()
+    return {'path': str(worktree), 'device': info.st_dev, 'inode': info.st_ino}
+
+
+def same_worktree(left, right):
+    return (left['device'], left['inode']) == (right['device'], right['inode'])
+
+
 def seed(args):
+    # Protect both directions of the letter-to-worktree binding during setup.
+    with (args.snapshot / 'seed.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        seed_worktree(args)
+
+
+def seed_worktree(args):
     snap, seat = args.snapshot, args.worktree
+    identity = worktree_identity(seat)
+    for binding in snap.glob('[a-z].worktree'):
+        saved = json.loads(binding.read_text(encoding='utf-8'))
+        if binding.stem == args.letter:
+            if not same_worktree(saved, identity):
+                raise ValueError(f"seat {args.letter} belongs to another worktree: {saved['path']}")
+        elif same_worktree(saved, identity):
+            raise ValueError(f'worktree already belongs to seat {binding.stem}: {seat}')
     expected = (snap / 'scope.files').read_bytes()
     if git(seat, 'rev-parse', 'HEAD') != (snap / 'head').read_bytes():
         raise ValueError('seat HEAD differs from the snapshot')
@@ -269,16 +295,10 @@ def seed(args):
     if untracked:
         raise ValueError(listed('untracked seat files are not in the snapshot', names(untracked)))
     starting_tree = git(seat, 'write-tree')
-    # Publish a complete binding without overwriting a concurrent seed's choice.
-    # Keep the snapshot self-contained instead of linking it to a live checkout.
-    with tempfile.NamedTemporaryFile(dir=snap, mode='w', encoding='utf-8') as record:
-        info = seat.stat()
-        json.dump({'path': str(seat), 'device': info.st_dev, 'inode': info.st_ino}, record)
-        record.flush()
-        try:
-            os.link(record.name, snap / f'{args.letter}.worktree')
-        except FileExistsError:
-            check_seat_worktree(snap, args.letter, seat)
+    with tempfile.TemporaryDirectory(dir=snap) as directory:
+        binding = Path(directory) / 'binding'
+        binding.write_text(json.dumps(identity), encoding='utf-8')
+        binding.replace(snap / f'{args.letter}.worktree')
     with tree.open('xb') as marker:
         marker.write(starting_tree)
 
@@ -288,8 +308,7 @@ def check_seat_worktree(snap, letter, seat):
     if not binding.is_file():
         raise ValueError(f'seat {letter} has no recorded worktree; create a fresh snapshot and seed the seat again')
     saved = json.loads(binding.read_text(encoding='utf-8'))
-    info = seat.stat()
-    if (info.st_dev, info.st_ino) != (saved['device'], saved['inode']):
+    if not same_worktree(saved, worktree_identity(seat)):
         raise ValueError(f"seat {letter} belongs to another worktree: {saved['path']}")
 
 
@@ -301,19 +320,24 @@ def seeded_tree(snap, letter, seat):
     return line(tree.read_bytes())
 
 
-def verified_index(snap, letter):
-    index = snap / f'{letter}.index'
-    if not index.is_file():
-        raise ValueError(f'run changed successfully first: {index}')
-    return index
+def verified_index(snap, letter, directory):
+    published = snap / f'{letter}.index'
+    pinned = Path(directory) / 'verified.index'
+    # changed publishes by replacement. Pin one complete revision for every Git read.
+    try:
+        os.link(published, pinned)
+    except FileNotFoundError:
+        raise ValueError(f'run changed successfully first: {published}') from None
+    return pinned
 
 
 def changed(args):
     snap, seat = args.snapshot, args.worktree
     base = seeded_tree(snap, args.letter, seat)
     if args.diff:
-        git(seat, 'diff', '--cached', *PATCH_OPTIONS, base,
-            index=verified_index(snap, args.letter), stdout=None)
+        with tempfile.TemporaryDirectory(dir=snap) as directory:
+            index = verified_index(snap, args.letter, directory)
+            git(seat, 'diff', '--cached', *PATCH_OPTIONS, base, index=index, stdout=None)
         return
     index = snap / f'{args.letter}.index'
     # Publish only a complete comparison. A failed retry must invalidate earlier evidence.
@@ -338,17 +362,23 @@ def changed(args):
 def patch(args):
     snap, seat = args.snapshot, args.worktree
     base = seeded_tree(snap, args.letter, seat)
-    index = verified_index(snap, args.letter)
-    candidate = git(seat, 'write-tree', index=index)
-    if line(candidate) == base:
-        return
-    raw = git(seat, 'diff', '--cached', '--no-color', '--ignore-submodules=dirty',
-              '--raw', base, index=index)
-    for entry in raw.splitlines():
-        if b'160000' in entry.partition(b'\t')[0].lstrip(b':').split()[:2]:
-            sys.stdout.buffer.write(entry + b'\n')
-            raise ValueError('cannot apply a changed submodule to the coordinator checkout')
+    coordinator = repo_root(Path.cwd())
+    binding = snap / 'coordinator.json'
+    if not binding.is_file():
+        raise ValueError('snapshot has no coordinator binding; create a fresh snapshot and seed the seats again')
+    if not same_worktree(json.loads(binding.read_text(encoding='utf-8')), worktree_identity(coordinator)):
+        raise ValueError('run patch from the coordinator worktree that created the snapshot')
     with tempfile.TemporaryDirectory(dir=snap) as directory:
+        index = verified_index(snap, args.letter, directory)
+        candidate = git(seat, 'write-tree', index=index)
+        if line(candidate) == base:
+            return
+        raw = git(seat, 'diff', '--cached', '--no-color', '--ignore-submodules=dirty',
+                  '--raw', base, index=index)
+        for entry in raw.splitlines():
+            if b'160000' in entry.partition(b'\t')[0].lstrip(b':').split()[:2]:
+                sys.stdout.buffer.write(entry + b'\n')
+                raise ValueError('cannot apply a changed submodule to the coordinator checkout')
         patch_file = Path(directory) / 'candidate.patch'
         with patch_file.open('wb') as output:
             git(seat, 'diff', '--cached', *PATCH_OPTIONS, base, index=index, stdout=output)
@@ -357,7 +387,7 @@ def patch(args):
         git(seat, 'apply', '--cached', *PATCH_APPLY, patch_file, index=scratch)
         if git(seat, 'write-tree', index=scratch) != candidate:
             raise ValueError('patch does not reproduce the verified candidate tree')
-        git(repo_root(Path.cwd()), 'apply', *PATCH_APPLY, patch_file)
+        git(coordinator, 'apply', *PATCH_APPLY, patch_file)
 
 
 def letter(value):
