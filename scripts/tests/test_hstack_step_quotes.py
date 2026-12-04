@@ -15,14 +15,22 @@ CITATION = re.compile(
 )
 
 
-def prose_lines(lines, *, list_indent=0):
+def prose_lines(lines, *, list_indent=None):
     """Yield structural Markdown lines with their original offsets, skipping fenced examples."""
     fence = ''
+    indented_code = False
     for i, line in enumerate(lines):
         # Inside a list item the fence indentation starts at its content column.
         expanded = line.expandtabs(4)
         if list_indent and expanded.startswith(' ' * list_indent):
             expanded = expanded[list_indent:]
+        # An indented example starts at a block boundary and can contain blank lines.
+        if list_indent is not None and not fence:
+            if expanded.startswith('    ') and (indented_code or not i or not lines[i - 1].strip()):
+                indented_code = True
+                continue
+            if expanded.strip():
+                indented_code = False
         marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', expanded)
         if fence:
             if marker and marker[1].startswith(fence) and not marker[2].strip():
@@ -78,6 +86,8 @@ def numbered_step(text, number):
         expanded = line.expandtabs(4)
         content = expanded.lstrip(' ')
         if content and len(expanded) - len(content) < content_indent:
+            if re.fullmatch(r'(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})', content):
+                break  # A thematic break interrupts a list without a blank line.
             if not body[-1].strip() or re.match(r'(?:[-*+]|\d+[.)]|#{1,6})(?:\s|$)|>|`{3,}|~{3,}', content):
                 break  # A peer block ends this step; an indented child belongs to it.
         body.append(line)
@@ -226,6 +236,18 @@ class AdapterStepQuoteTests(unittest.TestCase):
 
             perf.write_text(f'### Perf issue\n1. Measure locally. <!--\n   {baseline} -->\n2. Continue.\n')
             self.assertEqual(len(missing_quotes(adapter, 'overrides')[1]), 1)
+
+            for separator in ('***', '- - -', '____', '  ***'):
+                with self.subTest(separator=separator):
+                    perf.write_text(f'### Perf issue\n1. Measure locally.\n{separator}\n{baseline}\n2. Continue.\n')
+                    self.assertEqual(len(missing_quotes(adapter, 'overrides')[1]), 1)
+
+            # Four spaces beyond the list content column introduce a code block
+            # after a blank line. Extra indentation in a running paragraph is prose.
+            for before, missing in [('\n', 1), ('', 0)]:
+                with self.subTest(paragraph_break=bool(before)):
+                    perf.write_text(f'### Perf issue\n1. Measure locally.\n{before}       {baseline}\n2. Continue.\n')
+                    self.assertEqual(len(missing_quotes(adapter, 'overrides')[1]), missing)
 
             for spaces in (3, 4, 6):
                 with self.subTest(fence_indent=spaces):
