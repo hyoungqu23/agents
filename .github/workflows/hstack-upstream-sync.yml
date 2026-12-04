@@ -52,7 +52,6 @@ jobs:
           {
             echo "source=$source"
             echo "repository=$repository"
-            echo "root=$(field upstream_root)"
             echo "latest=$(git -C "$source" rev-parse HEAD)"
             echo "base_sha=$(git rev-parse HEAD)"
           } >> "$GITHUB_OUTPUT"
@@ -65,7 +64,6 @@ jobs:
         env:
           SOURCE: ${{ steps.upstream.outputs.source }}
           REPOSITORY: ${{ steps.upstream.outputs.repository }}
-          ROOT: ${{ steps.upstream.outputs.root }}
           LATEST: ${{ steps.upstream.outputs.latest }}
         run: |
           # --head matches the branch name alone, so a fork's pull request from
@@ -76,25 +74,46 @@ jobs:
           [[ -n "$number" ]] || exit 0
           head="$(gh pr view "$number" --json headRefOid --jq .headRefOid)"
           git fetch -q --depth 1 origin "$head"
-          covered="$(git show "FETCH_HEAD:$PLUGIN/upstream.lock.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["commit"])')"
+          git show "FETCH_HEAD:$PLUGIN/upstream.lock.json" > "$RUNNER_TEMP/covered-lock.json"
+          covered="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$RUNNER_TEMP/covered-lock.json")"
           git -C "$SOURCE" fetch -q --depth 1 --filter=blob:none "$REPOSITORY" "$covered"
-          # Tree ids, because upstream holds other plugins whose commits say
-          # nothing about this one.
-          tree="$(git -C "$SOURCE" rev-parse "HEAD:$ROOT")"
-          # Read on its own line: inside a condition a failed lookup would look
-          # like "no such comment" and a duplicate would be posted.
-          comments="$(gh pr view "$number" --json comments --jq '.comments[].body')"
-          if [[ "$(git -C "$SOURCE" rev-parse "$covered:$ROOT")" == "$tree" ]]; then
-            echo "PR #$number already covers $ROOT at $LATEST."
-          elif grep -qF "$tree" <<< "$comments"; then
-            echo "PR #$number already has a comment about tree $tree."
+          gh pr view "$number" --json comments --jq '.comments[] | select(.author.login == "github-actions" or .author.login == "github-actions[bot]") | .body' > "$RUNNER_TEMP/comments"
+          marker="$(python3 - "$RUNNER_TEMP/covered-lock.json" "$SOURCE" "$REPOSITORY" "$RUNNER_TEMP/comments" <<'PY'
+          import json, re, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from import_upstream import git_output, upstream_change_id
+
+          lock_file, source, repository, history = sys.argv[1:]
+          lock = json.loads(Path(lock_file).read_text())
+          change = upstream_change_id(lock, source)
+          comments = Path(history).read_text()
+          marker = f"<!-- upstream change {change} -->"
+          if change and marker not in comments:
+              # Older bot notices linked the compared commit but marked the unfiltered tree.
+              link = re.escape(repository + "/compare/" + lock["commit"] + "...")
+              legacy = link + r"([0-9a-f]{40})\n(?:[^\n]*\n){0,4}<!-- upstream tree [0-9a-f]+ -->"
+              for old in set(re.findall(legacy, comments)):
+                  try:
+                      git_output(source, "fetch", "-q", "--depth", "1", "--filter=blob:none", repository, old)
+                  except subprocess.CalledProcessError:
+                      print(f"Could not compare the commit in an old sync notice: {old}", file=sys.stderr)
+                      continue
+                  if upstream_change_id(lock, source, old) == change:
+                      break
+              else:
+                  print(marker)
+          PY
+          )"
+          if [[ -z "$marker" ]]; then
+            echo "PR #$number already covers every imported or unclassified path at $LATEST, or has been notified."
           else
             {
               echo "원문이 이 PR 뒤로 더 바뀌었습니다: $REPOSITORY/compare/$covered...$LATEST"
               echo
               echo '이 PR은 그대로 둡니다. 병합된 뒤의 실행이 나머지를 가져옵니다.'
               echo
-              echo "<!-- upstream tree $tree -->"
+              echo "$marker"
             } > "$RUNNER_TEMP/comment.md"
             gh pr comment "$number" --body-file "$RUNNER_TEMP/comment.md"
           fi
@@ -114,7 +133,7 @@ jobs:
           print("true" if import_upstream.upstream_changed(lock, sys.argv[2]) else "false")
           ' "$PLUGIN" "$SOURCE")"
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
-          [[ "$changed" == true ]] || echo "pstack is unchanged since the lock's commit; no pull request."
+          [[ "$changed" == true ]] || echo "No imported or unclassified path changed since the lock's commit; no pull request."
 
       - name: Sync and release
         if: steps.changed.outputs.changed == 'true'

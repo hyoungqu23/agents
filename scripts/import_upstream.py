@@ -16,6 +16,8 @@ Header fields this script reads:
     commit         the upstream commit the files were taken from
     upstream_root  the upstream folder that corresponds to the plugin folder
     skip           path prefixes under that folder that are not imported
+    include        exact paths of new files reviewed for import, relative to that folder;
+                   a successful sync clears these one-time decisions
     relocate       path prefixes under that folder and where they go instead
     inject         {"anchor": text, "line": line}: in every imported file, the
                    first line that contains the anchor text gets the line as
@@ -183,12 +185,100 @@ def misplaced_skips(lock):
             for prefix in lock.get('skip', []) if prefix.startswith(root)]
 
 
+def upstream_change_id(lock, source, revision='HEAD'):
+    """Identify the relevant diff, including modes and blobs, independently of skipped files."""
+    root = lock['upstream_root'].rstrip('/') + '/'
+    raw = git_output(source, 'diff', '--raw', '--no-abbrev', '--no-renames', '-z',
+                     lock['commit'], revision, '--', root)
+    fields = iter(raw.split(b'\0')[:-1])
+    known = {entry['upstream']: entry['status'] for entry in lock['files'] if entry.get('upstream')}
+    relevant = hashlib.sha256()
+    found = False
+    for change, name in zip(fields, fields):
+        old_mode, new_mode = change[1:].split()[:2]
+        if {old_mode, new_mode} <= {b'000000', b'160000'}:
+            continue  # Neither revision contains a blob the importer can read.
+        path = name.decode('utf-8')
+        skipped = (known[path] == 'skipped' if path in known else
+                   any(under(path[len(root):], prefix) for prefix in lock.get('skip', [])))
+        if not skipped:
+            relevant.update(change + b'\0' + name + b'\0')
+            found = True
+    return relevant.hexdigest() if found else None
+
+
 def upstream_changed(lock, source):
-    """Whether the checkout's HEAD differs from the lock's commit under the root."""
-    root = lock['upstream_root'].rstrip('/')
-    old, new = (git_output(source, 'rev-parse', f'{commit}:{root}').strip()
-                for commit in (lock['commit'], 'HEAD'))
-    return old != new
+    return upstream_change_id(lock, source) is not None
+
+
+def runtime_path(path):
+    """Plugin configuration or a directory whose files the host can run."""
+    relative = PurePosixPath(path.casefold()).as_posix()
+    folder, _, rest = relative.partition('/')
+    if folder in ('.claude', '.claude-plugin'):
+        relative = rest
+    return (relative.startswith(('hooks/', 'mcp/', 'commands/', 'settings/', 'bin/'))
+            or relative in ('.mcp.json', 'mcp.json', '.lsp.json', 'hooks.json', 'settings.json',
+                            'settings.local.json'))
+
+
+def runtime_component(lock, relative, executable):
+    """Whether the host loads or runs the file, where upstream has it or where it is placed."""
+    return executable or runtime_path(relative) or runtime_path(placed(lock, relative))
+
+
+def runtime_entry(lock, entry, relative, executable):
+    """Whether an imported file is a runtime component now or was one when it was imported."""
+    return (runtime_component(lock, relative, executable) or bool(entry.get('executable'))
+            or runtime_path(entry.get('path', '')))
+
+
+def returned_components(lock, known, files, previous):
+    """Imported runtime components the lock's commit lacked and the checkout has again.
+
+    Sync reported each one as deleted upstream and its entry is still here. The
+    file now at its path was never reviewed, the same as after the entry is
+    removed, so it needs a new `include`.
+    """
+    root = lock['upstream_root'].rstrip('/') + '/'
+    candidates = {upstream for upstream, entry in known.items()
+                  if entry['status'] in IMPORTED and upstream in files
+                  and runtime_entry(lock, entry, upstream[len(root):],
+                                    files[upstream][1] == '100755')}
+    if not candidates or not lock.get('commit'):
+        return set()
+    if previous is None:
+        raise SystemExit(
+            f"nothing was written: the checkout lacks the lock's commit {lock['commit']}, "
+            'which tells whether an imported runtime component was deleted upstream; fetch it')
+    # Older locks could retain the last approved blob while advancing the commit
+    # past an undecided return. Preserve that outstanding decision on upgrade.
+    returned = candidates - previous.keys()
+    for path in candidates & previous.keys():
+        old_blob, mode = previous[path]
+        if mode != '120000' and (old_blob != known[path]['upstream_blob']
+                                 or (mode == '100755') != bool(known[path].get('executable'))):
+            returned.add(path)
+    return returned
+
+
+def unmatched_skips(lock, files, root):
+    """`skip` prefixes that match no upstream file, such as a folder without its slash."""
+    return [prefix for prefix in lock.get('skip', [])
+            if not any(under(path[len(root):], prefix) for path in files)]
+
+
+def lock_warnings(lock, files, known, root, declined):
+    warnings = [f'skip: {prefix} matches no upstream file (end folder prefixes with /)'
+                for prefix in unmatched_skips(lock, files, root) if prefix not in lock.get('retired_skip', [])]
+    for prefix in lock.get('skip', []):
+        for path in sorted(files):
+            if (under(path[len(root):], prefix) and path in known
+                    and path not in declined and known[path]['status'] in IMPORTED):
+                warnings.append(f'skip: {prefix} matches already imported {path}; it stays imported')
+    warnings += [f'include: {path} matches no upstream file'
+                 for path in lock.get('include', []) if root + path not in files]
+    return warnings
 
 
 def merged(plugin, source, lock, entry, new):
@@ -219,15 +309,40 @@ def merged(plugin, source, lock, entry, new):
 def sync(plugin, source, accept_new=False):
     """Bring the plugin to the checkout's commit. Returns a report dict."""
     lock = read_lock(plugin)
+    refused = plugin_problems(plugin, lock, syncing=True)
+    if refused:
+        raise SystemExit('nothing was written:\n' + '\n'.join(refused))
     root = lock['upstream_root'].rstrip('/') + '/'
     known = {entry['upstream']: entry for entry in lock['files'] if entry.get('upstream')}
 
     report = {'updated': [], 'new': [], 'removed': [], 'unclassified': [],
-              'patched': [], 'conflicts': [], 'changed_to_symlink': [], 'new_symlinks': []}
+              'patched': [], 'conflicts': [], 'changed_to_symlink': [], 'new_symlinks': [],
+              'new_runtime': [], 'runtime_changes': [], 'skipped_changed': []}
     # Resolved once: the checkout may move while this runs, and the lock must
     # name the commit the files were read from.
     commit = checked_out_commit(source)
     files = upstream_files(source, commit, root.rstrip('/'))
+    unmatched = unmatched_skips(lock, files, root)
+    # A previously matched exclusion stays valid while its upstream files are
+    # gone. Keep that history across syncs, since the lock drops absent files.
+    retired = {prefix for prefix in unmatched
+               if prefix in lock.get('retired_skip', []) or any(
+                   entry['status'] == 'skipped' and under(path[len(root):], prefix)
+                   for path, entry in known.items())}
+    # An exact file exclusion cannot cover a directory that replaces the file.
+    retired -= {prefix for prefix in retired if not prefix.endswith('/')
+                and any(path.startswith(root + prefix + '/') for path in files)}
+    unmatched = [prefix for prefix in unmatched if prefix not in retired]
+    if retired:
+        lock['retired_skip'] = sorted(retired)
+    else:
+        lock.pop('retired_skip', None)
+    if accept_new and unmatched:
+        # Such a prefix leaves out nothing, so --accept-new would import the
+        # files it was written for.
+        raise SystemExit('nothing was written:\n' + '\n'.join(
+            f'skip: {prefix} matches no upstream file; end a folder prefix with / '
+            'or remove the prefix before --accept-new' for prefix in unmatched))
     version = lock.get('version')
     if lock.get('version_file'):
         # Read before anything is written, so a bad manifest changes nothing.
@@ -238,40 +353,72 @@ def sync(plugin, source, accept_new=False):
             raise SystemExit(
                 f"nothing was written: {root}{lock['version_file']} has no readable version")
     entries = [entry for entry in lock['files'] if not entry.get('upstream')]
-    if inject_problems(lock):
-        raise SystemExit('nothing was written:\n' + '\n'.join(inject_problems(lock)))
-    refused = misplaced_skips(lock)
     anchor = (inject_rule(lock) or {}).get('anchor')
-    # Every patched file, including one upstream left alone or deleted: merging
-    # would fold an edit nobody recorded into the patch, and moving the lock on
-    # would leave a plugin that fails `check`.
-    for entry in known.values():
-        target = plugin / entry.get('path', '')
-        if entry['status'] == 'patched' and (
-                not target.is_file() or target.is_symlink()
-                or blob_id(target.read_bytes()) != entry.get('applied_blob')):
-            refused.append(
-                f"{entry['path']}: differs from the recorded patch; "
-                'restore it or record it with `patch` first')
+    included = set(lock.get('include', []))
+    previous_files = {}
+    if lock.get('commit'):
+        try:
+            previous_files = upstream_files(source, lock['commit'], root.rstrip('/'))
+        except subprocess.CalledProcessError:
+            previous_files = None
+    returned = returned_components(lock, known, files, previous_files)
+    returned.update(path for path, entry in known.items()
+                    if entry.get('needs_include') and entry['status'] in IMPORTED)
+    # A folder skip does not reclassify existing imports. An exact skip can
+    # decline a returned component while preserving its previously approved bytes.
+    skipped_paths = {root + relative for relative in lock.get('skip', [])}
+    declined = returned & skipped_paths & files.keys()
+    conflicts = declined & {root + relative for relative in included}
+    if conflicts:
+        raise SystemExit('nothing was written: choose skip or include for ' + ', '.join(sorted(conflicts)))
+    report['warnings'] = lock_warnings(lock, files, known, root, declined)
     writes = []
     for upstream, (blob, mode) in sorted(files.items()):
         executable = mode == '100755'
         relative = upstream[len(root):]
         entry = known.get(upstream)
+        runtime = runtime_component(lock, relative, executable)
         if entry is None:
             if any(under(relative, prefix) for prefix in lock.get('skip', [])):
                 entry = {'upstream': upstream, 'status': 'skipped'}
-            elif accept_new and mode != '120000':
+            elif mode != '120000' and (relative in included or (accept_new and not runtime)):
                 entry = {'upstream': upstream, 'status': 'verbatim'}
             else:
                 report['unclassified'].append(upstream)
+                if runtime:
+                    report['new_runtime'].append(upstream)
                 if mode == '120000':
                     report['new_symlinks'].append(upstream)
                 continue
             report['new'].append(upstream)
-        elif entry.get('upstream_blob') != blob:
+            if runtime and entry['status'] != 'skipped':
+                report['runtime_changes'].append(upstream)
+        elif upstream in declined:
+            entries.append({'path': entry['path'], 'status': 'local'})
+            entry = {'upstream': upstream, 'status': 'skipped'}
+            report['skipped_changed'].append(upstream)
+        elif upstream in returned and (mode == '120000' or relative not in included):
+            # Kept as the reviewed file it was until the new one is included.
+            report['unclassified'].append(upstream)
+            report['new_runtime'].append(upstream)
+            if mode == '120000':
+                report['new_symlinks'].append(upstream)
+            entries.append({**entry, 'needs_include': True})
+            continue
+        elif entry['status'] == 'skipped':
+            # Listed apart, so a skipped change does not read as imported.
+            old_file = previous_files.get(upstream) if previous_files else None
+            if entry.get('upstream_blob') != blob or (old_file and old_file[1] != mode):
+                report['skipped_changed'].append(upstream)
+        elif mode != '120000' and (entry.get('upstream_blob') != blob
+                                   or bool(entry.get('executable')) != executable):
             report['updated'].append(upstream)
+            # A file that loses its executable bit, or that the lock places
+            # where the host loads it, is reviewed the same way.
+            if runtime_entry(lock, entry, relative, executable):
+                report['runtime_changes'].append(upstream)
 
+        entry.pop('needs_include', None)
         if mode == '120000' and entry['status'] != 'skipped':
             report['changed_to_symlink'].append(relative)
             entries.append(entry)
@@ -313,7 +460,8 @@ def sync(plugin, source, accept_new=False):
                 refused.append(
                     f"{entry['path']}: upstream no longer has a line with {anchor}, so the "
                     'generated line would be lost; change inject.anchor, or set the status '
-                    'to verbatim and remove applied_blob to drop the line')
+                    'to verbatim, remove applied_blob and restore the file from upstream_blob '
+                    'to drop the line')
             entry['status'] = 'verbatim' if content is None else 'injected'
             if content is not None:
                 entry['applied_blob'] = blob_id(content)
@@ -374,6 +522,9 @@ def sync(plugin, source, accept_new=False):
             entries.append(entry)
 
     lock['files'] = entries
+    # Approval covers this sync's inputs only. A missing file or symbolic link
+    # may later become a different, importable file at the same path.
+    lock.pop('include', None)
     lock['commit'] = commit
     if version is not None:
         lock['version'] = version
@@ -408,14 +559,38 @@ def fetched(lock, directory):
     return directory
 
 
-def check(plugin, source=None):
-    """List what disagrees between the lock, the plugin folder and a checkout."""
-    lock = read_lock(plugin)
+def plugin_problems(plugin, lock, syncing=False):
+    """Validate the recorded files, including ones the new upstream tree has deleted."""
     problems = misplaced_skips(lock) + inject_problems(lock)
+    include = lock.get('include', [])
+    if not isinstance(include, list) or not all(
+            isinstance(path, str) and path and path == PurePosixPath(path).as_posix()
+            and not PurePosixPath(path).is_absolute() and '..' not in PurePosixPath(path).parts
+            for path in include):
+        problems.append('include: needs a list of exact file paths relative to upstream_root')
+    elif not syncing:
+        # Sync removes these. One left behind would let a later file at the
+        # same path in without review.
+        problems += [f'include: {path} has not been consumed; run `sync` or remove it from include'
+                     for path in include]
     listed = set()
+    upstream_paths = set()
     for entry in lock['files']:
         status, path = entry.get('status'), entry.get('path')
-        name = path or entry.get('upstream')
+        upstream = entry.get('upstream')
+        name = path or upstream
+        if entry.get('needs_include') and status in IMPORTED and not syncing:
+            problems.append(f'{upstream}: returned runtime component needs an exact skip or include')
+        if status == 'local' and 'upstream' in entry:
+            problems.append(f'{path}: a local file has no upstream path')
+        elif status in (*IMPORTED, 'skipped'):
+            if not upstream:
+                problems.append(f'{name}: {status} needs an upstream path')
+            elif upstream in upstream_paths:
+                problems.append(f'{upstream}: listed twice')
+            upstream_paths.add(upstream)
+            if status in IMPORTED and not entry.get('upstream_blob'):
+                problems.append(f'{name}: {status} needs an upstream_blob')
         if status == 'skipped':
             if path:
                 problems.append(f'{name}: a skipped file has no path')
@@ -423,50 +598,67 @@ def check(plugin, source=None):
         if status not in (*IMPORTED, 'local') or not path:
             problems.append(f'{name}: needs a path and a known status')
             continue
-        if PurePosixPath(path).is_absolute() or '..' in PurePosixPath(path).parts:
+        location = PurePosixPath(path)
+        if location.is_absolute() or '..' in location.parts or not location.parts:
             problems.append(f'{path}: leaves the plugin folder')
+            continue
+        if path != location.as_posix() or path == LOCK_NAME:
+            problems.append(f'{path}: not a plugin file path for the lock')
             continue
         if path in listed:
             problems.append(f'{path}: listed twice')
         listed.add(path)
         target = plugin / path
-        if not target.is_file() or target.is_symlink():
+        # The last parent is the plugin folder itself, which may be a link.
+        if (any((plugin / parent).is_symlink() for parent in list(location.parents)[:-1])
+                or not target.is_file() or target.is_symlink()):
             problems.append(f'{path}: listed as {status} but is not a regular file')
             continue
         if status == 'local':
-            if entry.get('upstream'):
-                problems.append(f'{path}: a local file has no upstream path')
             continue
         data = target.read_bytes()
         if any(line.startswith(CONFLICT_MARKERS) for line in data.split(b'\n')):
             problems.append(f'{path}: has a merge conflict marker')
         key = 'upstream_blob' if status == 'verbatim' else 'applied_blob'
         if entry.get(key) != blob_id(data):
-            problems.append(f'{path}: content does not match {key}')
-        if status == 'verbatim' and injected(lock, data) is not None:
+            message = f'{path}: content does not match {key}'
+            if syncing:
+                if status == 'patched':
+                    message = f'{path}: differs from the recorded patch'
+                message += '; restore it or record it with `patch` first'
+            problems.append(message)
+        if is_executable(target) != bool(entry.get('executable')):
+            problems.append(f'{path}: executable bit does not match the lock')
+        # The current rule can differ from the one used for the recorded files.
+        # Sync reapplies it after verifying the previous bytes and mode.
+        if not syncing and status == 'verbatim' and injected(lock, data) is not None:
             problems.append(f'{path}: has the anchor line, so sync would insert the generated line')
         if status == 'injected':
             # The hash alone cannot vouch for an injected file: whoever edits
             # the file can update applied_blob. Taking the generated line back
             # out must give exactly the upstream content.
             originals = without_injection(lock, data)
-            if not originals:
+            if not originals and not syncing:
                 problems.append(f'{path}: the generated line does not follow the anchor line')
-            elif entry.get('upstream_blob') not in map(blob_id, originals):
+            elif originals and entry.get('upstream_blob') not in map(blob_id, originals):
                 problems.append(f'{path}: differs from upstream by more than the generated line')
         if (status == 'patched' and anchor_index(lock, text_lines(data)) is not None
                 and not has_generated_line(lock, data)):
             # Also what a patch made before inject.line changed looks like: the
             # merge keeps the old line.
             problems.append(f'{path}: has the anchor line but not the generated line')
-        if is_executable(target) != bool(entry.get('executable')):
-            problems.append(f'{path}: executable bit does not match the lock')
 
     for found in sorted(plugin.rglob('*')):
         relative = found.relative_to(plugin).as_posix()
         if found.is_file() and relative != LOCK_NAME and relative not in listed:
             problems.append(f'{relative}: not listed in {LOCK_NAME}')
+    return problems
 
+
+def check(plugin, source=None):
+    """List what disagrees between the lock, the plugin folder and a checkout."""
+    lock = read_lock(plugin)
+    problems = plugin_problems(plugin, lock)
     if source is not None:
         problems += compare_with_source(lock, source)
     return problems
@@ -513,7 +705,7 @@ def main(argv=None):
         '--path', required=True, help='imported file, relative to the plugin folder')
     commands.choices['sync'].add_argument(
         '--accept-new', action='store_true',
-        help='import upstream files the lock does not classify, instead of reporting them')
+        help='also import ordinary unclassified files; runtime components need an exact include')
     args = parser.parse_args(argv)
 
     if args.command == 'sync':

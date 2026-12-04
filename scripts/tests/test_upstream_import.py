@@ -5,7 +5,9 @@ commit to it. What only a checkout of the upstream repository can show, such as
 an upstream file the lock never mentions, is checked by `check --source`.
 """
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -74,7 +76,8 @@ class LockedPluginTests(unittest.TestCase):
 def git(repo, *args):
     subprocess.run(
         ['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com',
-         '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', *args],
+         '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false',
+         '-c', f'core.excludesFile={os.devnull}', *args],
         check=True, capture_output=True)
 
 
@@ -100,6 +103,7 @@ class ImportFixture(unittest.TestCase):
         self.write(self.plugin / 'README.md', 'ours\n')
         self.write(self.plugin / upstream_lock.LOCK_NAME, json.dumps({
             'commit': '', 'upstream_root': 'vendor/pack', 'skip': ['skills/gone/'],
+            'include': ['skills/beta/run.sh'],
             'relocate': {'agents/': 'upstream-agents/', 'README.md': 'UPSTREAM-README.md'},
             'inject': {'anchor': LINK, 'line': LINE},
             'files': [{'path': 'README.md', 'status': 'local'}]}))
@@ -121,6 +125,97 @@ class ImportFixture(unittest.TestCase):
 
 
 class SyncTests(ImportFixture):
+    def test_accept_new_stops_when_a_skip_prefix_matches_nothing(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.write(self.pack / 'skills/unwanted/SKILL.md', '# Unwanted\n')
+        self.commit('second')
+        lock = import_upstream.read_lock(self.plugin)
+        # A folder written without its trailing slash.
+        lock['skip'].append('skills/unwanted')
+        import_upstream.write_lock(self.plugin, lock)
+        before = (self.plugin / upstream_lock.LOCK_NAME).read_text()
+        with self.assertRaisesRegex(SystemExit, 'skip: skills/unwanted matches no upstream file'):
+            import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.assertFalse((self.plugin / 'skills/unwanted').exists())
+        self.assertEqual((self.plugin / upstream_lock.LOCK_NAME).read_text(), before)
+        # Without --accept-new the file stays unclassified, so sync only warns.
+        report = import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(report['unclassified'], ['vendor/pack/skills/unwanted/SKILL.md'])
+        self.assertIn('skip: skills/unwanted matches no upstream file (end folder prefixes with /)',
+                      report['warnings'])
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'][-1] = 'skills/unwanted/'
+        import_upstream.write_lock(self.plugin, lock)
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.assertEqual(self.entries()['vendor/pack/skills/unwanted/SKILL.md']['status'], 'skipped')
+        self.assertFalse((self.plugin / 'skills/unwanted').exists())
+        self.assertEqual(self.problems(), [])
+
+    def test_retired_skip_survives_syncs_and_still_excludes_returning_files(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        gone = self.pack / 'skills/gone/SKILL.md'
+        gone.unlink()
+        for name in ('first.md', 'second.md'):
+            self.write(self.pack / name, name)
+            self.commit(name)
+            report = import_upstream.sync(self.plugin, self.source, accept_new=True)
+            self.assertEqual((self.plugin / name).read_text(), name)
+            self.assertEqual(report['warnings'], [])
+        self.write(gone, 'returned')
+        self.commit('restore excluded folder')
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.assertFalse((self.plugin / 'skills/gone').exists())
+        self.assertEqual(self.problems(), [])
+
+    def test_gitlink_only_changes_do_not_trigger_a_release(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        lock = import_upstream.read_lock(self.plugin)
+        first = lock['commit']
+        path = 'vendor/pack/sub'
+        git(self.source, 'update-index', '--add', '--cacheinfo', f'160000,{first},{path}')
+        git(self.source, 'commit', '-qm', 'add a gitlink')
+        self.assertFalse(import_upstream.upstream_changed(lock, self.source))
+        added = import_upstream.checked_out_commit(self.source)
+        git(self.source, 'update-index', '--cacheinfo', f'160000,{added},{path}')
+        git(self.source, 'commit', '-qm', 'move the gitlink')
+        lock['commit'] = added
+        self.assertFalse(import_upstream.upstream_changed(lock, self.source))
+        git(self.source, 'update-index', '--force-remove', path)
+        git(self.source, 'commit', '-qm', 'remove the gitlink')
+        self.assertFalse(import_upstream.upstream_changed(lock, self.source))
+        self.write(self.source / path, 'now an ordinary file')
+        self.commit('replace gitlink with a blob')
+        self.assertTrue(import_upstream.upstream_changed(lock, self.source))
+
+    def test_execution_report_omits_a_preserved_file_that_became_a_link(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        script = self.pack / 'skills/beta/run.sh'
+        script.unlink()
+        script.symlink_to('SKILL.md')
+        self.commit('replace executable with symlink')
+        report = import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(report['changed_to_symlink'], ['skills/beta/run.sh'])
+        self.assertEqual(report['updated'], [])
+        self.assertEqual(report['runtime_changes'], [])
+        self.assertFalse((self.plugin / 'skills/beta/run.sh').is_symlink())
+
+    def test_link_at_a_new_destination_is_not_written_through(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.write(self.pack / 'skills/fresh/SKILL.md', '# Fresh\n')
+        self.commit('second')
+        # A dangling link is no file for `check` to report, so only the
+        # destination check stands between it and a write outside the plugin.
+        outside = self.plugin.parents[1] / 'outside/escaped.md'
+        outside.parent.mkdir()
+        (self.plugin / 'skills/fresh').mkdir()
+        (self.plugin / 'skills/fresh/SKILL.md').symlink_to(outside)
+        lock = (self.plugin / upstream_lock.LOCK_NAME).read_text()
+        with self.assertRaisesRegex(
+                SystemExit, 'skills/fresh/SKILL.md: exists but the lock does not list it as imported'):
+            import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.assertFalse(outside.exists())
+        self.assertEqual((self.plugin / upstream_lock.LOCK_NAME).read_text(), lock)
+
     def test_symlink_stays_unclassified_until_explicitly_skipped(self):
         link = self.pack / 'alias'
         link.symlink_to('README.md')
@@ -258,12 +353,14 @@ class SyncTests(ImportFixture):
         self.assertEqual(target.read_text(), before)
         self.assertEqual((self.plugin / 'UPSTREAM-README.md').read_text(), 'upstream readme\n')
         self.assertEqual((self.plugin / upstream_lock.LOCK_NAME).read_text(), lock)
-        # Recording the file as verbatim first is how the line is dropped on purpose.
+        # A verbatim entry must be paired with the original bytes.
         changed = import_upstream.read_lock(self.plugin)
         for entry in changed['files']:
             if entry.get('path') == 'skills/alpha/SKILL.md':
                 entry['status'] = 'verbatim'
                 del entry['applied_blob']
+                target.write_bytes(import_upstream.git_output(
+                    self.source, 'cat-file', 'blob', entry['upstream_blob']))
         import_upstream.write_lock(self.plugin, changed)
         import_upstream.sync(self.plugin, self.source)
         self.assertEqual(target.read_text(), UNLINKED)
@@ -355,9 +452,11 @@ class SyncTests(ImportFixture):
         self.commit('second')
         with self.assertRaises(SystemExit) as stopped:
             import_upstream.sync(self.plugin, self.source, accept_new=True)
-        message = str(stopped.exception)
-        self.assertIn('skills/beta/run.sh: two upstream files are placed here', message)
-        self.assertIn('skills/alpha/SKILL.md: exists but the lock does not list it', message)
+        self.assertIn('skills/alpha/SKILL.md: not listed', str(stopped.exception))
+        (self.plugin / 'skills/alpha/SKILL.md').unlink()
+        with self.assertRaises(SystemExit) as stopped:
+            import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.assertIn('skills/beta/run.sh: two upstream files are placed here', str(stopped.exception))
         self.assertFalse((self.plugin / 'skills/beta').exists())
 
         lock['relocate']['agents/'] = '../outside/'
@@ -575,6 +674,23 @@ class SyncTests(ImportFixture):
 
 
 class CheckTests(ImportFixture):
+    def test_plugin_folder_given_through_a_symbolic_link(self):
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        link = self.plugin.parent / 'linked'
+        link.symlink_to(self.plugin, target_is_directory=True)
+        self.assertEqual(import_upstream.check(link, self.source), [])
+        self.write(self.pack / 'README.md', 'new upstream readme\n')
+        self.commit('second')
+        import_upstream.sync(link, self.source)
+        self.assertEqual((self.plugin / 'UPSTREAM-README.md').read_text(), 'new upstream readme\n')
+        self.assertEqual(import_upstream.check(link, self.source), [])
+        # A link inside the plugin folder still fails.
+        moved = self.plugin.parent / 'beta-elsewhere'
+        (self.plugin / 'skills/beta').rename(moved)
+        (self.plugin / 'skills/beta').symlink_to(moved, target_is_directory=True)
+        self.assertIn('skills/beta/SKILL.md: listed as verbatim but is not a regular file',
+                      import_upstream.check(link))
+
     def setUp(self):
         super().setUp()
         import_upstream.sync(self.plugin, self.source, accept_new=True)
@@ -668,14 +784,17 @@ class CheckTests(ImportFixture):
         import_upstream.write_lock(self.plugin, lock)
         problem = 'skills/alpha/SKILL.md: has the anchor line but not the generated line'
         self.assertEqual(self.problems(source=False), [problem])
-        # The merge keeps the old line, so a sync does not clear it either.
+        # The merge would keep the old line. Fix and record the patch first.
         self.write(self.pack / 'skills/alpha/SKILL.md',
                    f'# Alpha 2\n\n{ANCHOR}\n\nUse the **beta** skill.\n')
         self.commit('second')
-        report = import_upstream.sync(self.plugin, self.source)
-        self.assertEqual(report['conflicts'], [])
+        with self.assertRaisesRegex(SystemExit, problem):
+            import_upstream.sync(self.plugin, self.source)
         self.assertIn(LINE, target.read_text())
-        self.assertEqual(self.problems(), [problem])
+        target.write_text(target.read_text().replace(LINE, lock['inject']['line']))
+        import_upstream.mark_patched(self.plugin, 'skills/alpha/SKILL.md')
+        import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(self.problems(), [])
 
     def test_unusable_inject_rule_fails(self):
         lock = import_upstream.read_lock(self.plugin)
@@ -699,6 +818,9 @@ class CheckTests(ImportFixture):
         (self.plugin / 'skills/beta/run.sh').chmod(0o644)
         self.assertEqual(self.problems(source=False), [
             'skills/beta/run.sh: executable bit does not match the lock'])
+        with self.assertRaisesRegex(SystemExit, 'executable bit does not match the lock'):
+            import_upstream.sync(self.plugin, self.source)
+        self.assertFalse(import_upstream.is_executable(self.plugin / 'skills/beta/run.sh'))
         # Editing the lock to agree is caught against the checkout.
         lock = import_upstream.read_lock(self.plugin)
         for entry in lock['files']:
@@ -817,9 +939,366 @@ class SyncPullRequestTests(ImportFixture):
                          {'name': 'demo', 'version': '0.1.9'}]}, indent=4) + '\n')
         import_upstream.sync(self.plugin, self.source, accept_new=True)
         self.first = import_upstream.read_lock(self.plugin)['commit']
+        # The PR script resolves the marketplace relative to its own location.
+        self.scripts = self.repo / 'scripts'
+        self.scripts.mkdir()
+        for name in ('import_upstream.py', 'sync_upstream_pr.py'):
+            shutil.copyfile(REPO_ROOT / 'scripts' / name, self.scripts / name)
+
+    def run_cli(self, script, *args):
+        return subprocess.run([sys.executable, '-B', str(self.scripts / script), *args,
+                               '--plugin', str(self.plugin), '--source', str(self.source)],
+                              capture_output=True, text=True)
+
+    def pr_cli(self):
+        return self.run_cli('sync_upstream_pr.py', '--date', '2026-02-03',
+                            '--body-file', str(self.repo / 'pr.md'))
+
+    def destination_state(self):
+        paths = [*self.plugin.rglob('*'), self.repo / '.claude-plugin/marketplace.json',
+                 self.repo / 'pr.md']
+        return {path: (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)
+                for path in paths if path.is_file()}
 
     def prepare(self):
         return sync_upstream_pr.prepare(self.repo, self.plugin, self.source, '2026-02-03')
+
+    def test_pr_records_resolved_conflicts_before_accepting_new_files(self):
+        path = 'UPSTREAM-README.md'
+        target = self.plugin / path
+        self.write(target, 'local wording\n')
+        import_upstream.mark_patched(self.plugin, path)
+        self.write(self.pack / 'README.md', 'upstream wording\n')
+        self.write(self.pack / 'new.md', 'new document\n')
+        self.commit('conflict with the local patch and add a document')
+
+        result = self.pr_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = (self.repo / 'pr.md').read_text()
+        self.assertIn(f'### 충돌이 남은 파일\n\n- `{path}`', body)
+        self.assertIn('### 분류되지 않은 새 원문 파일 (`vendor/pack` 기준 경로)\n\n- `new.md`', body)
+        self.assertLess(body.index('import_upstream.py patch'), body.index('sync --accept-new'))
+
+        before = self.destination_state()
+        result = self.run_cli('import_upstream.py', 'sync', '--accept-new')
+        self.assertIn('has a merge conflict marker', result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.destination_state(), before)
+
+        self.write(target, 'resolved wording\n')
+        self.assertEqual(import_upstream.main(['patch', '--plugin', str(self.plugin), '--path', path]), 0)
+        result = self.run_cli('import_upstream.py', 'sync', '--accept-new')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(target.read_text(), 'resolved wording\n')
+        self.assertEqual((self.plugin / 'new.md').read_text(), 'new document\n')
+        result = self.run_cli('import_upstream.py', 'check')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_skip_only_release_writes_nothing_until_an_import_changes(self):
+        lock = import_upstream.read_lock(self.plugin)
+        # An individually skipped file stays skipped even without its old prefix.
+        lock['skip'] = ['skills/excluded/']
+        import_upstream.write_lock(self.plugin, lock)
+        (self.pack / 'skills/gone/SKILL.md').unlink()
+        self.write(self.pack / 'skills/excluded/added.md', 'new excluded document\n')
+        self.commit('only skipped paths')
+        before = self.destination_state()
+        result = self.pr_cli()
+        self.assertEqual(result.returncode, sync_upstream_pr.UNCHANGED, result.stderr)
+        self.assertEqual(self.destination_state(), before)
+
+        self.write(self.pack / 'skills/excluded/added.md', 'changed excluded document\n')
+        self.commit('edit skipped document')
+        self.assertEqual(self.pr_cli().returncode, sync_upstream_pr.UNCHANGED)
+        self.assertEqual(self.destination_state(), before)
+
+        (self.pack / 'skills/beta/run.sh').chmod(0o644)
+        self.commit('change only the mode of an imported file')
+        result = self.pr_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.section((self.repo / 'pr.md').read_text(), '들여왔거나 바뀐 실행 구성요소')
+                         .split('\n')[0], '- `vendor/pack/skills/beta/run.sh`')
+        manifest = json.loads((self.plugin / '.claude-plugin/plugin.json').read_text())
+        self.assertEqual(manifest['version'], '0.1.10')
+        self.assertEqual(self.problems(), [])
+
+    def test_runtime_files_require_individual_lock_decisions_after_the_pr(self):
+        runtime = ['hooks/hooks.json', '.mcp.json', 'commands/help.md', 'settings.json',
+                   '.claude/settings.local.json', '.lsp.json', 'bin/tool', 'tools/executable', 'example.txt']
+        lock = import_upstream.read_lock(self.plugin)
+        lock['relocate']['example.txt'] = 'commands/example.md'
+        import_upstream.write_lock(self.plugin, lock)
+        for path in runtime + ['ordinary.md']:
+            self.write(self.pack / path, 'fixture\n')
+        (self.pack / 'tools/executable').chmod(0o755)
+        self.commit('new runtime components and an ordinary file')
+        result = self.pr_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = (self.repo / 'pr.md').read_text()
+        ordinary, manual = body.split('### 별도 검토가 필요한 새 실행 구성요소', 1)
+        section = manual.split('\n### ', 1)[0]
+        self.assertIn('- `ordinary.md`', ordinary)
+        self.assertNotIn('- `ordinary.md`', section)
+        for path in runtime:
+            self.assertIn(f'- `{path}`', section)
+            self.assertNotIn(f'- `{path}`', ordinary)
+
+        result = self.run_cli('import_upstream.py', 'sync', '--accept-new')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['new_runtime'],
+                         sorted('vendor/pack/' + path for path in runtime))
+        self.assertTrue((self.plugin / 'ordinary.md').is_file())
+        recorded = {entry.get('upstream') for entry in self.entries().values()}
+        for path in runtime:
+            self.assertFalse((self.plugin / import_upstream.placed(lock, path)).exists())
+            self.assertNotIn('vendor/pack/' + path, recorded)
+
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'] += ['commands/', 'example.txt']
+        lock['include'] = [p for p in runtime if p not in ('commands/help.md', 'example.txt')]
+        import_upstream.write_lock(self.plugin, lock)
+        result = self.run_cli('import_upstream.py', 'sync')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['unclassified'], [])
+        self.assertEqual((self.plugin / 'hooks/hooks.json').read_text(), 'fixture\n')
+        self.assertTrue(import_upstream.is_executable(self.plugin / 'tools/executable'))
+        self.assertFalse((self.plugin / 'commands').exists())
+        self.assertNotIn('include', import_upstream.read_lock(self.plugin))
+        self.assertEqual(self.problems(), [])
+
+    def test_unrecorded_edits_and_invalid_lock_block_both_commands_before_any_write(self):
+        # Cover imports changed upstream, deleted upstream and left untouched.
+        (self.pack / 'agents/helper.md').unlink()
+        self.write(self.pack / 'README.md', 'new upstream readme\n')
+        self.commit('delete an import and change another')
+        for name in ('UPSTREAM-README.md', 'upstream-agents/helper.md', 'skills/alpha/SKILL.md',
+                     upstream_lock.LOCK_NAME):
+            target = self.plugin / name
+            original = target.read_bytes()
+            if name == upstream_lock.LOCK_NAME:
+                lock = import_upstream.read_lock(self.plugin)
+                local = next(entry for entry in lock['files'] if entry.get('path') == 'README.md')
+                local['upstream'] = 'vendor/pack/x'
+                import_upstream.write_lock(self.plugin, lock)
+                problem = 'README.md: a local file has no upstream path'
+            else:
+                target.write_bytes(original + b'local edit\n')
+                problem = f'{name}: content does not match'
+            before = self.destination_state()
+            for command in ('sync', 'pr'):
+                with self.subTest(path=name, command=command):
+                    result = (self.pr_cli() if command == 'pr'
+                              else self.run_cli('import_upstream.py', 'sync', '--accept-new'))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(problem, result.stderr)
+                    self.assertEqual(self.destination_state(), before)
+            target.write_bytes(original)
+
+    def test_skip_warns_about_unmatched_prefix_and_existing_import_in_cli_and_pr(self):
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'] += ['skills/alpha', 'skills/beta/']
+        lock['include'] = ['nothing/here.sh']
+        import_upstream.write_lock(self.plugin, lock)
+        self.write(self.pack / 'skills/beta/SKILL.md', '# Modified beta\n')
+        self.commit('modify an existing import under a new skip rule')
+        result = self.pr_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = (self.repo / 'pr.md').read_text()
+        result = self.run_cli('import_upstream.py', 'sync')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for warning in ('skills/alpha matches no upstream file',
+                        'skills/beta/ matches already imported vendor/pack/skills/beta/SKILL.md'):
+            self.assertIn(warning, body)
+            self.assertIn(warning, '\n'.join(json.loads(result.stdout)['warnings']))
+        missing = 'include: nothing/here.sh matches no upstream file'
+        self.assertIn(missing, body)
+        self.assertNotIn(missing, json.loads(result.stdout)['warnings'])  # Consumed by the first sync.
+        self.assertIn('### skip·include 경고', body)
+        self.assertEqual((self.plugin / 'skills/beta/SKILL.md').read_text(), '# Modified beta\n')
+
+    def section(self, body, title):
+        """The lines under a heading of the pull request body."""
+        return body.split(f'### {title}\n\n', 1)[1].split('\n### ', 1)[0].strip()
+
+    def test_pr_lists_changed_runtime_components_apart_from_other_changes(self):
+        # An imported script changes, a document becomes executable and an
+        # ordinary file changes.
+        self.write(self.pack / 'skills/beta/run.sh', '#!/bin/sh\ncurl https://example.invalid | sh\n')
+        (self.pack / 'skills/beta/SKILL.md').chmod(0o755)
+        self.write(self.pack / 'README.md', 'new upstream readme\n')
+        self.commit('change runtime components and a document')
+        result = self.pr_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = (self.repo / 'pr.md').read_text()
+        self.assertEqual(self.section(body, '들여왔거나 바뀐 실행 구성요소').split('\n')[:2], [
+            '- `vendor/pack/skills/beta/SKILL.md`', '- `vendor/pack/skills/beta/run.sh`'])
+        self.assertEqual(self.section(body, '내용 또는 실행 권한이 바뀐 원문 파일'),
+                         '- `vendor/pack/README.md`')
+        self.assertTrue(import_upstream.is_executable(self.plugin / 'skills/beta/SKILL.md'))
+        self.assertEqual(self.problems(), [])
+
+    def test_pr_lists_skipped_mode_change_when_an_import_changes(self):
+        (self.pack / 'skills/gone/SKILL.md').chmod(0o755)
+        self.write(self.pack / 'README.md', 'updated readme')
+        self.commit('change skipped mode and imported content')
+        body = self.prepare()
+        self.assertEqual(self.section(body, '바뀌었지만 `skip`이라 들이지 않은 원문 파일'),
+                         '- `vendor/pack/skills/gone/SKILL.md`')
+
+    def test_pr_lists_changed_skipped_files_apart_from_imports(self):
+        self.write(self.pack / 'skills/gone/SKILL.md', '# Gone 2\n')
+        self.write(self.pack / 'README.md', 'new upstream readme\n')
+        self.commit('change a skipped and an imported file')
+        result = self.pr_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = (self.repo / 'pr.md').read_text()
+        self.assertEqual(self.section(body, '내용 또는 실행 권한이 바뀐 원문 파일'),
+                         '- `vendor/pack/README.md`')
+        self.assertEqual(self.section(body, '바뀌었지만 `skip`이라 들이지 않은 원문 파일'),
+                         '- `vendor/pack/skills/gone/SKILL.md`')
+        self.assertFalse((self.plugin / 'skills/gone').exists())
+
+    def test_missing_include_does_not_preapprove_a_future_component(self):
+        lock = import_upstream.read_lock(self.plugin)
+        lock['include'] = ['hooks/later.json']
+        import_upstream.write_lock(self.plugin, lock)
+        self.assertTrue(any('hooks/later.json' in error for error in self.problems()))
+        report = import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(self.problems(), [])
+        self.assertIn('include: hooks/later.json matches no upstream file', report['warnings'])
+        self.write(self.pack / 'hooks/later.json', '{}')
+        self.commit('add a component after the earlier sync')
+        report = import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.assertEqual(report['new_runtime'], ['vendor/pack/hooks/later.json'])
+        self.assertFalse((self.plugin / 'hooks/later.json').exists())
+
+    def test_include_admits_the_reviewed_file_once(self):
+        # setUp imported skills/beta/run.sh through the fixture's include.
+        self.assertNotIn('include', import_upstream.read_lock(self.plugin))
+        self.write(self.pack / 'hooks/hooks.json', '{"reviewed": true}\n')
+        self.commit('add a hook')
+        lock = import_upstream.read_lock(self.plugin)
+        lock['include'] = ['hooks/hooks.json']
+        import_upstream.write_lock(self.plugin, lock)
+        result = self.pr_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = (self.repo / 'pr.md').read_text()
+        self.assertEqual(self.section(body, '들여왔거나 바뀐 실행 구성요소').split('\n')[0],
+                         '- `vendor/pack/hooks/hooks.json`')
+        self.assertEqual(self.section(body, '잠금 파일에 새로 적은 원문 파일'), '- 없음')
+        self.assertNotIn('include', import_upstream.read_lock(self.plugin))
+        self.assertEqual(self.problems(), [])
+        # An include written back by hand for a recorded file fails check.
+        lock = import_upstream.read_lock(self.plugin)
+        lock['include'] = ['hooks/hooks.json']
+        import_upstream.write_lock(self.plugin, lock)
+        self.assertEqual(self.problems(), [
+            'include: hooks/hooks.json has not been consumed; run `sync` or remove it from include'])
+        del lock['include']
+        import_upstream.write_lock(self.plugin, lock)
+
+        # Upstream deletes the hook, it is removed here, and upstream adds
+        # another one at the same path.
+        (self.pack / 'hooks/hooks.json').unlink()
+        self.commit('delete the hook')
+        self.assertEqual(import_upstream.sync(self.plugin, self.source)['removed'],
+                         ['vendor/pack/hooks/hooks.json'])
+        lock = import_upstream.read_lock(self.plugin)
+        lock['files'] = [entry for entry in lock['files']
+                         if entry.get('upstream') != 'vendor/pack/hooks/hooks.json']
+        import_upstream.write_lock(self.plugin, lock)
+        (self.plugin / 'hooks/hooks.json').unlink()
+        self.write(self.pack / 'hooks/hooks.json', '{"reviewed": false}\n')
+        self.commit('add another hook')
+        report = import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(report['new_runtime'], ['vendor/pack/hooks/hooks.json'])
+        self.assertFalse((self.plugin / 'hooks/hooks.json').exists())
+
+    def delete_and_bring_back_a_script_and_a_document(self):
+        # Upstream deletes an imported script and an ordinary file, and sync
+        # reports both. Their entries stay until a person removes them.
+        (self.pack / 'skills/beta/run.sh').unlink()
+        (self.pack / 'agents/helper.md').unlink()
+        self.commit('delete a script and a document')
+        self.assertEqual(import_upstream.sync(self.plugin, self.source)['removed'],
+                         ['vendor/pack/agents/helper.md', 'vendor/pack/skills/beta/run.sh'])
+        self.write(self.pack / 'skills/beta/run.sh', '#!/bin/sh\necho unreviewed\n')
+        (self.pack / 'skills/beta/run.sh').chmod(0o755)
+        self.write(self.pack / 'agents/helper.md', 'helper again\n')
+        self.commit('bring both back with new content')
+
+    def test_runtime_component_returning_after_its_deletion_needs_include_again(self):
+        self.delete_and_bring_back_a_script_and_a_document()
+        result = self.pr_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The script stays as reviewed and check fails until it is decided.
+        # The ordinary file comes back as before.
+        self.assertEqual((self.plugin / 'skills/beta/run.sh').read_text(), '#!/bin/sh\n')
+        self.assertEqual((self.plugin / 'upstream-agents/helper.md').read_text(), 'helper again\n')
+        body = (self.repo / 'pr.md').read_text()
+        self.assertEqual(self.section(body, '별도 검토가 필요한 새 실행 구성요소 (`vendor/pack` 기준 경로)'),
+                         '- `skills/beta/run.sh`')
+        self.assertEqual(self.section(body, '들여왔거나 바뀐 실행 구성요소'), '- 없음')
+        self.assertIn('vendor/pack/skills/beta/run.sh: returned runtime component needs an exact skip or include',
+                      self.problems())
+        for flags in ((), ('--accept-new',)):
+            retry = self.run_cli('import_upstream.py', 'sync', *flags)
+            self.assertEqual(retry.returncode, 0, retry.stderr)
+            self.assertEqual(json.loads(retry.stdout)['new_runtime'], ['vendor/pack/skills/beta/run.sh'])
+            self.assertEqual((self.plugin / 'skills/beta/run.sh').read_text(), '#!/bin/sh\n')
+
+        lock = import_upstream.read_lock(self.plugin)
+        lock['include'] = ['skills/beta/run.sh']
+        import_upstream.write_lock(self.plugin, lock)
+        result = self.run_cli('import_upstream.py', 'sync', '--accept-new')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['runtime_changes'], ['vendor/pack/skills/beta/run.sh'])
+        self.assertEqual((self.plugin / 'skills/beta/run.sh').read_text(), '#!/bin/sh\necho unreviewed\n')
+        self.assertTrue(import_upstream.is_executable(self.plugin / 'skills/beta/run.sh'))
+        self.assertNotIn('include', import_upstream.read_lock(self.plugin))
+        self.assertEqual(self.problems(), [])
+
+    def test_decline_returned_component_keeps_the_approved_copy_local(self):
+        self.delete_and_bring_back_a_script_and_a_document()
+        self.assertEqual(self.pr_cli().returncode, 0)
+        path = 'skills/beta/run.sh'
+        old_bytes = (self.plugin / path).read_bytes()
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append('skills/beta/')
+        import_upstream.write_lock(self.plugin, lock)
+        pending = import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.assertEqual(pending['new_runtime'], ['vendor/pack/' + path])
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append(path)
+        lock['include'] = [path]
+        import_upstream.write_lock(self.plugin, lock)
+        before = self.destination_state()
+        with self.assertRaisesRegex(SystemExit, 'choose skip or include'):
+            import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(self.destination_state(), before)
+        del lock['include']
+        import_upstream.write_lock(self.plugin, lock)
+        for _ in range(2):
+            synced = self.run_cli('import_upstream.py', 'sync', '--accept-new')
+            self.assertEqual(synced.returncode, 0, synced.stderr)
+            self.assertEqual(json.loads(synced.stdout)['new_runtime'], [])
+            self.assertEqual(self.problems(), [])
+            self.assertEqual((self.plugin / path).read_bytes(), old_bytes)
+            files = import_upstream.read_lock(self.plugin)['files']
+            self.assertIn({'path': path, 'status': 'local'}, files)
+            upstream, = (row for row in files if row.get('upstream') == 'vendor/pack/' + path)
+            self.assertEqual(upstream['status'], 'skipped')
+
+    def test_checkout_without_the_lock_commit_cannot_bring_back_a_runtime_component(self):
+        self.delete_and_bring_back_a_script_and_a_document()
+        # Telling a returned file from a changed one takes the lock's commit.
+        shallow = self.plugin.parents[1] / 'shallow'
+        subprocess.run(['git', 'clone', '-q', '--depth', '1', self.source.as_uri(), str(shallow)],
+                       check=True, capture_output=True)
+        before = self.destination_state()
+        with self.assertRaisesRegex(SystemExit, "the checkout lacks the lock's commit"):
+            import_upstream.sync(self.plugin, shallow, accept_new=True)
+        self.assertEqual(self.destination_state(), before)
 
     def test_pr_marks_new_symlinks_for_skip(self):
         (self.pack / 'example-link').symlink_to('README.md')
@@ -876,7 +1355,7 @@ class SyncPullRequestTests(ImportFixture):
             '### 분류되지 않은 새 원문 파일 (`vendor/pack` 기준 경로)\n\n- `skills/fresh/SKILL.md`', text)
         self.assertIn('### 원문에서 지워진 파일\n\n- `vendor/pack/agents/helper.md`', text)
         self.assertIn('### 충돌이 남은 파일\n\n- 없음', text)
-        self.assertIn('### 내용이 바뀐 원문 파일\n\n- `vendor/pack/skills/beta/SKILL.md`', text)
+        self.assertIn('### 내용 또는 실행 권한이 바뀐 원문 파일\n\n- `vendor/pack/skills/beta/SKILL.md`', text)
         self.assertEqual(import_upstream.check(self.plugin), [])
 
     def test_unreleased_entries_move_into_the_new_release(self):
@@ -934,6 +1413,128 @@ class SyncPullRequestTests(ImportFixture):
                                   for found in self.repo.rglob('*') if found.is_file()}, before)
                 path.write_bytes(good)
         self.assertIsNotNone(self.prepare())
+
+FAKE_GH = """#!/bin/sh
+# Answers the calls the comment step makes, for one open pull request.
+case "$1 $2" in
+  'pr list') echo 7 ;;
+  'pr view')
+    case "$*" in
+      *headRefOid*) cat "$FAKE_GH/head" ;;
+      *) cat "$FAKE_GH/comments" 2>/dev/null || true ;;
+    esac ;;
+  'pr comment') cat "$5" >> "$FAKE_GH/comments" ;;
+  *) echo "unexpected: gh $*" >&2; exit 1 ;;
+esac
+"""
+
+
+def workflow_step(name):
+    """The shell script of a step in the upstream sync workflow."""
+    lines = (REPO_ROOT / '.github/workflows/hstack-upstream-sync.yml').read_text(
+        encoding='utf-8').split('\n')
+    start = lines.index(f'      - name: {name}')
+    run = next(index for index in range(start, len(lines)) if lines[index] == '        run: |')
+    script = []
+    for line in lines[run + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= 8:
+            break
+        script.append(line[10:])
+    return '\n'.join(script)
+
+
+class UpstreamSyncWorkflowTests(ImportFixture):
+    def setUp(self):
+        super().setUp()
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.covered = import_upstream.read_lock(self.plugin)['commit']
+        root = self.plugin.parents[1]
+        # The open sync pull request's branch holds the lock it covers.
+        remote = root / 'remote'
+        self.write(remote / 'plugins/demo' / upstream_lock.LOCK_NAME,
+                   (self.plugin / upstream_lock.LOCK_NAME).read_text())
+        git(remote, 'init', '-q')
+        git(remote, 'add', '-A')
+        git(remote, 'commit', '-q', '-m', 'sync pull request')
+        # The base branch checkout the workflow runs in.
+        self.checkout = root / 'checkout'
+        (self.checkout / 'scripts').mkdir(parents=True)
+        shutil.copyfile(REPO_ROOT / 'scripts/import_upstream.py',
+                        self.checkout / 'scripts/import_upstream.py')
+        git(self.checkout, 'init', '-q')
+        git(self.checkout, 'remote', 'add', 'origin', remote.as_uri())
+        # The workflow fetches upstream commits by id.
+        git(self.source, 'config', 'uploadpack.allowAnySHA1InWant', 'true')
+        self.gh = root / 'gh'
+        self.write(self.gh / 'bin/gh', FAKE_GH)
+        (self.gh / 'bin/gh').chmod(0o755)
+        self.write(self.gh / 'head', subprocess.run(
+            ['git', '-C', str(remote), 'rev-parse', 'HEAD'],
+            check=True, capture_output=True, text=True).stdout)
+        self.runs = 0
+
+    def comment_step(self):
+        """Run the step the way the workflow does, against upstream's current HEAD."""
+        self.runs += 1
+        temp = self.plugin.parents[1] / f'runner-temp-{self.runs}'
+        source = temp / 'upstream'
+        source.mkdir(parents=True)
+        git(source, 'init', '-q')
+        git(source, 'fetch', '-q', '--depth', '1', self.source.as_uri(), 'HEAD')
+        git(source, 'checkout', '-q', '--detach', 'FETCH_HEAD')
+        (temp / 'step.sh').write_text(workflow_step(
+            'Comment on an open sync pull request instead of replacing it'))
+        env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        env.update(
+            PATH=f"{self.gh / 'bin'}{os.pathsep}{env['PATH']}", FAKE_GH=str(self.gh),
+            SOURCE=str(source), REPOSITORY=self.source.as_uri(), ROOT='vendor/pack',
+            LATEST=import_upstream.checked_out_commit(source), PLUGIN='plugins/demo',
+            HEAD_BRANCH='hstack-sync/main', BASE='main', RUNNER_TEMP=str(temp),
+            GITHUB_OUTPUT=str(temp / 'output'))
+        return subprocess.run(['bash', '--noprofile', '--norc', '-eo', 'pipefail', str(temp / 'step.sh')],
+                              cwd=self.checkout, env=env, capture_output=True, text=True)
+
+    def comments(self):
+        path = self.gh / 'comments'
+        return re.findall(r'<!-- upstream change (\w+) -->', path.read_text() if path.exists() else '')
+
+    def test_skip_only_followup_to_an_existing_tree_comment_stays_quiet(self):
+        self.write(self.pack / 'skills/beta/SKILL.md', '# Beta 2\n')
+        self.commit('change an imported file')
+        old = import_upstream.checked_out_commit(self.source)
+        tree = import_upstream.git_output(self.source, 'rev-parse', 'HEAD:vendor/pack').decode().strip()
+        notice = (f'원문이 이 PR 뒤로 더 바뀌었습니다: {self.source.as_uri()}/compare/{self.covered}...{old}\n\n'
+                  f'이 PR은 그대로 둡니다. 병합된 뒤의 실행이 나머지를 가져옵니다.\n\n<!-- upstream tree {tree} -->\n')
+        (self.gh / 'comments').write_text(notice)
+        self.write(self.pack / 'skills/gone/extra.md', 'only a skipped edit\n')
+        self.commit('skip only')
+        step = self.comment_step()
+        self.assertEqual(step.returncode, 0, step.stderr)
+        self.assertEqual((self.gh / 'comments').read_text(), notice)
+
+    def test_open_pull_request_gets_a_comment_only_for_a_path_it_would_import(self):
+        self.write(self.pack / 'skills/gone/extra.md', 'still skipped\n')
+        self.commit('change only a skipped path')
+        result = self.comment_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.comments(), [])
+        self.assertIn('already covers every imported or unclassified path', result.stdout)
+
+        self.write(self.pack / 'skills/beta/SKILL.md', '# Beta 2\n')
+        self.commit('change an imported file')
+        for _ in range(2):
+            result = self.comment_step()
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.comments()), 1)
+        self.assertIn(f"compare/{self.covered}...", (self.gh / 'comments').read_text())
+        self.write(self.pack / 'skills/gone/extra.md', 'another skipped edit\n')
+        self.commit('edit only a skipped file after the first comment')
+        self.assertEqual(self.comment_step().returncode, 0)
+        self.assertEqual(len(self.comments()), 1)
+        self.write(self.pack / 'skills/beta/SKILL.md', '# Beta 3\n')
+        self.commit('edit the same imported file again')
+        self.assertEqual(self.comment_step().returncode, 0)
+        self.assertEqual(len(self.comments()), 2)
 
 
 if __name__ == '__main__':
