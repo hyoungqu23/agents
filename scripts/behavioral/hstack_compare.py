@@ -2,6 +2,7 @@
 """Compare two hstack versions on the same product cases.
 
 prepare  copies one case's product at its pre-fix state and one hstack version.
+plan     prints a shuffled order for independent A/B and A/A repetitions.
 launch   starts one interactive Claude Code session in a new Orca terminal and
          checks in its transcript that /hstack:hstack ran.
 grade    reruns the case's checks on a final product copy. No model runs.
@@ -16,11 +17,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shlex
 import stat
 import shutil
 import sqlite3
+from statistics import median, quantiles
 import subprocess
 import sys
 import tarfile
@@ -32,6 +35,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).with_name('hstack_compare_cases.json')
 CURRENT = '944bda17a6249bb48370a460804c00ff537e7316'
+MIN_REPETITIONS = 5
 MODEL, EFFORT = 'claude-opus-5-5', 'xhigh'
 COMMAND, REGISTER_SECONDS = '/hstack:hstack', 60
 SKIP_EXIT = 77
@@ -184,7 +188,10 @@ def request_text(spec):
 
 def prepare(case_id, arm, hstack, output):
     case = load_cases()[case_id]
-    if hstack is None and arm != 'current':
+    if hstack is not None and not str(hstack).strip():
+        # An empty value is an unset shell variable. Copying the default would hide that.
+        raise ValueError('--hstack is empty. Give a commit or plugin folder, or leave it out for the current arm')
+    if hstack is None and arm not in ('current', 'control'):
         raise ValueError('The candidate arm needs --hstack <commit or path>')
     output = outside_repo(output)
     output.mkdir(parents=True, exist_ok=False)
@@ -203,6 +210,21 @@ def prepare(case_id, arm, hstack, output):
            'request_sha256': sha256(request), 'prompt': prompt, 'prompt_sha256': sha256(prompt)}
     write_json(output / 'run.json', run)
     return run
+
+
+def plan(cases, comparison, repetitions, seed):
+    if repetitions < MIN_REPETITIONS:
+        raise ValueError(f'Use at least {MIN_REPETITIONS} repetitions per arm')
+    arms = {'ab': ('current', 'candidate'), 'aa': ('current', 'control'),
+            'both': ('current', 'control', 'candidate')}[comparison]
+    rng = random.Random(seed)
+    runs = []
+    for _ in range(repetitions):
+        block = [(case, arm) for case in cases for arm in arms]
+        rng.shuffle(block)
+        for case, arm in block:
+            runs.append({'directory': f'run-{len(runs) + 1:03}', 'case': case, 'arm': arm})
+    return {'seed': seed, 'comparison': comparison, 'runs': runs}
 
 
 # --- launch -----------------------------------------------------------------
@@ -560,38 +582,49 @@ def owners(entries):
     return owner
 
 
-def unquoted(script):
-    """The script as long as it was, with quoted and escaped characters turned into x and
-    comments into spaces, so only the shell's own operators are left; None when a quote
-    never closes, which the shell refuses to run."""
-    out, quote, i = [], None, 0
+def shell_scopes(script):
+    """Return each shell's offset, source, and quote-masked operators. A $() has its
+    own quoting even inside double quotes; its result is an opaque word in the parent."""
+    source, plain = list(script), list(script)
+    scopes, parents = [], []
+    start, depth, quote, i = 0, 0, None, 0
     while i < len(script):
         char = script[i]
-        if quote == "'":
-            quote = None if char == "'" else quote
-            out.append('x')
-        elif quote == '"':
-            if char == '\\' and i + 1 < len(script):
-                out.append('x')
-                i += 1
-            quote = None if char == '"' else quote
-            out.append('x')
-        elif char == '\\' and i + 1 < len(script):
-            # A line continuation joins the lines; any other escape is a literal character.
-            out.append('  ' if script[i + 1] == '\n' else 'xx')
-            i += 1
-        elif char in '\'"':
+        if quote != "'" and script.startswith('$(', i):
+            parents.append((start, depth, quote, i))
+            start, depth, quote = i + 2, 0, None
+            i += 2
+            continue
+        if char == '\\' and quote != "'" and i + 1 < len(script):
+            plain[i:i + 2] = 'xx'
+            i += 2
+            continue
+        if quote:
+            plain[i] = 'x'
+            if char == quote:
+                quote = None
+        elif char in ('"', "'"):
             quote = char
-            out.append('x')
-        elif char == '#' and (i == 0 or script[i - 1] in ' \t\n;&|()'):
+            plain[i] = 'x'
+        elif char == '#' and (i == start or script[i - 1] in ' \t\n;&|()'):
             end = script.find('\n', i)
-            end = len(script) if end == -1 else end
-            out.append(' ' * (end - i))
-            i = end - 1
-        else:
-            out.append(char)
+            end = len(script) if end < 0 else end
+            plain[i:end] = ' ' * (end - i)
+            i = end
+            continue
+        elif parents and char == '(':
+            depth += 1
+        elif parents and char == ')':
+            if depth:
+                depth -= 1
+            else:
+                scopes.append((start, ''.join(source[start:i]), ''.join(plain[start:i])))
+                start, depth, quote, opening = parents.pop()
+                source[opening:i + 1] = plain[opening:i + 1] = 'x' * (i + 1 - opening)
         i += 1
-    return None if quote else ''.join(out)
+    if quote or parents:
+        return []
+    return [*scopes, (0, ''.join(source), ''.join(plain))]
 
 
 def start_exit_reading(subject):
@@ -604,9 +637,12 @@ def start_exit_reading(subject):
     a quote that never closes. Operators inside quotes, escapes and comments are text.
     """
     script = HEREDOC.sub(r'<<\2\3', subject)
-    found = re.search(SEAT_START, script)
-    plain = unquoted(script)
-    if found is None or plain is None:
+    scopes = shell_scopes(script)
+    if not scopes:
+        return None
+    _, outer, plain = scopes[-1]
+    found = re.search(SEAT_START, outer)
+    if found is None:
         return None
     rest = re.sub(r'\d*[<>]&\d*-?|&>>?', ' ', plain[found.end():])
     if re.search(r'\||;|(?<!&)&(?!&)|\n\s*[^\s#]', rest):
@@ -621,37 +657,125 @@ def tool_calls(entries):
         for block in blocks(entry):
             if entry.get('type') == 'assistant' and block.get('type') == 'tool_use':
                 calls.append({'id': block.get('id'), 'name': block.get('name'), 'text': call_text(block),
-                              'subject': call_subject(block), 'owner': owner(entry), 'at': entry.get('timestamp')})
+                              'subject': call_subject(block), 'owner': owner(entry), 'at': entry.get('timestamp'),
+                              'cwd': entry.get('cwd'),
+                              'read_offset': (block.get('input') or {}).get('offset') if block.get('name') == 'Read' else None,
+                              'background': bool((block.get('input') or {}).get('run_in_background')),
+                              # A shell id an output reader names, such as BashOutput's bash_id.
+                              'task_ref': next((str(v) for k, v in (block.get('input') or {}).items()
+                                                if k in ('bash_id', 'shell_id', 'task_id')), None)})
             elif entry.get('type') == 'user' and block.get('type') == 'tool_result':
                 results[block.get('tool_use_id')] = (not block.get('is_error', False), entry.get('timestamp'),
                                                       block.get('content', ''))
+    skill, texts = None, {}
     for call in calls:
         passed, completed, output = results.get(call['id'], (None, None, ''))
         call.update(passed=passed, completed_at=completed)
+        texts[call['id']] = output if isinstance(output, str) else '\n'.join(strings(output))
+        if passed is True:
+            skill = opened_skill(call) or skill
         if call['name'] == 'Bash':
             call['commands'] = shell_commands(call['subject'])
-            if re.search(SEAT_START, call['subject']):
-                text = output if isinstance(output, str) else '\n'.join(strings(output))
-                match = re.search(r'(?i)exit (?:code|status)[: ]+([0-9]+)', text)
-                line = START_LINE.findall(text)
-                # Without start's own line, the exit code decides only when it is start's.
-                reading = start_exit_reading(call['subject'])
-                if line:
-                    # start's own last line, which a pipe such as | tail keeps when it hides the exit code.
-                    status, request = line[-1]
-                    call['start_status'] = {'started': 'started', 'unknown': 'unknown'}.get(status, 'refused')
-                    if status == 'unknown' and request != 'none':
-                        call['request_id'] = request
-                elif passed is True and reading:
-                    call['start_status'] = 'started'
-                elif match and match[1] in ('1', '2') and reading == 'any':
-                    call['start_status'] = 'refused'
-                else:
-                    call['start_status'] = 'unknown'
-                    request = re.search(r'"request_id"\s*:\s*"([^"]+)"', text)
-                    if request:
-                        call['request_id'] = request[1]
+            call['starts'] = seat_commands(call['subject'])
+            if call['starts']:
+                call['output'] = texts[call['id']]
+                call['background'] = call['background'] or bool(BACKGROUND.search(call['output']))
+                call['in_background'] = call['background']
+                call['exit_code'] = None if call['background'] else exit_code(passed, call['output'])
+                for start in call['starts']:
+                    start['skill'] = skill
+    ended = task_notifications(entries)
+    for call in calls:
+        if call.get('starts') and call['background']:
+            follow_background(call, calls, texts, ended.get(call['id']))
     return calls
+
+
+def exit_code(passed, output):
+    """A finished Bash call's exit code as Claude Code reports it. None when the command did
+    not end on its own, such as a timeout or an interruption, which report no code."""
+    if passed is True:
+        return 0
+    found = re.match(r'\s*Exit code (\d+)', output)
+    return int(found[1]) if found else None
+
+
+def task_notifications(entries):
+    """When each background command ended, by the tool use that started it, with the exit
+    code of its summary. Claude Code queues the notification more than once; the first counts."""
+    ended = {}
+    for entry in entries:
+        at = entry.get('timestamp')
+        for text in strings(entry):
+            for body in NOTIFICATION.findall(text):
+                use = re.search(r'<tool-use-id>([^<]+)</tool-use-id>', body)
+                code = re.search(r'<summary>[^<]*\bexit code (-?\d+)', body)
+                if use and at and (use[1] not in ended or parse_time(at) < parse_time(ended[use[1]]['at'])):
+                    ended[use[1]] = {'at': at, 'exit_code': int(code[1]) if code else None}
+    return ended
+
+
+def follow_background(call, calls, texts, ended):
+    """Give a background start call what the session read of its output later, and its exit
+    code once Claude Code reported the command's end."""
+    task = BACKGROUND_TASK.search(call['output'])
+    path = OUTPUT_FILE.search(call['output'])
+    file_lines, incremental, snapshots = {}, [], [call['output']]
+    for reader in calls:
+        if reader is call or (reader['at'] or '') < (call['at'] or ''):
+            continue
+        output = texts[reader['id']]
+        if path and reader['name'] == 'Read' and reader['subject'] == path[1]:
+            if reader['passed'] is not True:
+                continue
+            # Read ranges can overlap. Claude numbers the lines; plain transcripts
+            # keep only the text, in which case the requested offset is the position.
+            for number, line in enumerate(output.splitlines(), start=reader.get('read_offset') or 1):
+                numbered = re.match(r'^\s*(\d+)(?:\t|→)(.*)$', line)
+                if numbered:
+                    number, line = int(numbered[1]), numbered[2]
+                file_lines[number] = line
+        elif task and reader.get('task_ref') == task[1]:
+            if reader['name'] == 'BashOutput':
+                incremental.append(output)
+            else:
+                snapshots.append(output)
+        elif path and reader['name'] == 'Bash' and path[1] in reader['subject']:
+            snapshots.append(output)
+    snapshots.extend(('\n'.join(incremental), '\n'.join(file_lines[i] for i in sorted(file_lines))))
+    call['output'] = '\n'.join(snapshots)
+    # Each view observes one shell's output. Keep the greatest observed multiplicity
+    # of each line, so two actual refusals with request=none still both count.
+    seen = Counter()
+    call['start_lines'] = []
+    for view in sorted((START_LINE.findall(output) for output in snapshots), key=len, reverse=True):
+        occurrences = Counter()
+        for marker in view:
+            occurrences[marker] += 1
+            if occurrences[marker] > seen[marker]:
+                call['start_lines'].append(marker)
+        seen |= occurrences
+    if ended and ended['exit_code'] is not None and ended['exit_code'] >= 0:
+        code = ended['exit_code']
+        call.update(passed=code == 0, completed_at=ended['at'], exit_code=code, background=False)
+        call['output'] += f'\nExit code {code}'
+
+
+def opened_skill(call):
+    """The skill or poteto-mode playbook a Skill or Read call opens, when it can give a panel
+    its purpose. Routers, the panels themselves and principle skills, which a playbook
+    or panel reads on the way, do not replace the skill that brought the session there."""
+    name = None
+    if call['name'] == 'Skill':
+        name = call['subject'].split(':')[-1]
+    elif call['name'] == 'Read':
+        if match := re.search(r'/skills/poteto-mode/playbooks/([^/]+)\.md$', call['subject']):
+            name = f'playbook:{match[1]}'
+        elif match := re.search(r'/skills/(?:[^/]+/)*([^/]+)/SKILL\.md$', call['subject']):
+            name = match[1]
+    if not name or name in NOT_PURPOSE or name.startswith('principle-'):
+        return None
+    return name
 
 
 def seconds(start, end):
@@ -660,48 +784,249 @@ def seconds(start, end):
     return round((parse(end) - parse(start)).total_seconds())
 
 
-def seat_role(command):
-    try:
-        # Operators are words of their own, so 'role'; does not take the ; along.
-        lexer = shlex.shlex(HEREDOC.sub(r'<<\2\3', command), posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        words = list(lexer)
-    except ValueError:
-        # A quote that never closes elsewhere still leaves a quoted role readable.
-        found = re.search(r"--role(?:=|\s+)(?:'([^']*)'|\"([^\"]*)\"|([^\s;&|()]+))", command)
-        return next((part for part in found.groups() if part is not None), 'unknown') if found else 'unknown'
-    for i, word in enumerate(words):
-        if word == '--role' and i + 1 < len(words):
-            return words[i + 1]
-        if word.startswith('--role='):
-            return word.split('=', 1)[1]
-    return 'unknown'
+# Shell words that can stand in front of a command without being it.
+SHELL_PREFIXES = ('if', 'then', 'elif', 'else', 'do', 'while', 'until', '{', 'time', 'exec', 'command',
+                  'builtin', 'nohup')
+PYTHON = re.compile(r'(?:.*/)?python(?:3(?:\.\d+)?)?')
+
+
+def seat_arguments(words):
+    """hstack_seats.py as one simple command names it, then its own arguments, past the
+    shell keywords, assignments, wrappers (env, timeout, nice) and interpreter options in
+    front of it. None for any other command, including one that only names the file."""
+    i = 0
+    negated = False
+    while i < len(words):
+        word = words[i]
+        if word == '!':
+            negated = not negated
+            i += 1
+        elif word in SHELL_PREFIXES or re.match(r'\w+=', word):
+            i += 1
+        elif Path(word).name == 'env':
+            i += 1
+            while i < len(words) and (words[i].startswith('-') or re.match(r'\w+=', words[i])):
+                i += 2 if words[i] in ('-u', '--unset', '-C', '--chdir') else 1
+        elif Path(word).name in ('timeout', 'gtimeout'):
+            i += 1
+            while i < len(words) and words[i].startswith('-'):
+                i += 2 if words[i] in ('-s', '--signal', '-k', '--kill-after') else 1
+            i += 1  # the duration
+        elif Path(word).name == 'nice':
+            i += 1
+            if i < len(words) and words[i].startswith('-'):
+                i += 2 if words[i] == '-n' else 1
+        elif PYTHON.fullmatch(word):
+            i += 1
+            while i < len(words) and words[i].startswith('-'):
+                if words[i] in ('-', '-c', '-m'):
+                    return None
+                i += 2 if words[i] in ('-X', '-W') else 1
+            break
+        else:
+            break
+    if i < len(words) and Path(words[i]).name == 'hstack_seats.py':
+        return words[i:], negated
+    return None
+
+
+def seat_commands(script):
+    """Start invocations with their own options, including several in a single Bash call.
+
+    after says how a start depends on the start before it in the same call: 'and' when
+    only && joins them, so it ran only if that start exited 0, 'or' when only || joins
+    them, so it ran only if that start did not, and None otherwise. guard says whether
+    any command decides if the start runs: '&&' or '||' right before it, 'body' inside
+    then, else or do, and None otherwise. output distinguishes direct, indirect and
+    file-redirected output. A shell background job can outlive its Bash call.
+    """
+    if 'hstack_seats.py' not in script:
+        return []
+    script = HEREDOC.sub(r'<<\2\3', script).replace('\\\n', ' ')
+    scopes = shell_scopes(script)
+    if not scopes:
+        # The shell rejected it, but a legacy transcript can still identify the attempted role.
+        role = re.search(SEAT_START + r"""(?:=|\s+)['"]?([\w ,\-]+)""", script)
+        return [{'role': role[1], 'task_title': None, 'record': None, 'after': None, 'guard': None,
+                 'output': 'indirect', 'script': None}] if role else []
+    starts = [(offset + end, slot) for offset, source, plain in scopes
+              for end, slot in scope_starts(source, plain, original=script[offset:offset + len(source)], substitution=offset != 0)]
+    # A substitution runs before the outer command that consumes its output.
+    return [slot for _, slot in sorted(starts, key=lambda item: item[0])]
+
+
+SHELL_PART = re.compile(r'(?:[^;|&()\n]|(?<=[<>])&|&(?=>))+')
+
+
+def scope_starts(script, plain, *, original, substitution):
+    joins, end = None, 0
+    directory = Path()
+    parent_directories = []
+    previous_was_cd = False
+    # Keep quoted option values intact. The & in a file descriptor redirect is not a separator.
+    for part in SHELL_PART.finditer(plain):
+        text = script[part.start():part.end()]
+        if not text.strip():
+            continue
+        between = plain[end:part.start()]
+        if joins is not None:
+            joins.add({'&&': 'and', '||': 'or'}.get(between.strip()))
+        end = part.end()
+        words = shlex.split(text, comments=True)
+        # A line that ends in && or || continues the list on the next line.
+        operators = re.findall(r'&&|\|\||[;&|\n]', re.sub(r'(&&|\|\|)\s*\n', r'\1', between))
+        guard = operators[-1] if operators and operators[-1] in ('&&', '||') else None
+        if guard is None and words and words[0] in ('then', 'else', 'do'):
+            guard = 'body'
+        # A newline or semicolon stays in the current shell. A subshell
+        # inherits its directory on entry and discards its changes on exit.
+        for delimiter in re.findall(r'[()]', between):
+            if delimiter == '(':
+                parent_directories.append(directory)
+            elif parent_directories:
+                directory = parent_directories.pop()
+        is_cd = words[:1] == ['cd']
+        follows_cd, previous_was_cd = previous_was_cd, is_cd
+        if guard == '||' and (follows_cd or is_cd) and words[:1] != ['exit']:
+            # The failure branch can run in a different directory from the
+            # success branch. An unconditional exit cannot rejoin the two.
+            directory = None
+            if is_cd:
+                continue
+        if is_cd:
+            following = plain[end:].lstrip(' \t')
+            if (re.match(r'(?:\|(?!\|)|&(?!&))', following)
+                    or re.search(r'(?<!\|)\|[ \t]*$', between)):
+                continue  # Pipeline and background commands cannot change the parent cwd.
+            target = words[1:]
+            if target[:1] == ['--']:
+                target = target[1:]
+            raw_cd = original[part.start():part.end()].strip()
+            if re.fullmatch(r'cd\s+(?:--\s+)?"\$\(pwd\)"', raw_cd):
+                continue  # This substitution returns the current shell directory.
+            # shell_scopes masks substitutions to find operators. Its placeholder
+            # is never a directory; only follow a literal operand from the transcript.
+            if (raw_cd != text.strip() or len(target) != 1 or target[0].startswith('-')
+                    or re.search(r'[~$`*?\[{}]', target[0])):
+                directory = None
+            elif Path(target[0]).is_absolute():
+                directory = Path(target[0])
+            elif directory is not None:
+                directory /= target[0]
+            continue
+        found = seat_arguments(words)
+        if found is None:
+            continue
+        arguments, negated = found
+        if '--help' in arguments:
+            continue
+        invoked, *args = arguments
+        # --seats is the only global option with an argument.
+        if args[:1] == ['--seats']:
+            args = args[2:]
+        elif args and args[0].startswith('--seats='):
+            args = args[1:]
+        if args[:1] != ['start']:
+            continue
+        options = {}
+        for i, word in enumerate(args):
+            key, eq, value = word.partition('=')
+            if key in ('--role', '--task-title', '--record'):
+                options[key] = value if eq else (args[i + 1] if i + 1 < len(args) else None)
+        record = options.get('--record')
+        if record and not record.startswith('~') and not Path(record).is_absolute():
+            options['--record'] = str(directory / record) if directory is not None else None
+        if not Path(invoked).is_absolute() and not invoked.startswith('~'):
+            invoked = str(directory / invoked) if directory is not None else None
+        if options.get('--role'):
+            after = next(iter(joins)) if joins and len(joins) == 1 else None
+            output, background = shell_output(plain, part, substitution)
+            yield part.end(), {'role': options['--role'], 'task_title': options.get('--task-title'),
+                               'record': options.get('--record'), 'after': after, 'guard': guard,
+                               'output': output, 'shell_background': background, 'script': invoked,
+                               'negated': negated, 'substitution': substitution}
+            joins = set()
+
+
+def shell_output(plain, part, substitution):
+    """Follow stdout through the simple command and any enclosing subshells."""
+    segments = [(part.group(), part.end())]
+    opens = []
+    for token in re.finditer(r'[()]', plain):
+        if token.group() == '(':
+            opens.append(token.start())
+        elif opens:
+            opening = opens.pop()
+            if not opening < part.start() <= token.start():
+                continue
+            suffix = SHELL_PART.match(plain, token.end())
+            segments.append((suffix.group() if suffix else '', suffix.end() if suffix else token.end()))
+
+    indirect = substitution or '`' in part.group() or bool(re.search(r'[$<>]\($', plain[:part.start()].rstrip()))
+    redirected = background = False
+    for segment, end in segments:
+        operator = re.match(r'[ \t]*(\|\||&&|\||&)?', plain[end:])[1]
+        background |= operator == '&'
+        indirect |= operator in ('|', '&')
+        for found in re.finditer(r'(\d*)(&>>?|>>?\|?)\s*(&\d)?', segment):
+            fd, redirect, target = found[1] or '1', found[2], found[3]
+            if redirect.startswith('&') or fd == '1' and target != '&2':
+                redirected = True
+    if redirected:
+        return 'file', background
+    return ('indirect' if indirect else 'direct'), background
 
 
 # --- phases -----------------------------------------------------------------
 
 PHASES = ('review', 'verification', 'implementation', 'other')
-# A worker's phase is its seat role's. A swarm worker's comes from its task title.
+# Fixed-purpose seats have a phase even when no task title was recorded.
 ROLE_PHASES = {
     'interrogate reviewers': 'review',
     'arena cross-judge pool': 'review',
-    'arena runners': 'implementation',
     'feature, refactoring': 'implementation',
     'bug-fix': 'implementation',
     'perf-issue': 'implementation',
     'hillclimb': 'implementation',
     'judgment and prose': 'other',
 }
+
+
+def phase_words(english, korean):
+    """A phase pattern. An English word matches whole, with the endings listed for it, so
+    'latest' has no 'test' and 'Preview' no 'review'. A Korean word also matches inside a
+    longer word, because a particle or a compound attaches without a space: 수정하기, 코드리뷰."""
+    return rf'(?i)(?<![a-z])(?:{english})(?![a-z])|{korean}'
+
+
 TASK_PHASES = (
-    ('review', r'(?i)review|judge|리뷰|검토'),
-    ('verification', r'(?i)verif|test|repro|검증|재현|테스트'),
-    ('implementation', r'(?i)implement|fix|edit|refactor|구현|수정'),
+    ('review', phase_words(r'review(?:s|ed|er|ers|ing)?|judg(?:e|es|ed|ing|ment|ments|ement|ements)'
+                           r'|second[ -]opinions?|cross-?check(?:s|ed|ing)?', r'(?<!프)리뷰|검토')),
+    ('verification', phase_words(r'verif(?:y|ies|ied|ying|ication|ications)|(?:unit|e2e|smoke)?tests?'
+                                 r'|test(?:ed|ing|er|ers)|repro(?:s|duce|duces|duced|ducing|duction|ductions)?',
+                                 r'검증|재현|(?<!콘)테스트')),
+    ('implementation', phase_words(r'implement(?:s|ed|er|ers|ation|ations|ing)?|(?:bug|hot)?fix(?:es|ed|ing)?'
+                                   r'|edit(?:s|ed|ing)?|refactor(?:s|ed|ing)?', r'구현|수정')),
 )
+# A skill or poteto-mode playbook with no phase word in its name but one purpose.
+SKILL_PHASES = {
+    'interrogate': 'review', 'show-me-your-work': 'review', 'blast-radius': 'review',
+    'dogfood': 'verification', 'tdd': 'implementation',
+    **{f'playbook:{name}': 'implementation' for name in ('feature', 'bug-fix', 'refactoring', 'perf-issue', 'hillclimb')},
+}
+# Skills that route the request or advise on it, and the panels, which never set a panel's purpose.
+NOT_PURPOSE = ('hstack', 'poteto-mode', 'poteto-help', 'arena', 'swarm')
 # A start call names its role. One without --role only printed help.
 SEAT_START = r'hstack_seats\.py\b[^\n]*\sstart\b(?:[^\n]|\\\n)*?--role\b'
 # The line hstack_seats.py start ends its output with.
 START_LINE = re.compile(r'HSTACK_START status=(\w+) exit=\d+ request=(\S+)')
-REVIEW_ROLES = '|'.join(re.escape(role) for role, phase in ROLE_PHASES.items() if phase == 'review')
+# What Claude Code returns for a Bash call it runs in the background, which is not the command's outcome.
+BACKGROUND = re.compile(r'(?i)\b(?:running|moved|started) (?:in|to|into) (?:the )?background\b')
+# Claude Code 2.1 names the background shell and the file its output goes to, and later
+# queues a task notification whose summary gives the exit code.
+BACKGROUND_TASK = re.compile(r'running in background with ID: ([\w-]+)')
+OUTPUT_FILE = re.compile(r'Output is being written to: (\S+?\.output)\b')
+NOTIFICATION = re.compile(r'<task-notification>(.*?)</task-notification>', re.S)
 # Where a shell command starts: the line start or after ; & | ( or $(, past any VAR=value.
 COMMAND_START = r'(?:^|[;&|(`\n]|\$\()\s*(?:\w+=\S*\s+)*'
 # An Orca browser command drives a page: orca goto, click, eval, snapshot and the like, or orca tab create.
@@ -723,12 +1048,12 @@ SHELL_EDIT = (r'\bapply_patch\b|\bsed\s+(?:-\w*i|--in-place)|\bperl\s+-\w*i|\bgi
 # names, pattern over the call's subject). A pattern of None means the case's own
 # verification patterns, over the call text they are written for.
 PHASE_RULES = (
-    ('review', 'starts a review seat', ('Bash',),
-     SEAT_START + r'[= ]*["\']?(?:' + REVIEW_ROLES + ')'),
     ('review', 'opens arena or interrogate', ('Skill', 'Read'), r'(?:^|[:/])(?:arena|interrogate)(?:/SKILL\.md)?$'),
-    ('review', 'asks an agent for a review', ('Agent',), r'(?i)\b(?:review|second opinion|cross-check)|리뷰|검토'),
+    ('review', 'asks an agent for a review', ('Agent',), TASK_PHASES[0][1]),
     ('verification', "runs a check the case's verification patterns name", None, None),
     ('verification', 'runs tests or the product', ('Bash',), TEST_RUN),
+    ('verification', 'asks an agent to verify', ('Agent',), TASK_PHASES[1][1]),
+    ('implementation', 'asks an agent to implement', ('Agent',), TASK_PHASES[2][1]),
     ('implementation', 'edits a file outside a temp folder', ('Edit', 'MultiEdit', 'Write', 'NotebookEdit'),
      r'^(?!/tmp/|/private/tmp/|/var/folders/|.*/scratchpad/)'),
     ('implementation', 'edits a file from the shell', ('Bash',), SHELL_EDIT),
@@ -773,9 +1098,16 @@ def matches(call, tools, pattern, verification):
 
 def phases_of(calls, verification=()):
     """The phases of one API message from its tool calls, in rule order. A review call makes it review only."""
+    dispatched = set()
+    for call in calls:
+        if 'seat_phases' in call:
+            dispatched.update(call['seat_phases'])
+        elif call['name'] == 'Bash':
+            for slot in seat_commands(call['subject']):
+                dispatched.add(worker_phase(slot['role'], slot['task_title'], slot.get('skill')))
     found = []
     for phase, _, tools, pattern in PHASE_RULES:
-        if phase not in found and any(matches(call, tools, pattern, verification) for call in calls):
+        if phase not in found and (phase in dispatched or any(matches(call, tools, pattern, verification) for call in calls)):
             if phase == 'review':
                 return ('review',)
             found.append(phase)
@@ -792,9 +1124,16 @@ def split(tokens, parts):
     return [{k: v // parts + (i < v % parts) for k, v in tokens.items()} for i in range(parts)]
 
 
-def worker_phase(role, task_title):
-    if role == 'swarm workers':
-        return next((phase for phase, pattern in TASK_PHASES if re.search(pattern, task_title or '')), 'other')
+def worker_phase(role, task_title, skill=None):
+    """A seat's phase. A panel seat takes the words of its task title first, then the skill
+    the session last opened before the start (see opened_skill)."""
+    if role in ('swarm workers', 'arena runners'):
+        for phase, pattern in TASK_PHASES:
+            if re.search(pattern, task_title or ''):
+                return phase
+        if skill in SKILL_PHASES:
+            return SKILL_PHASES[skill]
+        return next((phase for phase, pattern in TASK_PHASES if re.search(pattern, skill or '')), 'other')
     return ROLE_PHASES.get(role, 'other')
 
 
@@ -813,40 +1152,65 @@ def started_by(path, calls, verification):
     return classify([start], verification) if start else 'other'
 
 
-def verification_checks(calls, rules):
+def verification_checks(calls, rules, source):
     checks = []
+    browser_run = None
+    previous_epoch = None
     for c in calls:
-        labels = [r['label'] for r in rules if case_matches(c, r)]
-        if labels:
-            checks.append({'id': c['id'], 'labels': labels, 'passed': c['passed'],
-                           'completed_at': c.get('completed_at')})
+        if c.get('epoch') != previous_epoch:
+            browser_run = None
+        previous_epoch = c.get('epoch')
+        matched = [r for r in rules if case_matches(c, r)]
+        commands = c.get('commands', [])
+        interactive = any(r.get('kind') == 'browser' for r in matched) and (
+            c['name'] != 'Bash' or any(re.match(ORCA_BROWSER, cmd) for cmd in commands)
+            and all(re.match(ORCA_BROWSER, cmd) or re.match(r'^(?:cd|jq|head|tail)\b', cmd) for cmd in commands))
+        browser_run = (browser_run or f'{source}#{c["id"]}') if interactive else None
+        if matched:
+            checks.append({'id': c['id'], 'labels': [r['label'] for r in matched], 'passed': c['passed'],
+                           'browser_run': browser_run, 'completed_at': c.get('completed_at')})
     return checks
 
 
 def verification_counts(checks, rules):
     counts = {r['label']: {'runs': 0, 'passed': 0} for r in rules}
+    browser_labels = {r['label'] for r in rules if r.get('kind') == 'browser'}
+    groups = {}
     for check in checks:
         for label in check['labels']:
+            if label in browser_labels and check.get('browser_run'):
+                key = (label, check['browser_run'])
+                groups[key] = groups.get(key, True) and check['passed'] is True
+                continue
             counts[label]['runs'] += 1
             counts[label]['passed'] += int(check['passed'] is True)
+    for (label, _), passed in groups.items():
+        counts[label]['runs'] += 1
+        counts[label]['passed'] += int(passed)
     return counts
 
 
 def analyze(transcripts, verification, hstack_dir):
     """Summarize one session from its main and subagent transcripts."""
     sessions = [(Path(p), read_jsonl(p)) for p in transcripts]
-    calls = [c for _, entries in sessions for c in tool_calls(entries)]
+    by_transcript = [(p, tool_calls(entries)) for p, entries in sessions]
+    calls = [c for _, stream in by_transcript for c in stream]
+    text = '\n'.join(s for _, entries in sessions for e in entries
+                     if not str(e.get('type', '')).startswith('api-request') for s in strings(e))
+    times = [e['timestamp'] for _, entries in sessions for e in entries
+             if e.get('timestamp') and e.get('type') in ('user', 'assistant')]
+    seats_script = Path(hstack_dir) / 'scripts/hstack_seats.py'
+    prints_line = seats_script.is_file() and 'HSTACK_START' in seats_script.read_text(errors='replace')
+    attempts = resolve_starts(calls, text, times, prints_line)
     owned = {}
     for c in calls:
         owned.setdefault(c['owner'], []).append(c)
-    usage, rows, cost, interruptions, base_dirs, models, efforts, times = {}, [], [], 0, set(), set(), set(), []
+    usage, rows, cost, interruptions, base_dirs, models, efforts = {}, [], [], 0, set(), set(), set()
     cwd = next((e['cwd'] for _, entries in sessions[:1] for e in entries if e.get('cwd')), None)
     for index, (path, entries) in enumerate(sessions):
         inherited = started_by(path, calls, verification) if index else 'other'
         for entry in entries:
             message = entry.get('message') or {}
-            if entry.get('timestamp') and entry.get('type') in ('user', 'assistant'):
-                times.append(entry['timestamp'])
             key = message_key(entry)
             # One API message is split over several entries that repeat its usage.
             # Its id is unique, so a copy in another transcript counts once too.
@@ -873,20 +1237,19 @@ def analyze(transcripts, verification, hstack_dir):
                         interruptions += INTERRUPTED in text
                         base_dirs |= set(BASE_DIR.findall(text))
     calls.sort(key=lambda c: c['at'] or '')
-    checks = verification_checks(calls, verification)
+    checks = [check for p, stream in by_transcript for check in verification_checks(stream, verification, p)]
     # Only an Agent call the review rule matches is a review. The implementer's is not.
     agents = Counter(c['text'].removeprefix('agent:') for c in calls if c['name'] == 'Agent' and c['passed'] is True and classify([c]) == 'review')
     unknown_requests = {}
     seats, refused, unknown, worker_starts, skills = Counter(), Counter(), Counter(), 0, Counter()
     skill_call = re.compile(r'^(?:read:.*/skills/|skill:(?:hstack:)?)(' + '|'.join(REVIEW_SKILLS) + r')(?:/SKILL\.md)?$')
+    for attempt in attempts:
+        role, status = attempt['role'], attempt['status']
+        {'started': seats, 'refused': refused, 'unknown': unknown}[status][role] += 1
+        if attempt.get('request_id') and status == 'unknown':
+            unknown_requests[attempt['request_id']] = role
     for c in calls:
-        if c.get('start_status'):
-            bucket = {'started': seats, 'refused': refused, 'unknown': unknown}[c['start_status']]
-            role = seat_role(c['text'])
-            bucket[role] += 1
-            if c.get('request_id') and c['start_status'] == 'unknown':
-                unknown_requests[c['request_id']] = role
-        elif c['name'] == 'Bash' and re.search(WORKER_START, c['subject']) and c['passed'] is not False:
+        if not c.get('starts') and c['name'] == 'Bash' and re.search(WORKER_START, c['subject']) and c['passed'] is not False:
             worker_starts += 1
         match = skill_call.search(c['text'])
         if match:
@@ -894,6 +1257,7 @@ def analyze(transcripts, verification, hstack_dir):
     hstack_dirs = sorted(d for d in base_dirs if HSTACK_SKILL.search(d) or d.startswith(str(hstack_dir)))
     return {
         'transcripts': [str(p) for p in transcripts],
+        'seat_attempts': attempts,
         'checks': checks, 'verification': verification_counts(checks, verification),
         'first_repro_at': None, 'last_verified_at': None, 'repro_to_verified_seconds': None,
         'review_calls': {'agent': dict(agents), 'seat_starts': dict(seats), 'direct_worker_starts': worker_starts,
@@ -937,12 +1301,6 @@ def strings(value):
             yield from strings(item)
 
 
-def transcript_text(transcripts):
-    """Every string the session wrote or read, unescaped. Copies of API requests are left out."""
-    return '\n'.join(s for path in transcripts for entry in read_jsonl(path)
-                     if not str(entry.get('type', '')).startswith('api-request') for s in strings(entry))
-
-
 def home():
     return Path(os.environ.get('HOME') or Path.home())
 
@@ -959,9 +1317,9 @@ def json_paths(text):
     return found
 
 
-def seat_records(text):
+def seat_records(text, named=()):
     """Run records the session may have written: hstack_seats.py's default folder and every .json path it names."""
-    paths = set((home() / '.local/state/hm2/hstack/runs').glob('*.json')) | json_paths(text)
+    paths = set((home() / '.local/state/hm2/hstack/runs').glob('*.json')) | json_paths(text) | set(named)
     records = {}
     for path in paths:
         try:
@@ -979,61 +1337,228 @@ def unrecorded(role, reason):
             'requested': None, 'matched': False, 'reason': reason, 'rows': []}
 
 
-def started_workers(text, session, cwd):
-    """Every worker the session started, from the run records hstack_seats.py writes.
+def start_status(value):
+    if value in ('failed', 'refused'):
+        return 'refused'
+    return 'started' if value == 'started' else 'unknown'
 
-    A seat is the session's when its request, task or dispatch id appears in the
-    session's transcripts and it was requested while the session ran. A start
-    call that no record explains is kept as an unmatched worker.
+
+def transcript_outcomes(call):
+    """Per-request evidence printed by start. An aggregate shell exit is never used for a batch."""
+    lines = call['start_lines'] if 'start_lines' in call else START_LINE.findall(call['output'])
+    if lines:
+        return [(None if request == 'none' else request, start_status(status)) for status, request in lines]
+    requests = dict.fromkeys(re.findall(r'"request_id"\s*:\s*"([^"]+)"', call['output']))
+    status = 'unknown'
+    # A start sent to the background returns at once, so the call's exit code is not start's.
+    if len(call['starts']) == 1 and len(requests) <= 1 and not call.get('background'):
+        # A negated pipeline reports the opposite exit status. Its explicit start line or
+        # record can still settle the request. A shell success alone cannot.
+        start = call['starts'][0]
+        reading = None if start.get('negated') or start.get('substitution') else start_exit_reading(call['subject'])
+        # A command before && or || may have decided the code alone: A || start exits 0 when
+        # A succeeds, and A && start exits non-zero when A fails. The other code is start's.
+        guard = call['starts'][0].get('guard')
+        if call['passed'] is True and reading and guard not in ('||', 'body'):
+            status = 'started'
+        elif (reading == 'any' and guard not in ('&&', 'body')
+              and re.search(r'(?i)exit (?:code|status)[: ]+[12]\b', call['output'])):
+            status = 'refused'
+    return [(request, status) for request in requests] or [(None, status)]
+
+
+# What seat_commands adds to a start for resolve_starts alone, left out of the table.
+SLOT_ONLY = ('after', 'guard', 'output', 'shell_background', 'script', 'negated', 'substitution')
+
+
+def resolve_starts(calls, text, times, prints_line=False):
+    """Join observed starts to durable request IDs before counting roles or assigning phases.
+
+    prints_line says whether the session's hstack_seats.py ends every start with its
+    HSTACK_START line, as hstack since 483204d does. Then a start whose own output reached
+    a finished call's result without that line never ran.
     """
-    first = parse_time(session['started_at']) - timedelta(minutes=1)
-    last = parse_time(session['ended_at']) + timedelta(minutes=1)
+    starts = [c for c in calls if c.get('starts')]
+    named = set()
+    slots_by_call = [(call, slot) for call in starts for slot in call['starts']]
+    for call in starts:
+        for slot in call['starts']:
+            if slot['record']:
+                path = Path(slot['record']).expanduser()
+                if path.is_absolute() or call.get('cwd'):
+                    slot['record'] = str((Path(call.get('cwd') or '/') / path).resolve())
+                    named.add(Path(slot['record']))
+    ids = set(re.findall(r'[\w-]+', text))
     workspaces = dict(RECEIPT.findall(text))
-    calls = session['review_calls']
-    workers, seen = [], set()
-    for path, record in seat_records(text):
-        for entry in record['seats']:
-            ids = [entry.get(k) for k in ('request_id', 'task_id', 'dispatch_id')]
-            if entry.get('request_id') in seen or not any(i and i in text for i in ids):
-                continue
-            try:
-                requested = parse_time(entry['requested'])
-            except (KeyError, ValueError):
-                continue
-            if not first <= requested <= last:
-                continue
-            request = entry.get('request_id')
+    records = {}
+    if times:
+        first, last = parse_time(min(times)) - timedelta(minutes=1), parse_time(max(times)) + timedelta(minutes=1)
+        for path, record in seat_records(text, named):
+            for entry in record['seats']:
+                if not isinstance(entry, dict) or not entry.get('request_id') or not entry.get('role'):
+                    continue
+                try:
+                    requested = parse_time(entry['requested'])
+                except (KeyError, ValueError):
+                    continue
+                if not first <= requested <= last:
+                    continue
+                if path not in named and not any(entry.get(k) in ids for k in ('request_id', 'task_id', 'dispatch_id')):
+                    continue
+                records[entry['request_id']] = {
+                    **{k: entry.get(k) for k in ('request_id', 'task_id', 'dispatch_id', 'role', 'task_title',
+                                                 'requested', 'answered', 'worktree', 'worktree_root', 'seat')},
+                    'status': start_status(entry.get('status')), 'record': str(path),
+                    'workspace': workspaces.get(entry.get('dispatch_id'))}
+    attempts, pending, seen = [], [], set()
+    unrecorded_outcomes = []
+    # Each pipeline's success for && and ||, or None until its outcome is known.
+    outcomes = {}
+
+    def observe(call, slot, evidence, source):
+        attempt = {**{k: v for k, v in slot.items() if k not in SLOT_ONLY}, **evidence}
+        attempt['phase'] = worker_phase(attempt['role'], attempt.get('task_title') or slot.get('task_title'), slot.get('skill'))
+        if call:
+            call.setdefault('seat_phases', set()).add(attempt['phase'])
+            status = attempt['status']
+            success = None
+            if status in ('started', 'refused') or source == 'line':
+                success = (status == 'started') != bool(slot.get('negated'))
+            outcomes[id(slot)] = success
+        request = attempt.get('request_id')
+        if not request or request not in seen:
+            attempts.append(attempt)
             seen.add(request)
-            role = entry.get('role')
-            status = entry.get('status')
-            if role and calls.get('unknown_requests', {}).get(request) == role and status in ('started', 'failed'):
-                calls['unknown_starts'][role] -= 1
-                if not calls['unknown_starts'][role]:
-                    del calls['unknown_starts'][role]
-                bucket = calls['seat_starts'] if status == 'started' else calls['refused_starts']
-                bucket[role] = bucket.get(role, 0) + 1
-                del calls['unknown_requests'][request]
-            if status == 'failed':
+
+    scripts = {}
+
+    def prints(call, slot):
+        # The script the command ran, when the table can find it, says whether it prints
+        # the line: a session can run an older copy, such as the product's own. Else the run's copy.
+        path = Path(slot.get('script') or '').expanduser()
+        if slot.get('script') and not path.is_absolute() and call.get('cwd'):
+            path = Path(call['cwd']) / path
+        if not slot.get('script') or not path.is_absolute() or not path.is_file():
+            return prints_line
+        if path not in scripts:
+            scripts[path] = 'HSTACK_START' in path.read_text(errors='replace')
+        return scripts[path]
+
+    def take(call, slot):
+        for index, (owner, held) in enumerate(pending):
+            if owner is call and held is slot:
+                del pending[index]
+                return
+
+    def claims(slot, record, linked):
+        # A record the start names is its own. Another needs an ID the session saw, and a
+        # start that names a different record never claims it.
+        if slot['record'] == record['record']:
+            return True
+        return linked and not (slot['record'] and Path(slot['record']) in named)
+
+    for call in starts:
+        # An empty set also records a decision: none of the commands actually ran.
+        call['seat_phases'] = set()
+        slots = list(call['starts'])
+        outcomes_seen = transcript_outcomes(call)
+        for index, (request, status) in enumerate(outcomes_seen):
+            if not request and not START_LINE.search(call['output']):
+                slots[0]['status'] = status
                 continue
-            seat = entry.get('seat') or {}
-            kind, _, selector = str(entry.get('worktree') or '').partition(':')
-            folder = workspaces.get(entry.get('dispatch_id')) or {'path': selector, 'current': cwd}.get(kind)
-            # A start still marked starting when the session is read never had its answer written.
-            workers.append({'role': entry.get('role'), 'cli': seat.get('cli'),
-                            'seat': ' '.join(str(v) for v in (seat.get('cli'), seat.get('model'), seat.get('effort')) if v),
-                            'phase': worker_phase(entry.get('role'), entry.get('task_title')),
-                            'start_status': 'unknown' if status == 'starting' else status,
-                            'task_title': entry.get('task_title'),
-                            'dispatch_id': entry.get('dispatch_id'),
-                            'worktree': entry.get('worktree'), 'cwd': folder, 'requested': entry['requested'],
-                            'answered': entry.get('answered'), 'record': str(path), 'matched': False, 'reason': None,
-                            'rows': []})
-    attempted = Counter(calls['seat_starts']) + Counter(calls.get('unknown_starts', {}))
-    missing = attempted - Counter(w['role'] for w in workers)
-    for role, count in sorted(missing.items()):
-        workers.extend(unrecorded(role, 'no matching seat record') for _ in range(count))
+            record = records.get(request, {})
+            if not record:
+                preferred = call['starts'][index] if len(outcomes_seen) == len(call['starts']) else None
+                unrecorded_outcomes.append((call, preferred, request, status))
+                continue
+            slot = next((s for s in slots if s['role'] == record.get('role')), None)
+            if slot is None and slots:
+                slot = slots[0]
+            if slot:
+                slots.remove(slot)
+            observe(call, slot or call['starts'][-1], record, 'record')
+        pending.extend((call, slot) for slot in slots)
+
+    # A pipe can drop every byte of output. A named record, role and call window still
+    # identify the request. Never claim unrelated entries just because the file is shared.
+    for request, record in records.items():
+        if request in seen:
+            continue
+        linked = any(record.get(k) in ids for k in ('request_id', 'task_id', 'dispatch_id'))
+        requested = parse_time(record['requested'])
+        match = None
+        # Prefer an unexplained invocation. A shell loop can also send multiple
+        # distinct requests from the same invocation before the pipeline returns.
+        for call, slot in [*pending, *slots_by_call]:
+            if slot['role'] != record['role'] or not call['at'] or not claims(slot, record, linked):
+                continue
+            begin = parse_time(call['at']).replace(microsecond=0)
+            end = parse_time(call['completed_at'] or call['at'])
+            if begin <= requested <= end:
+                match = (call, slot)
+                break
+        if match is None:
+            # A start sent to the background returns before it writes its request, so no
+            # call window holds it. The latest unresolved start of the role before it is the one.
+            earlier = [(call, slot) for call, slot in pending
+                       if (call.get('background') or slot.get('shell_background'))
+                       and slot['role'] == record['role'] and call['at'] and slot.get('status', 'unknown') == 'unknown'
+                       and claims(slot, record, linked) and parse_time(call['at']).replace(microsecond=0) <= requested]
+            match = max(earlier, key=lambda pair: parse_time(pair[0]['at']), default=None)
+        if match:
+            take(*match)
+            observe(*match, record, 'record')
+        elif linked:
+            observe(None, {}, record, 'record')
+    for call, preferred, request, status in unrecorded_outcomes:
+        slots = [held for owner, held in pending if owner is call]
+        # A piped status may still reach the transcript, unlike one redirected to a file.
+        slots = [slot for slot in slots if slot.get('output') != 'file'] or slots
+        # Prefer an unconditional start when the line has no other identifier.
+        unguarded = next((held for held in slots if not held.get('guard')), None)
+        slot = (preferred if any(held is preferred for held in slots)
+                else unguarded or next(iter(slots), call['starts'][-1]))
+        take(call, slot)
+        observe(call, slot, {'status': status, 'request_id': request, 'record': None},
+                'line' if START_LINE.search(call['output']) else 'exit')
+    for call, slot in pending:
+        position = next(i for i, held in enumerate(call['starts']) if held is slot)
+        before = outcomes.get(id(call['starts'][position - 1])) if position else None
+        skipped = slot.get('after') == 'and' and before is False or slot.get('after') == 'or' and before is True
+        # start always ends with its line. A finished foreground call whose result kept the
+        # start's output but shows no line for it never ran it: && or || skipped it, or the
+        # shell stopped first. A timeout, a signal or an unread background file prove nothing.
+        code = call.get('exit_code')
+        if (slot.get('output') == 'direct' and not call.get('in_background') and code is not None
+                and code != 124 and code <= 128 and prints(call, slot)):
+            skipped = True
+        if skipped:
+            # The chain's result stays the one before it.
+            outcomes[id(slot)] = before
+            continue
+        observe(call, slot, {'status': slot.get('status', 'unknown'), 'request_id': None, 'record': None}, 'exit')
+    return attempts
+
+
+def started_workers(session, cwd):
+    workers = []
+    for entry in session['seat_attempts']:
+        if entry['status'] == 'refused':
+            continue
+        if not entry['record']:
+            workers.append({**unrecorded(entry['role'], 'no matching seat record'), 'phase': entry['phase']})
+            continue
+        seat = entry.get('seat') or {}
+        kind, _, selector = str(entry.get('worktree') or '').partition(':')
+        folder = entry['workspace'] or (selector if kind == 'path' else entry.get('worktree_root'))
+        if not folder and kind == 'current':
+            folder = cwd
+        workers.append({**{k: entry[k] for k in ('request_id', 'role', 'phase', 'task_title', 'dispatch_id',
+                                                   'worktree', 'requested', 'answered', 'record')},
+                        'cli': seat.get('cli'), 'seat': ' '.join(str(seat[k]) for k in ('cli', 'model', 'effort') if seat.get(k)),
+                        'start_status': entry['status'], 'cwd': folder, 'matched': False, 'reason': None, 'rows': []})
     workers += [unrecorded('orca orchestration worker-start', 'started without hstack_seats.py, so no run record names it')
-                for _ in range(calls['direct_worker_starts'])]
+                for _ in range(session['review_calls']['direct_worker_starts'])]
     return workers
 
 
@@ -1267,9 +1792,9 @@ def worker_usage(workers, exclude=()):
     return workers
 
 
-def session_workers(transcripts, session, cwd, exclude=()):
+def session_workers(session, cwd, exclude=()):
     """The workers a session started, each with its usage rows or the reason it reads 미측정."""
-    return worker_usage(started_workers(transcript_text(transcripts), session, cwd), exclude)
+    return worker_usage(started_workers(session, cwd), exclude)
 
 
 # --- table ------------------------------------------------------------------
@@ -1302,14 +1827,19 @@ def snapshot_transcripts(run_dir, session):
 
 def codex_worker_calls(entries):
     """Read completed shell executions; ignore incomplete submissions and unknown result formats."""
-    commands, completed = {}, {}
+    commands, completed, epochs = {}, {}, {}
+    epoch = 0
     for entry in entries:
         event = entry.get('payload')
         if not isinstance(event, dict):
             continue
         kind, key = event.get('type'), event.get('call_id')
+        item = event.get('item')
+        if (kind == 'custom_tool_call' or kind == 'function_call' and event.get('name', '').split('.')[-1] != 'exec_command'
+                or kind == 'item_completed' and isinstance(item, dict) and item.get('type') in ('FileChange', 'McpToolCall')):
+            epoch += 1
+            continue
         if kind == 'item_completed':
-            item = event.get('item')
             if (entry.get('type') != 'event_msg' or not isinstance(item, dict) or item.get('type') != 'CommandExecution'
                     or item.get('status') not in ('completed', 'failed')):
                 continue
@@ -1326,12 +1856,14 @@ def codex_worker_calls(entries):
                 continue
             if isinstance(command, str):
                 commands[key] = command
+                epochs[key] = epoch
         elif kind in ('item_completed', 'exec_command_end'):
             argv = event.get('command')
             if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv)
                     or type(event.get('exit_code')) is not int):
                 continue
             commands[key] = argv[-1] if len(argv) >= 3 and argv[-2] in ('-c', '-lc') else shlex.join(argv)
+            epochs.setdefault(key, epoch)
             completed[key] = (event['exit_code'], entry.get('timestamp'))
         elif kind == 'function_call_output' and key in commands and key not in completed:
             output = event.get('output', '')
@@ -1339,7 +1871,7 @@ def codex_worker_calls(entries):
             if match:
                 completed[key] = (int(match[1]), entry.get('timestamp'))
     return [{'id': key, 'name': 'Bash', 'text': commands[key], 'commands': shell_commands(commands[key]),
-             'passed': code == 0, 'completed_at': at} for key, (code, at) in completed.items()]
+             'epoch': epochs.get(key), 'passed': code == 0, 'completed_at': at} for key, (code, at) in completed.items()]
 
 
 def include_worker_checks(session, workers, rules):
@@ -1347,15 +1879,18 @@ def include_worker_checks(session, workers, rules):
     missing = []
     for worker in workers:
         cli, files = worker['cli'], worker.get('files', [])
-        calls = []
+        observed = False
         for path in files:
             if cli == 'claude':
-                calls.extend(tool_calls(read_jsonl(path)))
+                calls = tool_calls(read_jsonl(path))
             elif cli == 'codex':
-                calls.extend(codex_worker_calls(read_jsonl(path)))
-        if not files or cli not in ('claude', 'codex') or (cli == 'codex' and not calls):
+                calls = codex_worker_calls(read_jsonl(path))
+            else:
+                continue
+            checks.extend(verification_checks(calls, rules, path))
+            observed = observed or bool(calls)
+        if not files or cli not in ('claude', 'codex') or (cli == 'codex' and not observed):
             missing.append(worker['seat'] or worker['role'])
-        checks.extend(verification_checks(calls, rules))
     session.update(checks=checks, verification=verification_counts(checks, rules), unmeasured_workers=missing)
 
 
@@ -1401,7 +1936,11 @@ def summarize(run_dir):
     # Only a launch whose transcript showed the command counts as a run.
     started = first.get('status') == 'started'
     grade_verdict = grade_status(run, graded)
+    missing_checks = set(graded.get('missing', [])) if graded else set()
+    missing_controls = [check['id'] for check in case['checks']
+                        if check['role'] == 'control' and check['id'] in missing_checks]
     row = {'run': str(run_dir), 'case': run['case'], 'arm': run['arm'], 'hstack': run['hstack_source'],
+           'session_id': first.get('session_id'),
            'product_commit': run['product_commit'], 'request_sha256': run['request_sha256'],
            'prompt_sha256': first.get('prompt_sha256'), 'prepared_prompt_sha256': run.get('prompt_sha256'),
            'orca_version': first.get('orca_version'), 'role_seats': first.get('role_seats'),
@@ -1413,13 +1952,13 @@ def summarize(run_dir):
            'launch_status': first.get('status', 'unconfirmed') if launches else 'not launched',
            'launches': len(launches), 'resumes': sum(1 for entry in launches if entry.get('resume')),
            'model': first.get('model'), 'effort': first.get('effort'), 'claude_version': first.get('claude_version'),
-           'grade': grade_verdict,
+           'grade': grade_verdict, 'missing_controls': missing_controls,
            'missed_regressions': graded['missed_regressions'] if graded and grade_verdict != 'unverified grade' else None,
            'decisions_changed': decisions.read_text().strip() if decisions.is_file() else '',
            'in_scratchpad': bool(SCRATCHPAD.search(run['product']))}
     transcripts = snapshot_transcripts(run_dir, first['session_id']) if started else []
     row['session'] = analyze(transcripts, case['verification'], run['hstack']) if transcripts else None
-    row['workers'] = session_workers(transcripts, row['session'], run['product'],
+    row['workers'] = session_workers(row['session'], run['product'],
                                      {entry['session_id'] for entry in launches}) if row['session'] else None
     if row['session']:
         include_worker_checks(row['session'], row['workers'], case['verification'])
@@ -1472,9 +2011,9 @@ def describe(row):
         ran.append(f'{UNMEASURED}: ' + ', '.join(s['unmeasured_workers']))
     calls = s['review_calls']
     reviews = [f'Agent {k} {v}' for k, v in sorted(calls['agent'].items())]
-    reviews += [f'seat {k} {v}' for k, v in sorted(calls['seat_starts'].items()) if worker_phase(k, None) == 'review']
-    reviews += [f'{k} {v} (start unknown)' for k, v in sorted(calls['unknown_starts'].items())
-                if worker_phase(k, None) == 'review']
+    for status, template in [('started', 'seat {} {}'), ('unknown', '{} {} (start unknown)')]:
+        counts = Counter(a['role'] for a in s['seat_attempts'] if a['phase'] == 'review' and a['status'] == status)
+        reviews.extend(template.format(k, v) for k, v in sorted(counts.items()))
     tokens = s['tokens']
     return {'verification': '; '.join(ran) or 'none ran',
             'reviews': '; '.join(reviews) or '0',
@@ -1507,6 +2046,8 @@ def mismatches(rows, table_tool=None):
                 problems.append(f'{case}/{arm}: different hstack digests in repetitions')
         if by_arm.get('current', set()) & by_arm.get('candidate', set()):
             problems.append(f'{case}: current and candidate share an hstack digest')
+        if 'control' in by_arm and 'current' in by_arm and by_arm['control'] != by_arm['current']:
+            problems.append(f'{case}: A/A control and current have different hstack digests')
         for key in ('product_commit', 'request_sha256', 'prompt_sha256', 'model', 'effort', 'claude_version',
                     'orca_version', 'role_seats'):
             values = {json.dumps(r[key], sort_keys=True, ensure_ascii=False) if isinstance(r[key], dict) else str(r[key])
@@ -1546,12 +2087,63 @@ HEADER = ('Case', 'Arm', 'Verification run (passed/runs)', 'Extra review calls',
           'Review and verification share of run tokens', 'Cost', 'Interruptions', 'Resumes', 'hstack pinned', 'hstack version / digest')
 
 
+def arm_statistics(rows):
+    groups = {}
+    for row in rows:
+        group = groups.setdefault((row['case'], row['arm']), [])
+        if row['launch_status'] == 'started':
+            group.append(row)
+    summaries = []
+    for (case, arm), group in groups.items():
+        metrics = {name: [] for name in ('review_calls', 'verification_runs', 'session_tokens', 'total_tokens',
+                                         'review_tokens', 'verification_tokens', 'repro_to_verified_seconds',
+                                         'cost_usd', 'missed_regressions')}
+        for row in group:
+            if (row['grade'] in ('passed', 'failed', 'incomplete') and not row['missing_controls']
+                    and row['missed_regressions'] is not None):
+                metrics['missed_regressions'].append(len(row['missed_regressions']))
+            session = row['session']
+            if session is None:
+                continue
+            review_seats = [a['status'] for a in session['seat_attempts'] if a['phase'] == 'review']
+            if 'unknown' not in review_seats:
+                reviews = sum(session['review_calls']['agent'].values()) + review_seats.count('started')
+                metrics['review_calls'].append(reviews)
+            if not session.get('unmeasured_workers'):
+                metrics['verification_runs'].append(sum(v['runs'] for v in session['verification'].values()))
+            if session['tokens'] is not None:
+                metrics['session_tokens'].append(sum(session['tokens'].values()))
+                workers = row['workers'] or []
+                if not any(w['reason'] for w in workers):
+                    totals = phase_totals(session['rows'] + [r for w in workers for r in w['rows']])
+                    metrics['total_tokens'].append(sum(totals.values()))
+                    for phase in ('review', 'verification'):
+                        metrics[f'{phase}_tokens'].append(totals[phase])
+            for key in ('cost_usd', 'repro_to_verified_seconds'):
+                if session[key] is not None:
+                    metrics[key].append(session[key])
+        stats = {}
+        for key, values in metrics.items():
+            stats[key] = {'n': len(values)}
+            if len(values) >= MIN_REPETITIONS:
+                q1, _, q3 = quantiles(values, n=4, method='inclusive')
+                stats[key].update(median=median(values), q1=q1, q3=q3, iqr=q3 - q1)
+        summaries.append({'case': case, 'arm': arm, 'runs': len(group), 'metrics': stats})
+    return summaries
+
+
 def table(run_dirs):
-    rows = sorted((summarize(d) for d in run_dirs), key=lambda r: (r['case'], r['arm']))
+    rows = sorted((summarize(d) for d in dict.fromkeys(Path(d).resolve() for d in run_dirs)), key=lambda r: (r['case'], r['arm']))
+    sessions = [r['session_id'] for r in rows if r['session_id'] and r['session']]
+    if len(sessions) != len(set(sessions)):
+        raise ValueError('Each repetition needs an independent session; duplicate session ID in the supplied runs')
     lines = ['| ' + ' | '.join(HEADER) + ' |', '|' + ' --- |' * len(HEADER)]
     for row in rows:
         d = describe(row)
         missed = 'not run' if row['missed_regressions'] is None else ', '.join(row['missed_regressions']) or '0'
+        if row['missing_controls'] and row['missed_regressions'] is not None:
+            confirmed = ', '.join(row['missed_regressions'])
+            missed = (confirmed + '; ' if confirmed else '') + f'{UNMEASURED}: ' + ', '.join(row['missing_controls'])
         resumes = str(row['resumes']) if row['launches'] else 'not run'
         cells = (row['case'], row['arm'], d['verification'], d['reviews'], row['decisions_changed'], missed, row['grade'],
                  d['time'], d['tokens'], d['session_phases'], d['worker_phases'], d['workers'], d['share'],
@@ -1560,19 +2152,32 @@ def table(run_dirs):
         lines.append('| ' + ' | '.join(str(c).replace('|', '\\|').replace('\n', ' ') for c in cells) + ' |')
     identity = tool_identity()
     problems = mismatches(rows, identity)
+    summaries = arm_statistics(rows)
+    lines += ['', f'Arm statistics (at least {MIN_REPETITIONS} observations per metric, inclusive quartiles)', '',
+              '| Case / arm | Runs | Metric | n | Median | IQR (Q3 − Q1) |', '| --- | ---: | --- | ---: | ---: | ---: |']
+    for group in summaries:
+        for key, stats in group['metrics'].items():
+            lines.append(f'| {group["case"]} / {group["arm"]} | {group["runs"]} | {key} | {stats["n"]} | '
+                         f'{stats.get("median", UNMEASURED)} | {stats.get("iqr", UNMEASURED)} |')
     if problems:
         lines += ['', 'Condition mismatches:', ''] + [f'- {p}' for p in problems]
-    return '\n'.join(lines) + '\n', {'schema_version': 1, 'generated_at': now(), 'tool': identity, 'rows': rows, 'mismatches': problems}
+    return '\n'.join(lines) + '\n', {'schema_version': 1, 'generated_at': now(), 'tool': identity, 'rows': rows,
+                                     'arm_statistics': summaries, 'mismatches': problems}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='action', required=True)
     cases = sorted(load_cases())
+    p = sub.add_parser('plan', help='print a balanced, shuffled run order without launching sessions')
+    p.add_argument('--case', choices=cases, action='append', help='repeat for multiple cases; defaults to all')
+    p.add_argument('--comparison', choices=('ab', 'aa', 'both'), default='ab')
+    p.add_argument('--repetitions', type=int, default=MIN_REPETITIONS)
+    p.add_argument('--seed', type=int, help='replay a previously generated order')
     p = sub.add_parser('prepare', help='copy the product and the hstack version for one run')
     p.add_argument('--case', choices=cases, required=True)
-    p.add_argument('--arm', choices=('current', 'candidate'), required=True)
-    p.add_argument('--hstack', help=f'commit or plugin folder; the current arm defaults to {CURRENT[:7]}')
+    p.add_argument('--arm', choices=('current', 'candidate', 'control'), required=True)
+    p.add_argument('--hstack', help=f'commit or plugin folder; current and its A/A control default to {CURRENT[:7]}')
     p.add_argument('--output', type=Path, required=True, help='new run directory outside the repository')
     p = sub.add_parser('launch', help='start the session in a new Orca terminal')
     p.add_argument('--run', type=Path, required=True)
@@ -1592,7 +2197,10 @@ def main():
     p.add_argument('--output', type=Path, required=True, help='directory for table.md and table.json')
     args = parser.parse_args()
     try:
-        if args.action == 'prepare':
+        if args.action == 'plan':
+            seed = args.seed if args.seed is not None else random.SystemRandom().getrandbits(32)
+            print(json.dumps(plan(list(dict.fromkeys(args.case or cases)), args.comparison, args.repetitions, seed), indent=2))
+        elif args.action == 'prepare':
             print(json.dumps(prepare(args.case, args.arm, args.hstack, args.output), indent=2))
         elif args.action == 'launch':
             print(json.dumps(launch(args.run, args.model, args.effort, args.prompt, args.resume, args.dry_run, args.trust), indent=2))
