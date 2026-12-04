@@ -117,16 +117,16 @@ After you add a step, run one handoff. Start a fresh agent for the `swarm worker
 
 | pstack step | Here |
 | --- | --- |
-| poteto-mode Non-negotiables, the Shipping UI / IDE / CLI line | Write a record for each behavior the change ships, with a path from Pick the path |
-| poteto-mode Subagents, "Give a fix round ... to a fresh subagent" | For a `FAILED` record, Act on the verdict decides |
-| Bug fix step 1, "Reproduce it yourself on the matching surface via the control skill" | Reproduce with Pick the path. Ask the user to reproduce only after every path ends `UNVERIFIED`. The record's blocking condition is the stated reason |
-| Bug fix step 4, "Verify on the same surface" | Rerun the path that reproduced the bug, at the fix commit. The record turns from `FAILED` to `VERIFIED`. Paste both records in the reply |
-| Feature step 5, "Verify on the matching surface" | Write a record for each behavior the feature adds, at the head commit |
-| Refactoring step 6, "a smoke run on the matching surface via the relevant control skill" | Run the same path at the base commit and at the head. The base's observed is the head's expected |
-| Prototype step 5, Runtime forensics step 1, Perf issue step 1 and Visual parity step 4, "the control skill" | Reach and drive the app with Pick the path. The playbook still names what to capture. A scratch prototype has no repo path, so start at step 2 |
-| Autopilot-full step 4, "through its control skill", and Shipping step 1, "with the matching control skill" | Each verifier writes a record for each load-bearing behavior with Pick the path. `PASS` and `PASS+NOTES` need `VERIFIED` records. A `FAILED` record posts `FAIL`. An `UNVERIFIED` record posts `UNVERIFIED`, which Shipping step 2 treats as no `PASS` |
-| figure-it-out Phase C, "VERIFIED, NOT VERIFIED, or INCONCLUSIVE" | `VERIFIED`, `FAILED` or `UNVERIFIED`. For a Phase C experiment that made no progress, record `FAILED`, revert it and test the next hypothesis. For an implementation defect, repair and rerun the same path. INCONCLUSIVE is `UNVERIFIED` |
-| figure-it-out Phase E, "Check the whole against the Phase A predicate on the real product" | Write a record for each behavior in the predicate, at the final commit. An `UNVERIFIED` record leaves the predicate open |
+| [poteto-mode, Non-negotiables](../../skills/poteto-mode/SKILL.md#non-negotiables), "Shipping UI / IDE / CLI → `control-ui` or `control-cli`" | Write a record for each behavior the change ships, with a path from Pick the path |
+| [poteto-mode, Subagents](../../skills/poteto-mode/SKILL.md#subagents), "Give a fix round, a follow-up, a retry, or the next queue item to a fresh subagent" | For a `FAILED` record, Act on the verdict decides |
+| [Bug fix](../../skills/poteto-mode/playbooks/bug-fix.md#bug-fix) step 1, "Reproduce it yourself on the matching surface via the control skill" | Reproduce with Pick the path. Ask the user to reproduce only after every path ends `UNVERIFIED`. The record's blocking condition is the stated reason |
+| [Bug fix](../../skills/poteto-mode/playbooks/bug-fix.md#bug-fix) step 4, "Verify on the same surface" | Rerun the path that reproduced the bug, at the fix commit. The record turns from `FAILED` to `VERIFIED`. Paste both records in the reply |
+| [Feature](../../skills/poteto-mode/playbooks/feature.md#feature) step 5, "Verify on the matching surface" | Write a record for each behavior the feature adds, at the head commit |
+| [Refactoring](../../skills/poteto-mode/playbooks/refactoring.md#refactoring) step 6, "a smoke run on the matching surface via the relevant control skill" | Run the same path at the base commit and at the head. The base's observed is the head's expected |
+| [Prototype](../../skills/poteto-mode/playbooks/prototype.md#prototype) step 5, "the control skill"<br>[Runtime forensics](../../skills/poteto-mode/playbooks/runtime-forensics.md#runtime-forensics) step 1, "the control skill"<br>[Perf issue](../../skills/poteto-mode/playbooks/perf-issue.md#perf-issue) step 1, "via the matching control skill"<br>[Visual parity](../../skills/poteto-mode/playbooks/visual-parity.md#visual-parity) step 4, "the control skill" | Reach and drive the app with Pick the path. The playbook still names what to capture. A scratch prototype has no repo path, so start at step 2 |
+| [Autopilot-full](../../skills/poteto-mode/playbooks/autopilot-full.md#autopilot-full) step 4, "through its control skill"<br>[Shipping](../../skills/poteto-mode/playbooks/shipping.md#shipping) step 1, "with the matching control skill" | Each verifier writes a record for each load-bearing behavior with Pick the path. `PASS` and `PASS+NOTES` need `VERIFIED` records. A `FAILED` record posts `FAIL`. An `UNVERIFIED` record posts `UNVERIFIED`, which Shipping step 2 treats as no `PASS` |
+| [figure-it-out, Phase C](../../skills/figure-it-out/SKILL.md#phase-c-run-the-loop), "VERIFIED, NOT VERIFIED, or INCONCLUSIVE" | `VERIFIED`, `FAILED` or `UNVERIFIED`. For a Phase C experiment that made no progress, record `FAILED`, revert it and test the next hypothesis. For an implementation defect, repair and rerun the same path. INCONCLUSIVE is `UNVERIFIED` |
+| [figure-it-out, Phase E](../../skills/figure-it-out/SKILL.md#phase-e-verify-and-hand-back), "Check the whole against the Phase A predicate on the real product" | Write a record for each behavior in the predicate, at the final commit. An `UNVERIFIED` record leaves the predicate open |
 
 ## Seats
 
@@ -235,18 +235,18 @@ When the expected behavior depends on a product choice, the owner makes it. Give
 
 | pstack text or step | Here |
 | --- | --- |
-| `playbooks/feature.md` step 4, "When the implementation admits multiple valid shapes (error handling, abstraction layer, test structure), delegate via the **arena** skill instead", marked mandatory | Alternatives of that kind do not open `arena`. The implementer picks one and records why, in the trail when there is one and in the reply's "what you chose and why" |
-| `playbooks/feature.md` step 7, "If the design is contested, `interrogate` before shipping" | Not automatic. A contested technical point is an open question for one reviewer. A split in product intent goes to the owner. `interrogate` runs only as an exception |
-| `playbooks/bug-fix.md` step 2, "an `interrogate` fan-out" | Not automatic, as for feature step 7 |
-| `poteto-mode` Non-negotiables, "Bakeoff → **arena**" | Only an exception opens `arena` |
-| `poteto-mode` Non-negotiables, "Contested design → **interrogate**" | Only an exception runs `interrogate`. A contested technical point is an open question |
-| `poteto-mode` Non-negotiables, "Long or unattended work → **show-me-your-work**" | Keep the trail. Its review follows the next row |
-| `show-me-your-work`, "Cross-model review of the trail" | Runs only as a `trail-review` exception, when the user or a repo rule asks for it. A long or unattended run alone is not a reason. The audit of the log against the transcript still runs |
-| `show-me-your-work`, the Attention section's first line, `reviewed by <model>` | When no trail review ran, write `reviewed by none (<reason>)`, such as `reviewed by none (no exception applied)`. The flags under it come from your own audit |
-| `poteto-mode` Subagents, "A second opinion is the same prompt on another vendor's model" | Holds when the user asks for a second opinion. The reviewer for an open question gets only the evidence, the expected behavior and the question |
-| `architect`, "For a large or contested design, run the **arena** skill" | Only for a hard-to-reverse design, as Exceptions says. Otherwise `architect` sketches two shapes and picks one, as its first paragraph says |
-| `figure-it-out` Phase B, "For one-way-door design decisions, run the **architect** skill (it runs **arena**)" | Unchanged. A one-way door is the hard-to-reverse exception |
-| `figure-it-out` Phase C, "Pair delegated work with a judge" | The judge is the unit's verification record. A reviewer seat joins only through a branch above |
+| [Feature](../../skills/poteto-mode/playbooks/feature.md#feature) step 4, "When the implementation admits multiple valid shapes (error handling, abstraction layer, test structure), delegate via the **arena** skill instead" and "Mandatory: no skip-with-reason escape" | Alternatives of that kind do not open `arena`. The implementer picks one and records why, in the trail when there is one and in the reply's "what you chose and why" |
+| [Feature](../../skills/poteto-mode/playbooks/feature.md#feature) step 7, "If the design is contested, `interrogate` before shipping" | Not automatic. A contested technical point is an open question for one reviewer. A split in product intent goes to the owner. `interrogate` runs only as an exception |
+| [Bug fix](../../skills/poteto-mode/playbooks/bug-fix.md#bug-fix) step 2, "an `interrogate` fan-out" | Not automatic, as for feature step 7 |
+| [poteto-mode, Non-negotiables](../../skills/poteto-mode/SKILL.md#non-negotiables), "Bakeoff → **arena**" | Only an exception opens `arena` |
+| [poteto-mode, Non-negotiables](../../skills/poteto-mode/SKILL.md#non-negotiables), "Contested design → **interrogate**" | Only an exception runs `interrogate`. A contested technical point is an open question |
+| [poteto-mode, Non-negotiables](../../skills/poteto-mode/SKILL.md#non-negotiables), "Long or unattended work → **show-me-your-work**" | Keep the trail. Its review follows the next row |
+| [show-me-your-work](../../skills/show-me-your-work/SKILL.md#cross-model-review-of-the-trail), "Cross-model review of the trail" | Runs only as a `trail-review` exception, when the user or a repo rule asks for it. A long or unattended run alone is not a reason. The audit of the log against the transcript still runs |
+| [show-me-your-work, Cross-model review of the trail](../../skills/show-me-your-work/SKILL.md#cross-model-review-of-the-trail), "Lead with the reviewer's model on its own line (`reviewed by <model>`)" | When no trail review ran, write `reviewed by none (<reason>)`, such as `reviewed by none (no exception applied)`. The flags under it come from your own audit |
+| [poteto-mode, Subagents](../../skills/poteto-mode/SKILL.md#subagents), "A second opinion is the same prompt on another vendor's model" | Holds when the user asks for a second opinion. The reviewer for an open question gets only the evidence, the expected behavior and the question |
+| [Architect](../../skills/architect/SKILL.md#architect), "For a large or contested design, run the **arena** skill" | Only for a hard-to-reverse design, as Exceptions says. Otherwise `architect` sketches two shapes and picks one, as its first paragraph says |
+| [figure-it-out, Phase B](../../skills/figure-it-out/SKILL.md#phase-b-design-the-workflow), "For one-way-door design decisions, run the **architect** skill (it runs **arena**)" | Unchanged. A one-way door is the hard-to-reverse exception |
+| [figure-it-out, Phase C](../../skills/figure-it-out/SKILL.md#phase-c-run-the-loop), "Pair delegated work with a judge" | The judge is the unit's verification record. A reviewer seat joins only through a branch above |
 
 ## Workers
 
