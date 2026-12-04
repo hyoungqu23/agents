@@ -421,10 +421,22 @@ class TranscriptTests(unittest.TestCase):
         product.mkdir()
         compare.write_json(product / 'run.json', {'seats': [
             {'request_id': 'req-review', 'role': 'interrogate reviewers', 'requested': at, 'status': 'started'}]})
+        # A second run in the original cwd makes wrong attribution observable.
+        compare.write_json(self.root / 'run.json', {'seats': [
+            {'request_id': 'req-parent', 'role': 'interrogate reviewers', 'requested': at, 'status': 'failed'}]})
         start = ("python3 hstack_seats.py start --role 'interrogate reviewers' "
                  "--worktree current --record run.json | head -1")
         for prefix, cwd, expected in [
             ("cd -- 'my product' && ", self.root, 'started'),
+            ("cd 'my product' || exit 1\n", self.root, 'started'),
+            ("cd 'my product'\n", self.root, 'started'),
+            ("cd 'my product'; ", self.root, 'started'),
+            ("cd 'my product'; (cd ..); ", self.root, 'started'),
+            ("(cd 'my product'); ", self.root, 'refused'),
+            ("cd 'my product' | cat; ", self.root, 'refused'),
+            ("false || ", self.root, 'refused'),
+            ("cd 'my product' || exit 1; false || ", self.root, 'started'),
+            ("test -d marker || cd 'my product'; ", self.root, 'unknown'),
             ('cd "$(pwd)" && ', product, 'started'),
             ('cd "$(other)" && ', product, 'unknown'),
         ]:
@@ -434,7 +446,7 @@ class TranscriptTests(unittest.TestCase):
                 call[1]['message']['content'][0]['content'] = '{'
                 attempt, = self.analyze(call)['seat_attempts']
                 self.assertEqual(attempt['status'], expected)
-                self.assertEqual(attempt['request_id'], 'req-review' if expected == 'started' else None)
+                self.assertEqual(attempt['request_id'], {'started': 'req-review', 'refused': 'req-parent', 'unknown': None}[expected])
 
     def test_a_background_start_counts_once_with_the_record_it_wrote(self):
         record = self.root / 'run.json'

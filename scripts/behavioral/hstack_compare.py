@@ -861,6 +861,8 @@ SHELL_PART = re.compile(r'(?:[^;|&()\n]|(?<=[<>])&|&(?=>))+')
 def scope_starts(script, plain, *, original, substitution):
     joins, end = None, 0
     directory = Path()
+    parent_directories = []
+    previous_was_cd = False
     # Keep quoted option values intact. The & in a file descriptor redirect is not a separator.
     for part in SHELL_PART.finditer(plain):
         text = script[part.start():part.end()]
@@ -876,9 +878,26 @@ def scope_starts(script, plain, *, original, substitution):
         guard = operators[-1] if operators and operators[-1] in ('&&', '||') else None
         if guard is None and words and words[0] in ('then', 'else', 'do'):
             guard = 'body'
-        if between.strip() != '&&':
-            directory = Path()
-        if words[:1] == ['cd']:
+        # A newline or semicolon stays in the current shell. A subshell
+        # inherits its directory on entry and discards its changes on exit.
+        for delimiter in re.findall(r'[()]', between):
+            if delimiter == '(':
+                parent_directories.append(directory)
+            elif parent_directories:
+                directory = parent_directories.pop()
+        is_cd = words[:1] == ['cd']
+        follows_cd, previous_was_cd = previous_was_cd, is_cd
+        if guard == '||' and (follows_cd or is_cd) and words[:1] != ['exit']:
+            # The failure branch can run in a different directory from the
+            # success branch. An unconditional exit cannot rejoin the two.
+            directory = None
+            if is_cd:
+                continue
+        if is_cd:
+            following = plain[end:].lstrip(' \t')
+            if (re.match(r'(?:\|(?!\|)|&(?!&))', following)
+                    or re.search(r'(?<!\|)\|[ \t]*$', between)):
+                continue  # Pipeline and background commands cannot change the parent cwd.
             target = words[1:]
             if target[:1] == ['--']:
                 target = target[1:]
