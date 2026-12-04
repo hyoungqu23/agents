@@ -225,7 +225,7 @@ def seed_worktree(args):
     snap, seat = args.snapshot, args.worktree
     identity = worktree_identity(seat)
     coordinator = json.loads((snap / 'coordinator.json').read_text(encoding='utf-8'))
-    if same_worktree(coordinator, worktree_identity(repo_root(seat))):
+    if same_worktree(coordinator, identity):
         raise ValueError('cannot seed a seat in the coordinator worktree')
     for binding in snap.glob('[a-z].worktree'):
         saved = json.loads(binding.read_text(encoding='utf-8'))
@@ -417,9 +417,9 @@ def main():
             command.add_argument('paths', nargs='*', help='top-relative Git pathspecs (default: .)')
     args = parser.parse_args()
     args.snapshot = args.snapshot.resolve()
-    if hasattr(args, 'worktree'):
-        args.worktree = args.worktree.resolve()
     try:
+        if hasattr(args, 'worktree'):
+            args.worktree = repo_root(args.worktree.resolve())
         args.run(args)
     except (OSError, ValueError) as error:
         parser.exit(1, f'{args.command}: {error}\n')

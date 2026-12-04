@@ -829,6 +829,20 @@ class PanelCommandTests(unittest.TestCase):
         self.assertIn('already belongs to seat a', result.stderr)
         self.assertFalse((snapshot / 'b.tree').exists())
 
+    def test_seat_subdirectory_uses_the_same_binding_and_whole_worktree(self):
+        top = new_repo(self.run_dir, {'note': 'base', 'sub/note': 'base'})
+        snapshot, seat = seat_from_scope(self, top, top, self.run_dir, paths='note')
+        sub = seat / 'sub'
+        second = subprocess.run([sys.executable, str(PANEL), 'seed', 'b', '--snapshot', str(snapshot),
+                                 '--worktree', str(sub)], env=environment(), capture_output=True, text=True)
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn('already belongs to seat a', second.stderr)
+        self.assertFalse((snapshot / 'b.tree').exists())
+        (seat / 'note').write_text('chosen')
+        self.assertEqual(panel('changed', top, snapshot, sub).returncode, 0)
+        self.assertEqual(panel('patch', top, snapshot, sub).returncode, 0)
+        self.assertEqual((top / 'note').read_text(), 'chosen')
+
     def test_patch_refuses_another_coordinator_checkout(self):
         top = new_repo(self.run_dir, {'note': 'base'})
         snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
