@@ -3324,6 +3324,10 @@
       "status": "local"
     },
     {
+      "path": "scripts/hstack_panel.py",
+      "status": "local"
+    },
+    {
       "path": "scripts/hstack_seats.py",
       "status": "local"
     },

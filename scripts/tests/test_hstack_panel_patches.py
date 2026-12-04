@@ -1,7 +1,7 @@
-"""Exercise the two patch-producing Git diff commands in the Orca adapter."""
+"""Exercise the Git options used to produce and apply panel patches."""
 import itertools
 import os
-import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -10,13 +10,9 @@ from pathlib import Path
 
 
 def patch_commands():
-    """The options of the snapshot's and Phase E's diff, each with those of the apply that takes its patch."""
-    text = (Path(__file__).resolve().parents[2] / 'plugins/hstack/docs/harness/orca.md').read_text()
-    seat_apply = re.search(r'git -C <worktree> apply ([^\n<]*)<snapshot>/tracked\.patch', text).group(1).split()
-    base_apply = re.search(r'git -C "\$\(git rev-parse --show-toplevel\)" apply ([^\n<]*)<snapshot>/base\.patch',
-                           text).group(1).split()
-    return [(options, base_apply if '--cached' in options.split() else seat_apply)
-            for options in re.findall(r'\bdiff ([^\n`"]*?--binary) "\$\(cat <snapshot>/', text)]
+    panel = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'plugins/hstack/scripts/hstack_panel.py'))
+    options = panel['PATCH_OPTIONS']
+    return [(options, panel['SEED_APPLY']), (('--cached', *options), panel['PATCH_APPLY'])]
 
 
 class PanelPatchTests(unittest.TestCase):
@@ -42,9 +38,9 @@ class PanelPatchTests(unittest.TestCase):
                 for options, apply_options in commands:
                     with self.subTest(no_prefix=no_prefix, options=options):
                         path.write_text('edited\n')
-                        if '--cached' in options.split():
+                        if '--cached' in options:
                             git('add', '.')
-                        patch = git('diff', *options.split(), tree, '--', '.')
+                        patch = git('diff', *options, tree, '--', '.')
                         git('read-tree', '--reset', '-u', tree)
                         git('checkout-index', '--force', '--all')
                         git('apply', *apply_options, '-', data=patch)
@@ -94,9 +90,9 @@ class PanelPatchTests(unittest.TestCase):
                         (repo / file).write_text(text)
                     git('add', 'added.conv')
                     git('update-index', '--cacheinfo', f'160000,{new_commit},sub')
-                    if '--cached' in options.split():
+                    if '--cached' in options:
                         git('add', *edited)
-                    patch = git('diff', *options.split(), tree, '--', '.')
+                    patch = git('diff', *options, tree, '--', '.')
                     git('read-tree', '--reset', '-u', tree)
                     git('checkout-index', '--force', '--all')
                     git('apply', *apply_options, '-', data=patch)

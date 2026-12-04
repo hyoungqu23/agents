@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.3 - 2026-12-04
+
+- Panel seats reserve distinct worktrees before dispatch. The run records the coordinator commit, and each seat records its starting commit when it is known. Use `hstack_seats.py finish` to record a dispatch's usage and outcome.
+- `hstack_panel.py` freezes the working changes, seeds each seat, verifies its diff, and applies the selected candidate. Seat letters bind to Git worktree roots, including when a command names a subdirectory. Seeding the coordinator is refused before its index changes.
+
 ## 0.6.2 - 2026-12-02
 
 - The panel snapshot, the seat copy and arena's Phase E no longer depend on your Git configuration. Color, an external diff tool, a `diff=` driver or textconv in `.gitattributes`, `diff.context`, a submodule diff setting or `apply.whitespace` could leave a seat or your checkout without part of the change, or with a line in the wrong place, while `apply` still succeeded.
