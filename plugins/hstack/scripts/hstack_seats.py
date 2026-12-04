@@ -306,9 +306,9 @@ def git_env():
             if key not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')}
 
 
-def base_commit(directory):
+def base_commit(directory, ref='HEAD'):
     try:
-        result = run('git', '-C', str(directory), 'rev-parse', '--verify', 'HEAD', env=git_env())
+        result = run('git', '-C', str(directory), 'rev-parse', '--verify', ref, env=git_env())
         return result.stdout.strip() if result.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -550,7 +550,7 @@ def outcome(returncode, receipt):
     return 'unknown'
 
 
-def answer_fields(status, receipt, entry, *, recovered=False):
+def answer_fields(status, receipt, entry):
     """Read the same placement and IDs from a direct or recovered start receipt."""
     fields = {'status': status, 'answered': now(),
               'run_id': find(receipt, 'runId', 'run_id') or entry.get('run_id'),
@@ -563,7 +563,9 @@ def answer_fields(status, receipt, entry, *, recovered=False):
         if folder:
             fields['worktree_root'] = str(worktree_root(folder))
         if 'worktree_head' not in entry:
-            fields['worktree_head'] = base_commit(folder) if folder and not recovered else None
+            # Setup and the worker can commit before even a direct start response arrives.
+            oid = entry.get('requested_base_oid')
+            fields['worktree_head'] = base_commit(folder, f'{oid}^{{commit}}') if folder and oid else None
     return fields
 
 
@@ -645,7 +647,7 @@ def kept_answer(entry):
     # Read the receipt as the start's own answer would have been read.
     live = receipt.get('state') in LIVE_STATES
     status = outcome(0 if live else 1, {'ok': live, 'result': receipt})
-    return {**answer_fields(status, receipt, entry, recovered=True),
+    return {**answer_fields(status, receipt, entry),
             'recovered': 'request-show'}
 
 
@@ -781,6 +783,9 @@ def start_worker(args, seat, index, binding, attempt, request, record, same_seat
              'fallback': args.fallback, 'race': args.race, 'worktree': args.worktree,
              'name': args.name,
              'run_id': args.run, 'status': 'starting', 'pid': os.getpid()}
+    if args.worktree in ('new-child', 'new-top-level') and args.base_branch and re.fullmatch(
+            r'(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})', args.base_branch):
+        entry['requested_base_oid'] = args.base_branch
     if args.task:
         # Another attempt at the same Task keeps Orca's retry chain and its breaker.
         command += ['--task', args.task, '--retry-of', args.retry_of]

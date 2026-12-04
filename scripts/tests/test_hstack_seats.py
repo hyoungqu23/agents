@@ -1374,13 +1374,16 @@ class FinishTests(Fixture):
                 os.environ['FAKE_RECORD'] = str(self.record)
                 child = self.root / f'candidate-{mode}'
                 head = git_repo(child)
+                subprocess.run(['git', '-C', str(child), '-c', 'user.name=Worker', '-c',
+                                'user.email=worker@example.test', 'commit', '--allow-empty',
+                                '-qm', 'worker already committed'], check=True)
                 workspace = f'repo::{child}'
                 receipt = {'state': 'ready', 'runId': 'run_1', 'effects': [
                     {'kind': 'terminal', 'id': 'term_1'}, {'kind': 'worktree', 'id': workspace}]}
                 os.environ.update(FAKE_START='ready' if mode == 'ready' else 'garbled',
                                   FAKE_REQUEST='absent' if mode == 'later' else 'completed',
                                   FAKE_WORKSPACE=workspace, FAKE_RECEIPT=json.dumps(receipt))
-                args = ('--race', '--worktree', 'new-child', '--name', child.name)
+                args = ('--race', '--worktree', 'new-child', '--name', child.name, '--base-branch', head)
                 if mode == 'later':
                     self.assertEqual(self.start(*args), 3)
                     os.environ['FAKE_REQUEST'] = 'completed'
@@ -1388,7 +1391,7 @@ class FinishTests(Fixture):
                 else:
                     self.assertEqual(self.start(*args), 0)
                 [entry] = json.loads(self.record.read_text())['seats']
-                self.assertEqual((entry['worktree_head'], entry['worktree_root']), (head if mode == 'ready' else None, str(child.resolve())))
+                self.assertEqual((entry['worktree_head'], entry['worktree_root']), (head, str(child.resolve())))
                 before = len(self.starts())
                 self.assertEqual(self.start('--worktree', f'path:{child}', index='1'), 2)
                 self.assertEqual(len(self.starts()), before)
@@ -1396,7 +1399,8 @@ class FinishTests(Fixture):
     def test_current_and_new_child_starts_record_the_worker_head(self):
         (self.root / 'bin/git').unlink()
         coordinator, child = self.root / 'coordinator', self.root / 'candidate-b'
-        run_head, child_head = git_repo(coordinator), git_repo(child)
+        run_head = git_repo(coordinator)
+        git_repo(child)
         self.write_seats('bug-fix: codex\n')
         start = ('start', '--role', 'bug-fix', '--record', str(self.record),
                  '--spec-file', str(self.spec))
@@ -1409,7 +1413,7 @@ class FinishTests(Fixture):
             started = self.cli(*start, '--worktree', *worktree, cwd=coordinator)
             self.assertEqual(started.returncode, 0, started.stderr)
         heads = [entry['worktree_head'] for entry in json.loads(self.record.read_text())['seats']]
-        self.assertEqual(heads, [run_head, child_head, None])
+        self.assertEqual(heads, [run_head, None, None])
 
 
 class CommandLineTests(unittest.TestCase):
