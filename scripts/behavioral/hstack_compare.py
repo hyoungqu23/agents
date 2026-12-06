@@ -618,13 +618,14 @@ def shell_scopes(script):
             if depth:
                 depth -= 1
             else:
-                scopes.append((start, ''.join(source[start:i]), ''.join(plain[start:i])))
+                parent = parents[-1][0]
+                scopes.append((start, ''.join(source[start:i]), ''.join(plain[start:i]), parent))
                 start, depth, quote, opening = parents.pop()
                 source[opening:i + 1] = plain[opening:i + 1] = 'x' * (i + 1 - opening)
         i += 1
     if quote or parents:
         return []
-    return [*scopes, (0, ''.join(source), ''.join(plain))]
+    return [*scopes, (0, ''.join(source), ''.join(plain), None)]
 
 
 def start_exit_reading(subject):
@@ -640,7 +641,7 @@ def start_exit_reading(subject):
     scopes = shell_scopes(script)
     if not scopes:
         return None
-    _, outer, plain = scopes[-1]
+    _, outer, plain, _ = scopes[-1]
     found = re.search(SEAT_START, outer)
     if found is None:
         return None
@@ -849,19 +850,22 @@ def seat_commands(script):
         role = re.search(SEAT_START + r"""(?:=|\s+)['"]?([\w ,\-]+)""", script)
         return [{'role': role[1], 'task_title': None, 'record': None, 'after': None, 'guard': None,
                  'output': 'indirect', 'script': None}] if role else []
-    starts = [(offset + end, slot) for offset, source, plain in scopes
-              for end, slot in scope_starts(source, plain, original=script[offset:offset + len(source)], substitution=offset != 0)]
-    # A substitution runs before the outer command that consumes its output.
-    return [slot for _, slot in sorted(starts, key=lambda item: item[0])]
+    children = {}
+    for offset, source, plain, parent in scopes:
+        children.setdefault(parent, []).append((offset, source, plain))
+    outer, = children.pop(None)
+    return list(scope_starts(script, *outer, children, Path()))
 
 
 SHELL_PART = re.compile(r'(?:[^;|&()\n]|(?<=[<>])&|&(?=>))+')
 
 
-def scope_starts(script, plain, *, original, substitution):
+def scope_starts(original, offset, script, plain, children, directory):
     joins, end = None, 0
-    directory = Path()
+    substitutions = iter(children.get(offset, ()))
+    child = next(substitutions, None)
     parent_directories = []
+    conditional_directory = False
     previous_was_cd = False
     # Keep quoted option values intact. The & in a file descriptor redirect is not a separator.
     for part in SHELL_PART.finditer(plain):
@@ -882,9 +886,16 @@ def scope_starts(script, plain, *, original, substitution):
         # inherits its directory on entry and discards its changes on exit.
         for delimiter in re.findall(r'[()]', between):
             if delimiter == '(':
-                parent_directories.append(directory)
+                parent_directories.append((directory, conditional_directory))
             elif parent_directories:
-                directory = parent_directories.pop()
+                directory, conditional_directory = parent_directories.pop()
+        # A guarded cd establishes its directory only along the succeeding && chain.
+        if conditional_directory and guard != '&&':
+            directory, conditional_directory = None, False
+        # Substitutions run in the current directory before the surrounding command.
+        while child and child[0] - 2 < offset + part.end():
+            yield from scope_starts(original, *child, children, directory)
+            child = next(substitutions, None)
         is_cd = words[:1] == ['cd']
         follows_cd, previous_was_cd = previous_was_cd, is_cd
         if guard == '||' and (follows_cd or is_cd) and words[:1] != ['exit']:
@@ -898,10 +909,11 @@ def scope_starts(script, plain, *, original, substitution):
             if (re.match(r'(?:\|(?!\|)|&(?!&))', following)
                     or re.search(r'(?<!\|)\|[ \t]*$', between)):
                 continue  # Pipeline and background commands cannot change the parent cwd.
+            conditional_directory = guard == '&&'
             target = words[1:]
             if target[:1] == ['--']:
                 target = target[1:]
-            raw_cd = original[part.start():part.end()].strip()
+            raw_cd = original[offset + part.start():offset + part.end()].strip()
             if re.fullmatch(r'cd\s+(?:--\s+)?"\$\(pwd\)"', raw_cd):
                 continue  # This substitution returns the current shell directory.
             # shell_scopes masks substitutions to find operators. Its placeholder
@@ -940,24 +952,28 @@ def scope_starts(script, plain, *, original, substitution):
             invoked = str(directory / invoked) if directory is not None else None
         if options.get('--role'):
             after = next(iter(joins)) if joins and len(joins) == 1 else None
-            output, background = shell_output(plain, part, substitution)
-            yield part.end(), {'role': options['--role'], 'task_title': options.get('--task-title'),
-                               'record': options.get('--record'), 'after': after, 'guard': guard,
-                               'output': output, 'shell_background': background, 'script': invoked,
-                               'negated': negated, 'substitution': substitution}
+            output, background = shell_output(plain, part, offset != 0)
+            yield {'role': options['--role'], 'task_title': options.get('--task-title'),
+                   'record': options.get('--record'), 'after': after, 'guard': guard,
+                   'output': output, 'shell_background': background, 'script': invoked,
+                   'negated': negated, 'substitution': offset != 0}
             joins = set()
 
 
 def shell_output(plain, part, substitution):
-    """Follow stdout through the simple command and any enclosing subshells."""
+    """Follow stdout through the simple command and its enclosing shell groups."""
     segments = [(part.group(), part.end())]
     opens = []
-    for token in re.finditer(r'[()]', plain):
-        if token.group() == '(':
-            opens.append(token.start())
-        elif opens:
-            opening = opens.pop()
-            if not opening < part.start() <= token.start():
+    for token in re.finditer(r'[()]|(?<![^\s;&|()])[{}](?=[\s;&|()<>]|$)', plain):
+        mark = token.group()
+        if mark in '{}' and not re.search(r'(?:^|[;&|()\n]|(?<!\S)(?:\{|then|else|do|!))[ \t]*$',
+                                          plain[:token.start()]):
+            continue  # A brace used as a command argument does not start or end a group.
+        if mark in '({':
+            opens.append((mark, token.start()))
+        elif opens and opens[-1][0] == ('(' if mark == ')' else '{'):
+            _, opening = opens.pop()
+            if not opening < part.end() <= token.start():
                 continue
             suffix = SHELL_PART.match(plain, token.end())
             segments.append((suffix.group() if suffix else '', suffix.end() if suffix else token.end()))
@@ -1510,10 +1526,22 @@ def resolve_starts(calls, text, times, prints_line=False):
             observe(*match, record, 'record')
         elif linked:
             observe(None, {}, record, 'record')
+    ambiguous = set()
     for call, preferred, request, status in unrecorded_outcomes:
         slots = [held for owner, held in pending if owner is call]
         # A piped status may still reach the transcript, unlike one redirected to a file.
         slots = [slot for slot in slots if slot.get('output') != 'file'] or slots
+        if preferred is None and len(slots) > 1 and any(slot.get('output') == 'indirect' for slot in slots):
+            # A pipe can hide its status line. A single visible line identifies the
+            # direct start only if that start had to print it on this successful call.
+            direct = [slot for slot in slots if slot.get('output') == 'direct'
+                      and not slot.get('guard') and prints(call, slot)]
+            if (len(direct) == 1 and len(transcript_outcomes(call)) == 1
+                    and call['passed'] is True and not call.get('in_background')):
+                preferred = direct[0]
+            else:
+                ambiguous.update(id(slot) for slot in slots)
+                continue
         # Prefer an unconditional start when the line has no other identifier.
         unguarded = next((held for held in slots if not held.get('guard')), None)
         slot = (preferred if any(held is preferred for held in slots)
@@ -1529,8 +1557,8 @@ def resolve_starts(calls, text, times, prints_line=False):
         # start's output but shows no line for it never ran it: && or || skipped it, or the
         # shell stopped first. A timeout, a signal or an unread background file prove nothing.
         code = call.get('exit_code')
-        if (slot.get('output') == 'direct' and not call.get('in_background') and code is not None
-                and code != 124 and code <= 128 and prints(call, slot)):
+        if (id(slot) not in ambiguous and slot.get('output') == 'direct' and not call.get('in_background')
+                and code is not None and code != 124 and code <= 128 and prints(call, slot)):
             skipped = True
         if skipped:
             # The chain's result stays the one before it.
@@ -2134,7 +2162,7 @@ def arm_statistics(rows):
 
 def table(run_dirs):
     rows = sorted((summarize(d) for d in dict.fromkeys(Path(d).resolve() for d in run_dirs)), key=lambda r: (r['case'], r['arm']))
-    sessions = [r['session_id'] for r in rows if r['session_id'] and r['session']]
+    sessions = [r['session_id'] for r in rows if r['session_id'] and r['launch_status'] == 'started']
     if len(sessions) != len(set(sessions)):
         raise ValueError('Each repetition needs an independent session; duplicate session ID in the supplied runs')
     lines = ['| ' + ' | '.join(HEADER) + ' |', '|' + ' --- |' * len(HEADER)]

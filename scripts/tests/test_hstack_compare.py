@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -407,13 +408,23 @@ class TranscriptTests(unittest.TestCase):
         (self.hstack / 'scripts/hstack_seats.py').write_text('# HSTACK_START\n')
         start = 'python3 hstack_seats.py start --role'
         for first in (f'{start} bug-fix >/dev/null', f'({start} bug-fix) > seat.log',
-                      f'(({start} bug-fix; echo done)) > seat.log'):
+                      f'(({start} bug-fix; echo done)) > seat.log', f'{{ {start} bug-fix; }} > seat.log',
+                      f'{start} bug-fix | head -1'):
             with self.subTest(first=first):
                 batch = bash('batch', f'{first}; {start} "interrogate reviewers"', at)
                 batch[1]['message']['content'][0]['content'] = 'HSTACK_START status=started exit=0 request=req-review'
                 calls = self.analyze(batch)['review_calls']
                 self.assertEqual(calls['seat_starts'], {'interrogate reviewers': 1})
                 self.assertEqual(calls['unknown_starts'], {'bug-fix': 1})
+
+    def test_one_status_line_between_two_pipes_does_not_identify_a_role(self):
+        start = 'python3 hstack_seats.py start --role'
+        batch = bash('batch', f'{start} bug-fix | head -1; {start} "interrogate reviewers" | cat',
+                     '2026-11-30T10:00:00Z')
+        batch[1]['message']['content'][0]['content'] = 'HSTACK_START status=started exit=0 request=req'
+        calls = self.analyze(batch)['review_calls']
+        self.assertEqual(calls['seat_starts'], {})
+        self.assertEqual(calls['unknown_starts'], {'bug-fix': 1, 'interrogate reviewers': 1})
 
     def test_relative_record_after_cd_recovers_start_with_truncated_output(self):
         at = '2026-11-30T10:00:00Z'
@@ -437,6 +448,7 @@ class TranscriptTests(unittest.TestCase):
             ("false || ", self.root, 'refused'),
             ("cd 'my product' || exit 1; false || ", self.root, 'started'),
             ("test -d marker || cd 'my product'; ", self.root, 'unknown'),
+            ("test -d marker && cd 'my product'; ", self.root, 'unknown'),
             ('cd "$(pwd)" && ', product, 'started'),
             ('cd "$(other)" && ', product, 'unknown'),
         ]:
@@ -447,6 +459,13 @@ class TranscriptTests(unittest.TestCase):
                 attempt, = self.analyze(call)['seat_attempts']
                 self.assertEqual(attempt['status'], expected)
                 self.assertEqual(attempt['request_id'], {'started': 'req-review', 'refused': 'req-parent', 'unknown': None}[expected])
+
+        for expression in (f'$({start})', f'$(echo "$({start})")'):
+            with self.subTest(expression=expression):
+                call = bash('review', f"cd 'my product' && result={expression}", at)
+                call[0]['cwd'] = str(self.root)
+                attempt, = self.analyze(call)['seat_attempts']
+                self.assertEqual((attempt['status'], attempt['request_id']), ('started', 'req-review'))
 
     def test_a_background_start_counts_once_with_the_record_it_wrote(self):
         record = self.root / 'run.json'
@@ -481,9 +500,9 @@ class TranscriptTests(unittest.TestCase):
              'HSTACK_START status=started exit=0 request=req-s', ({'bug-fix': 1}, {}, {})),
             (f'! {start} bug-fix && {start} "interrogate reviewers" && {start} "arena cross-judge pool"',
              'HSTACK_START status=started exit=0 request=req-s', ({'bug-fix': 1}, {}, {})),
-            # A pipe or ; runs the next start whatever the first did, so its unknown outcome counts.
+            # Without a record or a known status-printing script, either start may own the one line.
             (f'{start} bug-fix | tail -1; {start} "interrogate reviewers"',
-             'HSTACK_START status=refused exit=2 request=none', ({}, {'bug-fix': 1}, {'interrogate reviewers': 1})),
+             'HSTACK_START status=refused exit=2 request=none', ({}, {}, {'bug-fix': 1, 'interrogate reviewers': 1})),
         ]
         for command, output, expected in cases:
             with self.subTest(command=command):
@@ -996,6 +1015,10 @@ class TableTests(unittest.TestCase):
         self.assertEqual(summary['runs'], 1)
         self.assertEqual(summary['metrics']['missed_regressions'], {'n': 1})
         self.assertEqual(summary['metrics']['session_tokens'], {'n': 0})
+        copied = self.root / 'copy'
+        shutil.copytree(path, copied)
+        with self.assertRaisesRegex(ValueError, 'duplicate session ID'):
+            compare.table([path, copied])
 
     def test_the_row_splits_tokens_by_phase_and_adds_the_workers(self):
         runs = self.root / 'home/.local/state/hm2/hstack/runs'
