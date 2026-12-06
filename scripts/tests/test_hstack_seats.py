@@ -492,6 +492,25 @@ class StartTests(Fixture):
         self.assertEqual(self.start('--race', '--worktree', f'path:{third}', index='2'), 0)
         self.assertEqual(len(self.starts()), 4)
 
+    def test_legacy_arena_arm_cannot_lend_its_child_to_the_same_panel_index(self):
+        child = self.root / 'race-a'
+        child.mkdir()
+        workspace = f'repo::{child}'
+        os.environ.update(FAKE_WORKSPACE=workspace, FAKE_REQUEST='completed',
+                          FAKE_RECEIPT=json.dumps({'state': 'ready', 'runId': 'run_1', 'effects': [
+                              {'kind': 'worktree', 'id': workspace}]}))
+        self.assertEqual(self.start('--race', '--worktree', 'new-child', '--name', child.name), 0)
+        old = json.loads(self.record.read_text())
+        for key in ('race', 'worktree_root', 'worktree_head'):
+            old['seats'][0].pop(key, None)
+        self.record.write_text(json.dumps(old))
+        self.assertEqual(self.start('--worktree', f'path:{child}'), 2)
+        self.assertEqual(json.loads(self.record.read_text()), old)
+        self.assertEqual(len(self.starts()), 1)
+        other = self.root / 'panel-a'
+        other.mkdir()
+        self.assertEqual(self.start('--worktree', f'path:{other}'), 0)
+
     def test_existing_selector_uses_the_same_worktree_reservation_as_a_path(self):
         self.write_seats('bug-fix: codex\n')
         panel_path, other = self.root / 'candidate-a', self.root / 'ordinary'

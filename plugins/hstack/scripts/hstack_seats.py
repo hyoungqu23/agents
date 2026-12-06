@@ -381,8 +381,11 @@ def shared_worktree(data, role, index, race, root):
     is a panel seat. A seat is its role, its index and whether it is a race arm, and keeps
     its worktree across retries and fallback. Race arms and seats outside a panel may share."""
     for seen in data['seats']:
-        if (seen.get('role'), seen.get('index'), bool(seen.get('race'))) == (role, index, race) or \
-                not (panel_seat(role, race) or panel_seat(seen.get('role'), seen.get('race'))):
+        # Before the race flag, an arena runner could be either a panel seat or a race arm.
+        seen_role = seen.get('role')
+        seen_race = seen.get('race', None if seen_role == 'arena runners' else False)
+        if (seen_role, seen.get('index'), seen_race) == (role, index, race) or \
+                not (panel_seat(role, race) or panel_seat(seen_role, seen_race)):
             continue
         previous = seen.get('worktree_root')
         if not previous:
