@@ -210,6 +210,32 @@ class DogfoodResultTests(unittest.TestCase):
         self.run['browser']['targetId'] = 'replacement'
         self.assertEqual(self.assess()['status'], 'invalid')
 
+    def test_recorded_endpoint_must_be_a_sha256_digest(self):
+        browser = {'driver': 'agent-browser', 'session': 'qa', 'tabId': 't1', 'targetId': 'first'}
+        for ownership in ('own', 'borrowed'):
+            for fingerprint in ('unknown', 'a' * 63, 'g' * 64, 123):
+                with self.subTest(ownership=ownership, fingerprint=fingerprint):
+                    self.run['browser'] = {**browser, 'ownership': ownership, 'cdpFingerprint': fingerprint}
+                    self.recapture()
+                    assessed = self.assess()
+                    self.assertEqual(assessed['status'], 'partial')
+                    self.assertIn({'reason': 'browser_identity_unverified'}, assessed['gaps'])
+
+    def test_unbound_visual_issue_needs_an_independent_failure_for_issues_found(self):
+        self.run.pop('browser')
+        self.run['checks'][0]['status'] = 'failed'
+        self.run['issues'] = [self.issue('observed_once')]
+        self.recapture()
+        assessed = self.assess()
+        self.assertEqual((assessed['status'], assessed['product_result']), ('partial', 'undetermined'))
+        self.assertIn({'reason': 'browser_identity_unverified'}, assessed['gaps'])
+
+        self.run['checks'].append({**self.run['checks'][0], 'id': 'C-2', 'axis': 'functional'})
+        self.run['issues'].append({**self.issue(), 'id': 'I-2', 'check': 'C-2'})
+        self.recapture()
+        assessed = self.assess()
+        self.assertEqual((assessed['status'], assessed['product_result']), ('partial', 'issues_found'))
+
     def test_legacy_browser_snapshot_does_not_vouch_for_new_tab_identity(self):
         self.run['browser'] = {'driver': 'agent-browser', 'ownership': 'own', 'session': 'qa',
                                'tabId': 't1', 'targetId': 'first', 'cdpFingerprint': 'a' * 64}

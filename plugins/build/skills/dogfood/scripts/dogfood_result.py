@@ -145,6 +145,15 @@ def browser_identity(run):
     return {key: browser.get(key) for key in fields}
 
 
+def browser_identity_unverified(browser, schema_version, checks):
+    if browser is None:
+        return schema_version == 2 and any(c['axis'] == 'visual' and c['status'] in ('passed', 'failed')
+                                           for c in checks)
+    if schema_version == 1 or browser['ownership'] not in ('own', 'borrowed') or not all(map(text, browser.values())):
+        return True
+    return 'cdpFingerprint' in browser and not re.fullmatch(r'[0-9a-f]{64}', browser['cdpFingerprint'])
+
+
 def observation_targets(value):
     """Bind observations to their source and definition, not unrelated scope."""
     definition = value['plan']
@@ -285,12 +294,8 @@ def assess(run_path, before_path, after_path):
             return allowed
 
         gaps = value['gaps']
-        browser = browser_identity(run)
-        observed_visual = any(c['axis'] == 'visual' and c['status'] in ('passed', 'failed') for c in checks.values())
-        if browser is None and after['schema_version'] == 2 and observed_visual:
-            gaps.append({'reason': 'browser_identity_unverified'})
-        elif browser is not None and (after['schema_version'] == 1 or browser['ownership'] not in ('own', 'borrowed')
-                                    or not all(text(v) for v in browser.values())):
+        binding_gap = browser_identity_unverified(browser_identity(run), after['schema_version'], checks.values())
+        if binding_gap:
             gaps.append({'reason': 'browser_identity_unverified'})
         target_evidence = run.get('target_evidence', {})
         if target_evidence.get('target') not in {targets['observation_target'], before['digest'], after['digest']}:
@@ -346,8 +351,10 @@ def assess(run_path, before_path, after_path):
                 gaps.append({'operation': operation['id'], 'reason': 'data_resolution_or_cleanup_pending'})
             if operation.get('cleanup') == 'done':
                 evidence(run_path.parent, operation.get('evidence'))
+        confirmed_checks = {key for key, check in checks.items() if check['expectation']['certainty'] == 'confirmed'
+                            and not (binding_gap and check['axis'] == 'visual')}
         observed = any(i['classification'] in ('reproduced', 'observed_once', 'intermittent') and
-                       checks[i['check']]['expectation']['certainty'] == 'confirmed' for i in issues.values())
+                       i['check'] in confirmed_checks for i in issues.values())
         unknown = any(i['classification'] in ('unverified', 'needs_intent') for i in issues.values())
         value.update(status='partial' if gaps else 'complete', target=after['digest'])
         if gaps and all(c['status'] in ('blocked', 'skipped') for c in checks.values() if c['required']):

@@ -7,6 +7,9 @@ Use a new random short session name for each run. Resume an existing run with
 the recorded pair and `run`. A session name alone cannot prove ownership. Preserve the operator's policy, confirmations and network settings.
 
 When an action requires confirmation, show the pending action to the operator. On their decision, pass the returned ID to `"$ab" run "$session" confirm ID` or `"$ab" run "$session" deny ID` in the same session. Let an unanswered request expire.
+With interactive confirmation enabled, run the wrapper in a terminal. It shows
+the redacted action there and sends the operator's decision to the same session.
+Without terminal input and output it stops before the browser action.
 
 ## Dedicated session
 
@@ -17,7 +20,8 @@ When an action requires confirmation, show the pending action to the operator. O
    first option-free tab query to an existing browser even after a dedicated
    blank launch. The wrapper therefore stops before launching in this case.
    The wrapper checks the config again before subsequent commands. Leave the
-   CLI's project-config discovery in place.
+   CLI's project-config discovery in place. An existing default file is also
+   checked with the installed CLI's strict config parser before browser commands.
 2. Launch checks the active session names, then uses a non-navigating tab list
    to initialize the session. Both supported CLIs start it at `about:blank`.
    Require a fresh lifecycle, an active blank tab with a targetId, and no
@@ -55,7 +59,9 @@ Use a fresh session name and exactly the connection the user authorized:
 A selected config with `autoConnect: true` blocks borrowing before the first
 CLI call, because later option-free calls could change the target. Explicit
 `--auto-connect` is supported when the selected config leaves automatic
-reconnection disabled. An accepted first command returns the tab list. Record `ownership: borrowed`. On resume
+reconnection disabled. Both launch and borrow check active session names before
+passing any connection option. Competing wrapper starts for the same name are
+rejected. The first browser command returns the tab list. Record `ownership: borrowed`. On resume
 use `run "$session" tab list --json`. Identify a named existing tab in place.
 For a separate QA tab use `tab new` without a URL, list and record the new pair,
 then navigate there. Use no connection flags on subsequent calls. Preserve

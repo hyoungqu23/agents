@@ -1,4 +1,5 @@
 """Local agent-browser entry point. Keep configuration and endpoint values private."""
+import fcntl
 import hashlib
 import json
 import os
@@ -38,7 +39,7 @@ def reject_constant(_):
     raise ValueError('Invalid JSON number')
 
 
-def config():
+def config(env):
     explicit = 'AGENT_BROWSER_CONFIG' in os.environ
     path = Path(os.environ['AGENT_BROWSER_CONFIG']) if explicit else Path.home() / '.agent-browser/config.json'
     try:
@@ -53,9 +54,21 @@ def config():
         value = json.loads(path.read_text(encoding='utf-8'), parse_constant=reject_constant)
         if not isinstance(value, dict):
             raise ValueError()
-        return value
     except (OSError, ValueError):
         fail('Cannot read or parse the selected agent-browser config.')
+    if any(value.get(key) not in (None, False, '') for key in
+           ('cdp', 'provider', 'profile', 'state', 'restore', 'sessionName', 'session', 'namespace')):
+        fail('Selected config redirects the dogfood session.')
+    if value.get('autoConnect'):
+        fail('Configured autoConnect can redirect later commands. Cannot verify a stable session.')
+    if not explicit:
+        # Automatic discovery can silently discard the whole file on a type error.
+        # Explicit selection is strict. Keep normal project discovery for real actions.
+        probe = subprocess.run(['agent-browser', '--config', str(path), '--version'], env=env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if probe.returncode:
+            fail('agent-browser cannot load the default config.')
+    return value
 
 
 def text_arguments(args):
@@ -122,16 +135,56 @@ def arguments(mode, args):
     fail('Expected launch SESSION open about:blank --json, borrow SESSION CONNECTION, run SESSION ACTION, or fingerprint SESSION.')
 
 
-def call(session, args):
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith('AGENT_BROWSER_') or k[len('AGENT_BROWSER_'):] in ALLOWED_ENV}
-    proc = subprocess.run(['agent-browser', '--session', session, *args], env=env,
+def checked_response(result):
+    if result.get('success') is not True or not isinstance(result.get('data'), dict):
+        fail('agent-browser did not confirm the action.')
+    return result
+
+
+def call(cli, args, env):
+    proc = subprocess.run([*cli, *args], env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if proc.returncode:
         fail('agent-browser command failed. Check action policy, session and installed CLI help.')
-    result = json.loads(proc.stdout)
-    if result.get('success') is not True or not isinstance(result.get('data'), dict):
-        fail('agent-browser did not confirm the action.')
+    return checked_response(json.loads(proc.stdout))
+
+
+def start_session(session, invoke, command):
+    state_dir = Path.home() / '.agent-browser'
+    state_dir.mkdir(mode=0o700, exist_ok=True)
+    # A byte-range lock per session lets unrelated launches proceed and avoids
+    # accumulating a lock file for every random name. Process exit releases it.
+    slot = int.from_bytes(hashlib.sha256(session.encode()).digest()[:4], 'big')
+    with (state_dir / 'dogfood-start.lock').open('a') as lock:
+        try:
+            fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, slot)
+        except BlockingIOError:
+            fail('Session initialization is already in progress.')
+        sessions = invoke(['session', 'list', '--json'])['data']['sessions']
+        if not isinstance(sessions, list) or not all(isinstance(name, str) for name in sessions):
+            fail('Cannot verify active sessions.')
+        if session in sessions:
+            fail('Session name is already in use. Resume with the recorded identity.')
+        return invoke(command)
+
+
+def ask_operator(result, cli, env):
+    data = result['data']
+    while data.get('confirmation_required') is True:
+        token = data.get('confirmation_id')
+        description = data.get('description') or data.get('action')
+        if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_-]*', token):
+            fail('Cannot identify the action awaiting confirmation.')
+        if not isinstance(description, str) or not description.strip():
+            fail('Missing description for the action awaiting confirmation.')
+        label = json.dumps(public_values(description), ensure_ascii=False)
+        print(f'Allow {label}? [y/N] ', file=sys.stderr, end='', flush=True)
+        allowed = sys.stdin.readline().strip().lower() in ('y', 'yes')
+        reply = call(cli, ['confirm' if allowed else 'deny', token, '--json'], env)
+        if not allowed:
+            fail('Action denied.')
+        result = checked_response(reply['data']['result'])
+        data = result['data']
     return result
 
 
@@ -141,11 +194,9 @@ def changes(data):
             for change in settings.get('changes', [])]
 
 
-def restricted(cfg):
+def interactive_confirmation(cfg):
     interactive = os.environ.get('AGENT_BROWSER_CONFIRM_INTERACTIVE', '').lower()
-    if cfg.get('confirmInteractive', False) is not False or interactive not in ('', '0', 'false', 'no'):
-        return True
-    return any(key in cfg or 'AGENT_BROWSER_' + env in os.environ for env, key in RESTRICTIONS.items())
+    return cfg.get('confirmInteractive', False) is not False or interactive not in ('', '0', 'false', 'no')
 
 
 def main():
@@ -155,22 +206,33 @@ def main():
     if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}', session):
         fail('Invalid dogfood session name.')
     command = arguments(mode, args)
-    cfg = config()
-    if any(cfg.get(key) not in (None, False, '') for key in
-           ('cdp', 'provider', 'profile', 'state', 'restore', 'sessionName', 'session', 'namespace')):
-        fail('Selected config redirects the dogfood session.')
-    if cfg.get('autoConnect'):
-        fail('Configured autoConnect can redirect later commands. Cannot verify a stable session.')
-    if mode == 'launch':
-        sessions = call(session, ['session', 'list', '--json'])['data']['sessions']
-        if not isinstance(sessions, list) or not all(isinstance(name, str) for name in sessions):
-            fail('Cannot verify active sessions.')
-        if session in sessions:
-            fail('Session name is already in use. Resume with the recorded identity.')
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith('AGENT_BROWSER_') or k[len('AGENT_BROWSER_'):] in ALLOWED_ENV}
+    cfg = config(env)
+    interactive = interactive_confirmation(cfg)
+    restricted = interactive or any(key in cfg or 'AGENT_BROWSER_' + name in env for name, key in RESTRICTIONS.items())
     endpoint_pipe = mode == 'run' and args == ['get', 'cdp-url', '--json']
-    if endpoint_pipe and restricted(cfg):
+    if endpoint_pipe and restricted:
         fail('Direct capture is blocked by session restrictions.')
-    result = call(session, command)
+    cli = ['agent-browser', '--session', session]
+    if interactive:
+        if not (sys.stdin.isatty() and sys.stderr.isatty()):
+            fail('Interactive confirmation requires terminal input and output. Run this command in a terminal.')
+        # Request structured pending actions so only the redacted prompt reaches the terminal.
+        # The daemon still enforces the original action policy and confirmation categories.
+        cli.extend(['--confirm-interactive', 'false'])
+
+    def invoke(args):
+        result = call(cli, args, env)
+        if not interactive:
+            return result
+        if args[0] == 'confirm' and result['data'].get('confirmed') is True:
+            data = result['data']
+            data['result'] = ask_operator(checked_response(data['result']), cli, env)
+            return result
+        return ask_operator(result, cli, env)
+
+    result = start_session(session, invoke, command) if mode in ('launch', 'borrow') else invoke(command)
     data = result['data']
     keys = changes(data)
     if mode == 'launch':
@@ -197,7 +259,7 @@ def main():
         return
     # Lifecycle settings can contain full proxy URLs, policy paths and endpoints.
     data.pop('lifecycle', None)
-    data['dogfood'] = {'settingsChanged': keys, 'userRestrictions': restricted(cfg)}
+    data['dogfood'] = {'settingsChanged': keys, 'userRestrictions': restricted}
     print(json.dumps(public_values(result), ensure_ascii=False))
 
 

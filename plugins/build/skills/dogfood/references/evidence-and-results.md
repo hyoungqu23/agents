@@ -51,6 +51,10 @@ Version 1 snapshots remain readable; their evidence cannot verify a subsequently
 declared browser binding. The recorder reports `browser_identity_unverified`
 in that case. A version 2 snapshot also reports this gap when a passed or
 failed visual check has no recognized browser binding.
+A recorded agent-browser endpoint fingerprint must be the wrapper's 64-character
+lowercase SHA-256 hex digest. A visual failure with an unverified binding remains
+in the issue record. Only an independently verified failure can establish
+`issues_found` in that run.
 
 Capture before and after execution. `digest` identifies the entire scope snapshot.
 Use `observation_target` for run-level target evidence and `check_targets[check_id]`

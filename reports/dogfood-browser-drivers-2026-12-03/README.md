@@ -83,6 +83,8 @@ Node 22.23.5로 원래 탭의 `info`와 `shot`을 실행했다. 각 표식에는
   DPR·scale 2였다. 두 원본에서 시험 페이지 제목과 저장값 42를 직접 읽었다.
   파일 SHA-256은 각각 `10c72ad30f2457e46e34baae5d3b19be3cb373a3e1d3ee6d525ac91ae8e72f01`,
   `4e5443694ba94a92a3c0a71e96afcd94e87a94447c7a9da14af871f91ed198b2`다.
+  - agent-browser는 세션 `probe`의 탭 `t1`, targetId `DEB8AB123AD7087EAB1312F2C2F2407A`에서 촬영했다. [원본 PNG](evidence/ev-26b/agent-browser/fallback.png) · [열람 기록](evidence/ev-26b/agent-browser/inspection.json)
+  - Orca는 browserPageId `e9c914cd-4040-4e68-aa87-618b9df53a29`에서 촬영했다. [원본 PNG](evidence/ev-26b/orca/fallback.png) · [열람 기록](evidence/ev-26b/orca/inspection.json)
 - **프레임 저장** ffmpeg 없는 환경에서 전용 agent-browser 탭을 실제로
   클릭했다. 정상 종료는 JPEG 4장, SIGINT 종료는 3장이었고 두 시도에서
   첫·마지막 프레임을 열어 배경색과 클릭 결과 변화를 확인했다. 종료 후 같은

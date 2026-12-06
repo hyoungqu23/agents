@@ -3,8 +3,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pty
+import select
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -29,13 +32,28 @@ class AgentBrowserTests(unittest.TestCase):
         self.reply_blank_launch()
         fake = self.root / 'agent-browser'
         fake.write_text("""#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 with (Path(__file__).parent / 'calls').open('a') as log:
     print(json.dumps([sys.argv[1:], {k:v for k,v in os.environ.items() if k.startswith('AGENT_BROWSER_')}]), file=log)
-if sys.argv[3:] == ['session', 'list', '--json']:
+args = sys.argv[3:]
+if args[:2] == ['--confirm-interactive', 'false']:
+    args = args[2:]
+if sys.argv[1:2] == ['--config'] and sys.argv[-1] == '--version':
+    settings = json.loads(Path(sys.argv[2]).read_text())
+    sys.exit(0 if isinstance(settings.get('headed', False), bool) else 1)
+if args == ['session', 'list', '--json']:
     print(json.dumps({'success': True, 'data': {'sessions': os.getenv('ACTIVE_SESSIONS', '').split()}}))
+elif args[:1] == ['confirm']:
+    print(json.dumps({'success': True, 'data': {'confirmed': True, 'result': {'success': True, 'data': {'clicked': True}}}}))
+elif args[:1] == ['deny']:
+    print(json.dumps({'success': True, 'data': {'denied': True}}))
 else:
+    if os.getenv('GATE_START'):
+        gate = Path(os.environ['GATE_START'])
+        gate.with_suffix('.waiting').touch()
+        while not gate.exists():
+            time.sleep(0.01)
     print((Path(__file__).parent / 'response').read_text())
 print('ws://localhost/private-test-token user:secret@', file=sys.stderr)
 sys.exit(int(os.getenv('EXIT', '0')))
@@ -83,7 +101,6 @@ sys.exit(int(os.getenv('EXIT', '0')))
         for config, env_value, expected in [
             ({'confirmInteractive': False}, None, False), ({}, '0', False),
             ({}, 'NO', False), ({}, 'False', False), ({}, '', False),
-            ({'confirmInteractive': False}, 'yes', True), ({'confirmInteractive': True}, '0', True),
             ({'confirmInteractive': False, 'allowedDomains': []}, None, True),
         ]:
             with self.subTest(config=config, env=env_value):
@@ -123,7 +140,8 @@ sys.exit(int(os.getenv('EXIT', '0')))
         disallowed = 'AUTO_CONNECT CDP PROVIDER PROFILE STATE RESTORE SESSION_NAME ENGINE NAMESPACE SOCKET_DIR NEW_VAR'.split()
         self.env.update({'AGENT_BROWSER_' + k: k for k in allowed + disallowed})
         proxy = 'http://' + CREDENTIALS + 'example.invalid'
-        self.env.update(AGENT_BROWSER_CONFIG=str(self.config), AGENT_BROWSER_PROXY=proxy)
+        self.env.update(AGENT_BROWSER_CONFIG=str(self.config), AGENT_BROWSER_PROXY=proxy,
+                        AGENT_BROWSER_CONFIRM_INTERACTIVE='false')
         original = json.dumps({'proxy': proxy, 'allowedDomains': ['example.invalid']})
         self.config.write_text(original)
         self.reply_blank_launch(effectiveLaunch={'proxy': proxy})
@@ -142,6 +160,14 @@ sys.exit(int(os.getenv('EXIT', '0')))
         self.invoke(*LAUNCH)
         self.assertNotIn('--config', self.calls()[-1][0])
         self.assertFalse(self.config.exists())
+
+    def test_default_config_type_error_stops_before_session_commands(self):
+        self.config.write_text(json.dumps({'proxy': 'http://proxy.invalid', 'headed': 'wrong type'}))
+        self.invoke(*LAUNCH, ok=False)
+        self.assertEqual([args for args, _ in self.calls()], [['--config', str(self.config), '--version']])
+        self.config.write_text(json.dumps({'proxy': 'http://proxy.invalid', 'headed': False}))
+        self.invoke(*LAUNCH)
+        self.assertEqual(self.calls()[-1][0], ['--session', 'qa', '--no-auto-connect', 'tab', 'list', '--json'])
 
     def test_unusable_files_never_reach_cli(self):
         self.env['AGENT_BROWSER_CONFIG'] = str(self.config)
@@ -179,6 +205,66 @@ sys.exit(int(os.getenv('EXIT', '0')))
         for flag in ('--no-auto-connect', '--session=other', '--config', '--profile'):
             self.invoke('run', 'qa', 'snapshot', flag, ok=False)
             self.assertFalse(self.log.exists())
+
+    def test_borrow_rejects_an_existing_or_initializing_session(self):
+        self.env['ACTIVE_SESSIONS'] = 'qa'
+        self.invoke('borrow', 'qa', '--cdp', '12345', ok=False)
+        self.assertEqual([a for a, _ in self.calls()], [['--session', 'qa', 'session', 'list', '--json']])
+        del self.env['ACTIVE_SESSIONS']
+        gate = self.root / 'continue'
+        proc = subprocess.Popen([WRAPPER, *LAUNCH], cwd=self.run_dir, env={**self.env, 'GATE_START': str(gate)},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 5
+            while not gate.with_suffix('.waiting').exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(gate.with_suffix('.waiting').exists())
+            self.invoke('borrow', 'qa', '--cdp', '12345', ok=False)
+            self.assertFalse(self.log.exists())
+        finally:
+            gate.touch()
+            proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, 0)
+
+    def test_interactive_confirmation_requires_a_terminal(self):
+        for cfg, setting in [({'confirmInteractive': True}, '0'), ({}, 'yes')]:
+            self.config.write_text(json.dumps(cfg))
+            env = {**self.env, 'AGENT_BROWSER_CONFIRM_INTERACTIVE': setting}
+            p = subprocess.run([WRAPPER, 'run', 'qa', 'click', '@e1'], cwd=self.run_dir, env=env,
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn('terminal', p.stderr)
+            self.assertTrue(all('--session' not in argv for argv, _ in self.calls()))
+
+    def test_interactive_confirmation_shows_action_before_accepting_decision(self):
+        self.env['AGENT_BROWSER_CONFIRM_INTERACTIVE'] = 'true'
+        self.env['AGENT_BROWSER_CONFIRM_ACTIONS'] = 'click'
+        self.reply(confirmation_required=True, confirmation_id='pending_1', description='Click Save ' + ENDPOINT)
+        for answer, command in [(b'y\n', 'confirm'), (b'\n', 'deny')]:
+            master, slave = pty.openpty()
+            with os.fdopen(master, 'r+b', buffering=0) as terminal, os.fdopen(slave, 'rb') as child_terminal:
+                proc = subprocess.Popen([WRAPPER, 'run', 'qa', 'click', '@e1'], stdin=child_terminal,
+                                        stderr=child_terminal, stdout=subprocess.PIPE, env=self.env, cwd=self.run_dir)
+                try:
+                    output = b''
+                    while b'[y/N]' not in output:
+                        self.assertTrue(select.select([terminal], [], [], 5)[0], 'No visible confirmation prompt')
+                        output += terminal.read(4096)
+                    self.assertIn(b'Click Save', output)
+                    self.assertNotIn(ENDPOINT.encode(), output)
+                    terminal.write(answer)
+                    stdout, _ = proc.communicate(timeout=5)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.communicate()
+            argv, env = self.calls()[-1]
+            self.assertEqual(argv, ['--session', 'qa', '--confirm-interactive', 'false', command, 'pending_1', '--json'])
+            self.assertEqual(env['AGENT_BROWSER_CONFIRM_ACTIONS'], 'click')
+            self.assertEqual(proc.returncode == 0, command == 'confirm')
+            if command == 'confirm':
+                self.assertTrue(json.loads(stdout)['data']['clicked'])
+                self.assertTrue(json.loads(stdout)['data']['dogfood']['userRestrictions'])
 
     def test_operator_can_answer_a_pending_action_in_the_same_session(self):
         self.reply(confirmation_required=True, confirmation_id='c_8f3a1234')
