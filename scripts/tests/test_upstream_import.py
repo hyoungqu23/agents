@@ -27,7 +27,6 @@ LOCKED_PLUGINS = sorted(
 
 # pstack names another skill as "the **arena** skill" and a principle skill as
 # "the **prove-it-works** principle". test_skill_delegation.py reads neither.
-NAMED = re.compile(r'\*\*([a-z][a-z0-9-]*)\*\* (skill|principle)\b')
 ANCHOR = 'Read [the adapter](../../docs/adapter.md) first.'
 # The line sync inserts goes below the first line that has this link.
 LINK = '(../../docs/adapter.md)'
@@ -48,9 +47,8 @@ def unknown_skill_names(plugin):
         if not path.startswith('skills/') or not path.endswith('.md'):
             continue
         text = (plugin / path).read_text(encoding='utf-8')
-        for name, kind in NAMED.findall(text):
-            skill = f'principle-{name}' if kind == 'principle' else name
-            if skill not in known and name not in known:
+        for name, kind in import_upstream.NAMED_SKILL.findall(text):
+            if import_upstream.named_skill(name, kind, known) not in known:
                 failures.append(f'{path}: {name} {kind}')
     return sorted(set(failures))
 
@@ -1011,6 +1009,52 @@ class SyncPullRequestTests(ImportFixture):
         self.assertTrue(any('UPSTREAM-README.md:1' in p for p in self.problems()))
         self.write(self.plugin / 'UPSTREAM-README.md', 'Use the installed commands.\n')
         import_upstream.mark_patched(self.plugin, 'UPSTREAM-README.md')
+        self.assertEqual(self.problems(), [])
+
+    def test_excluded_principle_references_in_imported_and_local_help(self):
+        skill = 'skills/principle-recheck/SKILL.md'
+        self.write(self.pack / skill, '# Recheck\n')
+        self.write(self.pack / 'README.md', 'Use the **recheck** principle skill.\n')
+        self.write(self.plugin / 'README.md', 'Run /principle-recheck.\n')
+        self.commit('document a new principle')
+        self.assertEqual(self.pr_cli().returncode, 0)
+        body = (self.repo / 'pr.md').read_text()
+        references = next(line for line in body.splitlines() if line.startswith('- 참조 위치'))
+        self.assertIn('`UPSTREAM-README.md:1`', references)
+        self.assertIn('`README.md:1`', references)
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append('skills/principle-recheck/')
+        import_upstream.write_lock(self.plugin, lock)
+        import_upstream.sync(self.plugin, self.source)
+        problems = self.problems()
+        self.assertTrue(any(p.startswith('UPSTREAM-README.md:1') and 'patch' in p for p in problems))
+        self.assertTrue(any(p.startswith('README.md:1') and 'local' in p and 'patch' not in p
+                            for p in problems))
+        self.write(self.plugin / 'README.md', 'Local help.\n')
+        self.write(self.plugin / 'UPSTREAM-README.md', 'Imported help.\n')
+        import_upstream.mark_patched(self.plugin, 'UPSTREAM-README.md')
+        self.assertEqual(self.problems(), [])
+
+    def test_exclusion_survives_upstream_deletion_until_the_skill_is_installed(self):
+        skill = 'skills/returned/SKILL.md'
+        self.write(self.pack / skill, '# Returned\n')
+        self.commit('introduce skill')
+        self.assertEqual(self.pr_cli().returncode, 0)
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append('skills/returned/')
+        import_upstream.write_lock(self.plugin, lock)
+        import_upstream.sync(self.plugin, self.source)
+        (self.pack / skill).unlink()
+        self.write(self.pack / 'README.md', 'Run /returned.\n')
+        self.commit('remove skill while adding a reference')
+        import_upstream.sync(self.plugin, self.source)
+        self.assertTrue(any(p.startswith('UPSTREAM-README.md:1') for p in self.problems()))
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].remove('skills/returned/')
+        import_upstream.write_lock(self.plugin, lock)
+        self.write(self.pack / skill, '# Shipped again\n')
+        self.commit('restore the skill')
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
         self.assertEqual(self.problems(), [])
 
     def test_pr_records_resolved_conflicts_before_accepting_new_files(self):

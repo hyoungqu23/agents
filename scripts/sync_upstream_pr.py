@@ -107,7 +107,7 @@ def skill_decisions(plugin, lock, report):
              '`sync`를 실행합니다. 실행 구성요소는 아래 별도 검토 목록에서도 확인합니다. '
              '심볼릭 링크는 `skip`에 적습니다. 다른 미분류 파일은 그대로 남습니다.', '',
              '제외할 때는 스킬 폴더를 끝의 `/`까지 `skip`에 적고 `sync`를 실행합니다. '
-             '도움말과 가이드에서 해당 스킬의 호출 예시와 링크를 제거하고 각 파일을 `patch`로 기록합니다. '
+             '도움말과 가이드에서 해당 스킬의 호출 예시와 링크를 제거합니다. 원문에서 가져온 파일은 `patch`로 기록하고 `local` 문서는 직접 수정합니다. '
              '마지막으로 `check --source`로 확인합니다.', '']
     for name in names:
         folder = f'skills/{name}/'
@@ -115,7 +115,7 @@ def skill_decisions(plugin, lock, report):
         decision = '제외' if state == 'skipped' else '가져옴' if state else '결정 필요'
         lines += [f'#### {name} · {decision}', '', f'- 폴더: `{folder}`',
                   '- 파일: ' + ', '.join(f'`{p}`' for p in paths if p.startswith(folder)),
-                  '- 참조 위치: ' + (', '.join(f'`{where}`' for where in references[name]) or '없음'), '']
+                  '- 참조 위치: ' + (', '.join(f'`{path}:{number}`' for path, number in references[name]) or '없음'), '']
     return lines
 
 

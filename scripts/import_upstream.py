@@ -670,28 +670,46 @@ def plugin_problems(plugin, lock, syncing=False):
 SKILL_FILE = re.compile(r'skills/([a-zA-Z0-9_-]+)/SKILL\.md')
 
 
+NAMED_SKILL = re.compile(r'\*\*([a-z][a-z0-9-]*)\*\* (skill|principle)\b')
+
+
+def named_skill(name, kind, known):
+    principle = f'principle-{name}'
+    return principle if kind == 'principle' and (principle in known or name not in known) else name
+
+
 def skill_references(plugin, lock, names):
-    """Locations in shipped upstream Markdown that link to or invoke a reviewed skill."""
+    """Locations in shipped Markdown that link to or invoke a reviewed skill."""
     locations = {name: [] for name in names}
     if not locations:
         return locations
     commands = '|'.join(map(re.escape, sorted(locations)))
     command = re.compile(rf'(?<![\w/.:-])/(?:[\w-]+:)?({commands})(?![\w/-])')
-    named = re.compile(rf'\*\*({commands})\*\* skill\b')
+    known = set(locations).union(lock.get('external_skills', []), lock.get('reviewed_skill_skips', []))
+    root = lock['upstream_root'].rstrip('/') + '/'
+    for entry in lock['files']:
+        path = entry.get('path') or entry['upstream'].removeprefix(root)
+        match = SKILL_FILE.fullmatch(path)
+        if match:
+            known.add(match[1])
     targets = {f'skills/{name}/SKILL.md': name for name in locations}
     for entry in lock['files']:
         path = entry.get('path', '')
-        if entry['status'] not in IMPORTED or not path.lower().endswith('.md'):
+        if entry['status'] == 'skipped' or not path.lower().endswith('.md'):
             continue
         for number, line in enumerate((plugin / path).read_text(encoding='utf-8', errors='replace').splitlines(), 1):
-            found = set(command.findall(line)) | set(named.findall(line))
+            found = set(command.findall(line))
+            for name, kind in NAMED_SKILL.findall(line):
+                skill = named_skill(name, kind, known)
+                if skill in locations:
+                    found.add(skill)
             for destination in re.findall(r'\]\(<?([^\s#)>]+)', line):
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(path), destination))
                 if target in targets:
                     found.add(targets[target])
             for name in found:
                 if not path.startswith(f'skills/{name}/'):
-                    locations[name].append(f'{path}:{number}')
+                    locations[name].append((path, number))
     return locations
 
 
@@ -700,14 +718,13 @@ def check(plugin, source=None):
     lock = read_lock(plugin)
     problems = plugin_problems(plugin, lock)
     if not problems:
-        root = lock['upstream_root'].rstrip('/') + '/'
-        skipped = [match[1] for entry in lock['files']
-                   if entry['status'] == 'skipped'
-                   and (match := SKILL_FILE.fullmatch(entry['upstream'].removeprefix(root)))
-                   and match[1] in lock.get('reviewed_skill_skips', [])]
-        for name, references in skill_references(plugin, lock, skipped).items():
-            problems.extend(f'{where}: remove the reference to excluded skill {name} and record the patch'
-                            for where in references)
+        shipped = {entry['path']: entry['status'] for entry in lock['files'] if entry.get('path')}
+        installed = {match[1] for path in shipped if (match := SKILL_FILE.fullmatch(path))}
+        excluded = set(lock.get('reviewed_skill_skips', [])) - installed
+        for name, references in skill_references(plugin, lock, excluded).items():
+            for path, line in references:
+                action = 'edit the local file' if shipped[path] == 'local' else 'record the patch'
+                problems.append(f'{path}:{line}: remove the reference to excluded skill {name}; {action}')
     if source is not None:
         problems += compare_with_source(lock, source)
     return problems
