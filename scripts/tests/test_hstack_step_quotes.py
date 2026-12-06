@@ -15,18 +15,26 @@ CITATION = re.compile(
 )
 
 
+HEADING = re.compile(r'^ {0,3}(#{1,6})[ \t]+(.+)$')
+
+
 def prose_lines(lines, *, list_indent=None):
-    """Yield structural Markdown lines with their original offsets, skipping fenced examples."""
+    """Yield Markdown lines outside code blocks, preserving their original offsets."""
     fence = ''
     indented_code = False
+    block_start = True
+    list_columns = []
     for i, line in enumerate(lines):
-        # Inside a list item the fence indentation starts at its content column.
         expanded = line.expandtabs(4)
-        if list_indent and expanded.startswith(' ' * list_indent):
-            expanded = expanded[list_indent:]
-        # An indented example starts at a block boundary and can contain blank lines.
-        if list_indent is not None and not fence:
-            if expanded.startswith('    ') and (indented_code or not i or not lines[i - 1].strip()):
+        if list_indent is None and not fence and expanded.strip():
+            indent = len(expanded) - len(expanded.lstrip(' '))
+            while list_columns and indent < list_columns[-1]:
+                list_columns.pop()
+        column = list_columns[-1] if list_columns else list_indent or 0
+        if column and expanded.startswith(' ' * column):
+            expanded = expanded[column:]
+        if not fence:
+            if expanded.startswith('    ') and (indented_code or block_start):
                 indented_code = True
                 continue
             if expanded.strip():
@@ -35,9 +43,15 @@ def prose_lines(lines, *, list_indent=None):
         if fence:
             if marker and marker[1].startswith(fence) and not marker[2].strip():
                 fence = ''
+                block_start = True
         elif marker and (marker[1][0] == '~' or '`' not in marker[2]):
             fence = marker[1]
         else:
+            if list_indent is None:
+                item = re.match(r'^ {0,3}(?:[-+*]|\d+[.)]) {1,4}(?=\S)', expanded)
+                if item:
+                    list_columns.append(column + item.end())
+            block_start = not expanded.strip() or bool(HEADING.match(expanded))
             yield i, line
 
 
@@ -50,7 +64,7 @@ CODE_OR_COMMENT = re.compile(
 
 
 def section(text, anchor, *, include_subsections=False):
-    # A comment may start before the cited heading or step. Mask fenced examples
+    # A comment may start before the cited heading or step. Mask code examples
     # first so a literal comment opener in example code cannot hide later prose.
     lines = text.splitlines()
     prose = dict(prose_lines(lines))
@@ -60,7 +74,7 @@ def section(text, anchor, *, include_subsections=False):
              for i, (visible_line, line) in enumerate(zip(visible.split('\n'), lines))]
     headings = []
     for i, line in prose_lines(lines):
-        match = re.match(r'^(#{1,6}) (.+)$', line)
+        match = HEADING.match(line)
         if match:
             headings.append((i, len(match[1]), match[2]))
     matches = [n for n, (_, _, title) in enumerate(headings)
@@ -129,7 +143,7 @@ def missing_quotes(adapter, table):
         except (OSError, ValueError) as error:
             problems.append(f'{location}: {error}')
             continue
-        list_indent = len(number) + 2 if number else 0
+        list_indent = len(number) + 2 if number else None
         instructions = ' '.join(line for _, line in prose_lines(scope.splitlines(), list_indent=list_indent))
         if quote not in ' '.join(instructions.split()):
             problems.append(f'{location}: missing "{quote}"')
@@ -153,13 +167,18 @@ class AdapterStepQuoteTests(unittest.TestCase):
                 self.assertEqual(table_problems(ADAPTER, table, expected), [])
 
     def test_literal_comment_openers_leave_later_headings_visible(self):
-        for example in ('`<!--`', '``a ` <!-- token``', '`one\n<!-- two`'):
+        for example in ('`<!--`', '``a ` <!-- token``', '`one\n<!-- two`', '\n\n    <!--'):
             with self.subTest(example=example):
                 doc = f'Example: {example}.\n## First\nKeep this.\n<!-- hide\n## Hidden\n-->\n## Phase C\nUse a judge.'
                 self.assertIn('Keep this.', section(doc, 'first'))
                 self.assertEqual(section(doc, 'phase-c'), '## Phase C\nUse a judge.')
                 with self.assertRaisesRegex(ValueError, 'found 0'):
                     section(doc, 'hidden')
+
+        for prefix in ('## Example\n    <!--', '1. Example\n\n       <!--'):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(section(prefix + '\n## Phase C\nUse a judge.', 'phase-c'),
+                                 '## Phase C\nUse a judge.')
 
     def test_count_mismatch_names_the_constant_to_update(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -188,7 +207,8 @@ class AdapterStepQuoteTests(unittest.TestCase):
             adapter.write_text('### Overrides\n\n| pstack text or step | Here |\n| --- | --- |\n'
                                '| [Phase C](../../skills/figure-it-out/SKILL.md#phase-c), "Use a judge" | Verify |\n')
             phase = '## Phase C\n### Delegation\n#### Verification\n'
-            for where, valid in [('', True), ('## Phase D\n', False), ('# Appendix\n', False)]:
+            for where, valid in [('', True), ('## Phase D\n', False), ('# Appendix\n', False),
+                                 (' ## Phase D\n', False), ('   ## Phase D\n', False)]:
                 with self.subTest(where=where):
                     skill.write_text(phase + where + 'Use a judge.\n')
                     count, missing = missing_quotes(adapter, 'overrides')
@@ -235,6 +255,8 @@ class AdapterStepQuoteTests(unittest.TestCase):
             self.assertEqual(missing_quotes(adapter, 'overrides'), (2, []))
 
             perf.write_text(f'### Perf issue\n1. Measure locally. <!--\n   {baseline} -->\n2. Continue.\n')
+            self.assertEqual(len(missing_quotes(adapter, 'overrides')[1]), 1)
+            perf.write_text(f'### Perf issue\n1. Measure locally.\n\n    <!-- {baseline} -->\n2. Continue.\n')
             self.assertEqual(len(missing_quotes(adapter, 'overrides')[1]), 1)
 
             for separator in ('***', '- - -', '____', '  ***'):
