@@ -6,9 +6,8 @@ description: Exercise real application journeys, inspect actual screenshots and 
 # Dogfood
 
 Follow the user's goal from entry through actions, visible results and reentry or
-persistent effects. Use available browser/desktop tools and retain reproducible
-evidence. This bundle contains its own QA workflow and driver guidance; no other
-QA skill, particular browser package or service is required.
+persistent effects. Browser checks require agent-browser or the Orca embedded browser.
+Use the bundled driver instructions and retain reproducible evidence.
 
 ## Establish a bounded run
 
@@ -24,12 +23,13 @@ viewport/theme/language. Preserve unknowns. A local checkout or green server doe
 not prove which bundle a browser loaded. Use the user's named session/tool and
 existing permissions. Keep source, index, login and unsaved work intact.
 
-Choose one primary browser by required capabilities and the actual session/version.
-Read only the relevant bundled driver: [host-browser](references/drivers/host-browser.md),
-[agent-browser](references/drivers/agent-browser.md), [agent-desktop](references/drivers/agent-desktop.md)
-or [gstack](references/drivers/gstack.md). Read live schema/help for available
-operations; do not install another QA skill. One operator controls a shared session.
-Verify that supplemental OS input addresses the same window/tab/profile.
+Honor the user's named driver. An explicit request for another browser tool leaves
+the browser checks `blocked`. Otherwise use [Orca](references/drivers/orca.md)
+when `orca worktree current` succeeds in this checkout, and
+[agent-browser](references/drivers/agent-browser.md) outside Orca. Record the
+reason when the selected driver is unavailable. Continue independent checks.
+Do not install or silently substitute a driver. Use one operator per profile. For direct capture on an owned target, follow
+[CDP screenshots and observation gaps](references/cdp-helper.md).
 
 Write run.json and a report outside the inspected source using
 [evidence-and-results.md](references/evidence-and-results.md) and the

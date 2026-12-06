@@ -1,0 +1,16 @@
+{
+  "tool": "functions.view_image",
+  "image": "fallback.png",
+  "sha256": "4e5443694ba94a92a3c0a71e96afcd94e87a94447c7a9da14af871f91ed198b2",
+  "pixels": [
+    4026,
+    2390
+  ],
+  "css_viewport": [
+    2013,
+    1195
+  ],
+  "dpr": 2,
+  "scale": 2.0,
+  "observation": "동일 SHA-256의 원본 PNG를 열람했다. 좌측 청록색 세로선과 Browser capture check 제목 아래 Original QA page - saved result 42 문구가 선명하게 보인다."
+}

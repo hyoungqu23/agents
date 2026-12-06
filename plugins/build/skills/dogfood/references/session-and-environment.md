@@ -12,17 +12,11 @@ When target identity is required for a specific revision, missing proof leaves t
 claim unverified even if other checks are useful. Local source fingerprints exclude
 runtime build directories and do not authenticate a remote served bundle.
 
-Choose a tool by the user's named session, existing login and needed features:
-semantic/physical input, modifier actions, tabs, image delivery, network/console and
-optional recording. Record version (or unavailable), capability, support yes/no/
-unknown and help/schema/docs/runtime basis. Documentation-only support is untested.
-Unsupported network or input features affect relevant checks, not all work.
-
-Bind the actual browser/context/tab/window IDs, profile connection mode and origin.
-A session name does not isolate OS focus or guarantee tab ownership. Recheck bindings
-after tool switching, recording, login or profile changes. Use fresh refs/screens.
-Existing CDP connection, profile-directory launch and profile copy are distinct.
-Do not copy cookies or user profiles unless that execution method was authorized.
+Record the selected Orca or agent-browser version, connection mode, tab identity
+and ownership in run.json. Read the installed CLI help for the action. Verify the
+same tab and origin before input and on resume. A missing capability blocks its
+dependent check. Keep live browser attachment, a profile-directory launch and a
+profile copy distinct. Preserve login data and keep credentials out of evidence.
 
 Preserve borrowed login/unsaved state. If task scope permits, a separately owned QA
 tab in the same profile can avoid moving the user's working tab. A user-named tab

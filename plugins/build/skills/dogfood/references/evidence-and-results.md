@@ -41,6 +41,21 @@ python3 -B "${skill_dir:?set skill_dir to the active skill directory}/scripts/do
 python3 -B "${skill_dir:?set skill_dir to the active skill directory}/scripts/dogfood_result.py" assess --run /state/run.json --before /state/target-before.json --after /state/target-after.json --output /state/assessment.json
 ```
 
+Record the original binding in `run.json.browser` before the first browser
+capture. Version 2 snapshots bind driver and ownership plus the Orca page ID,
+or the agent-browser session, tab ID, target ID and dedicated endpoint fingerprint.
+For a borrowed agent-browser session include the fingerprint only if already recorded.
+Additional notes about the same tab can change during the run. Start a new run
+with fresh evidence when the binding changes. API-only runs can omit `browser`.
+Version 1 snapshots remain readable; their evidence cannot verify a subsequently
+declared browser binding. The recorder reports `browser_identity_unverified`
+in that case. A version 2 snapshot also reports this gap when a passed or
+failed visual check has no recognized browser binding.
+A recorded agent-browser endpoint fingerprint must be the wrapper's 64-character
+lowercase SHA-256 hex digest. A visual failure with an unverified binding remains
+in the issue record. Only an independently verified failure can establish
+`issues_found` in that run.
+
 Capture before and after execution. `digest` identifies the entire scope snapshot.
 Use `observation_target` for run-level target evidence and `check_targets[check_id]`
 for each completed check and its issues. These bind observations to the actual
@@ -69,7 +84,11 @@ true`, `inspection_trace` (actual image delivery/reading tool trace path in evid
 `dpr`, `scale`, `capture: viewport/full_page/region`, `comparison_scope` (actual area,
 reference version/method/masks/limits). The helper reads PNG/JPEG dimensions only; a
 matching header/inspection record cannot prove correct visual judgment or full
-image decoding. Use the host viewer to open the real image. Other image formats
+image decoding. Copy the original into the run folder, hash it with SHA-256 and open that file
+in an image viewer. Scale is image pixels per CSS pixel across the same captured
+area. Record DPR separately. When the default fails, try the eligible same-tab CDP fallback and open its
+image. If no usable image remains, block that visual check. Continue
+independent requery and cleanup checks. Other image formats
 need an actual disclosed conversion or a blocked metadata check, never a fake image extension.
 
 For persistence add `persistence: {mode: real_api, requery_trace: evidence-path}`.
@@ -100,3 +119,32 @@ Exit 0 = capture/complete; 2 = partial/blocked/invalid; 1 = tool/input/output er
 The recorder fingerprints local regular file bytes/modes and symlink identities;
 .git/node_modules/.next/dist/__pycache__ are excluded runtime directories. Remote
 state and generated bundles need separate observation, not claims from this hash.
+
+## Observing an action
+
+Read console, uncaught errors and requests immediately before input and after
+the expected outcome on the same tab. Match agent-browser request IDs, or Orca
+method + URL + start timestamp. Preserve pending requests across actions. Record
+first-seen and completion/failure intervals separately. Ambiguous matches stay
+unresolved. Attribute a request to an input only with independent evidence,
+such as its unique input value matched to a server record. Compare an idle
+interval for periodic traffic. If A's marked request remains pending before B
+and becomes 503 after B, record cause A and failure observed during B. B's own
+200 and background ticks are separate observations.
+
+For console and errors, verify the previous list remains an intact prefix of
+the new one before counting appended entries. Record tab, channel and interval
+for zero counts. A truncated/reset list, time before attachment, or disconnected
+observer leaves a gap. The request timestamp describes its start. Use HAR timing
+or server observations when a completion time matters.
+
+Only start/stop HAR on a dedicated target owned by this run. From the resulting
+file extract the necessary method, path, status and specific response value;
+hash that excerpt. Missing body leaves the body check unverified. Raw HARs may
+contain cookies, headers, query strings and unrelated responses. Keep them out
+of reports and evidence folders. On success or interruption remove only this
+run's exact raw file. In `data_operations[]` record its path in `created_ids`
+and `cleanup: done` after confirmed removal, `failed` for an observed failure,
+or `pending` while unconfirmed. Borrowed tabs/sessions use list observations
+only. Trace/profiler/heap data do not establish product outcomes. Video requires
+an already available ffmpeg.
