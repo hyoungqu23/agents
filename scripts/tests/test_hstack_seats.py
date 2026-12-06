@@ -44,6 +44,17 @@ elif args[:2] == ['agent', 'installed']:
         sys.exit(1)
     ids = os.environ.get('FAKE_AGENTS', 'claude,codex,antigravity').split(',')
     print(json.dumps({'ok': True, 'result': {'agents': [{'id': i} for i in ids]}}))
+elif args[:2] == ['terminal', 'show']:
+    assert args[args.index('--terminal') + 1] == os.environ['ORCA_TERMINAL_HANDLE']
+    print(json.dumps({'ok': True, 'result': {'terminal': {
+        'worktreePath': os.environ.get('FAKE_COORDINATOR_PATH', os.getcwd())}}}))
+elif args[:2] == ['worktree', 'show']:
+    selector = args[args.index('--worktree') + 1]
+    path = json.loads(os.environ.get('FAKE_ALIASES', '{}')).get(selector)
+    if path is None:
+        print(json.dumps({'ok': False, 'error': {'message': 'no such worktree'}}))
+        sys.exit(1)
+    print(json.dumps({'ok': True, 'result': {'worktree': {'path': path}}}))
 elif args[:2] == ['orchestration', 'worker-start']:
     record = Path(os.environ['FAKE_RECORD'])
     # The launcher must have written the request before calling.
@@ -58,7 +69,11 @@ elif args[:2] == ['orchestration', 'worker-start']:
         print('connection reset')
         sys.exit(1)
     if mode == 'failed':
-        print(json.dumps({'ok': False, 'result': {'state': 'failed', 'stage': 'agent_readiness'}}))
+        print(json.dumps({'ok': False, 'result': {'state': 'failed', 'stage': 'agent_readiness',
+                                                   'dispatchId': 'ctx_9', 'taskId': 'task_9'}}))
+        sys.exit(1)
+    if mode == 'failed_early':
+        print(json.dumps({'ok': False, 'result': {'state': 'failed', 'stage': 'worktree'}}))
         sys.exit(1)
     if mode == 'outcome_unknown':
         print(json.dumps({'ok': False, 'result': {'state': 'outcome_unknown', 'taskId': 'task_1',
@@ -80,9 +95,12 @@ elif args[:2] == ['orchestration', 'worker-start']:
     if mode == 'null':
         print('null')
         sys.exit(1)
-    print(json.dumps({'ok': True, 'result': {'dispatchId': 'ctx_1', 'taskId': 'task_1',
-                                              'runId': args[args.index('--run') + 1] if '--run' in args else 'run_1',
-                                              'state': 'ready', 'terminal': 'term_1'}}))
+    answer = {'dispatchId': 'ctx_1', 'taskId': 'task_1',
+              'runId': args[args.index('--run') + 1] if '--run' in args else 'run_1',
+              'state': 'ready', 'terminal': 'term_1'}
+    if os.environ.get('FAKE_WORKSPACE'):
+        answer['workspace'] = os.environ['FAKE_WORKSPACE']
+    print(json.dumps({'ok': True, 'result': answer}))
 elif args[:2] == ['orchestration', 'request-show']:
     # Orca keeps a receipt only when FAKE_REQUEST says it does.
     shown = {'requestId': args[args.index('--request') + 1], 'method': 'orchestration.workerStart',
@@ -100,6 +118,20 @@ printf 'claude-opus-5-5-high\\tClaude Opus 5.5 (High)\\n'
 '''
 
 
+# Fakes only HEAD. Without a worktree top, a path is compared as itself.
+GIT = '#!/bin/sh\ncase "$*" in *--show-toplevel*) exit 128;; esac\necho abc123\n'
+
+
+def git_repo(path):
+    """A real repository at path with one commit; its HEAD."""
+    subprocess.run(['git', 'init', '-q', str(path)], check=True)
+    subprocess.run(['git', '-C', str(path), '-c', 'user.name=Fixture', '-c',
+                    'user.email=fixture@example.test', 'commit', '--allow-empty',
+                    '-qm', path.name], check=True)
+    return subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'],
+                                   text=True).strip()
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -108,7 +140,7 @@ class Fixture(unittest.TestCase):
         bin_dir = self.root / 'bin'
         bin_dir.mkdir()
         for name, text in (('orca', ORCA), ('agy', AGY), ('codex', '#!/bin/sh\n'),
-                           ('claude', '#!/bin/sh\n'), ('git', '#!/bin/sh\necho abc123\n')):
+                           ('claude', '#!/bin/sh\n'), ('git', GIT)):
             (bin_dir / name).write_text(text)
             (bin_dir / name).chmod(0o755)
         self.home = self.root / 'home'
@@ -150,9 +182,16 @@ class Fixture(unittest.TestCase):
     def start(self, *extra, role='arena runners', index='0', spec=True):
         return self.start_output(*extra, role=role, index=index, spec=spec)[0]
 
+    def cli(self, *args, cwd=None):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=cwd,
+                              capture_output=True, text=True)
+
     def start_output(self, *extra, role='arena runners', index='0', spec=True):
-        """start's exit code and what it printed to stdout."""
-        arguments = ['start', '--role', role, '--task-title', 'Review', '--worktree', 'current',
+        """start's exit code and what it printed to stdout. A panel seat gets a worktree of
+        its own, as the Orca adapter's Panels says; any other seat gets current."""
+        label = {'arena runners': 'candidate', 'interrogate reviewers': 'adversary'}.get(role)
+        worktree = f'path:{self.root}/{label}-{index or 0}' if label else 'current'
+        arguments = ['start', '--role', role, '--task-title', 'Review', '--worktree', worktree,
                      '--record', str(self.record)]
         arguments += ['--index', index] if index is not None else []
         arguments += ['--spec-file', str(self.spec)] if spec else []
@@ -165,7 +204,7 @@ class Fixture(unittest.TestCase):
 
 class SeatsFileTests(Fixture):
     def test_unused_invalid_panel_does_not_block_another_role(self):
-        self.write_seats('interrogate reviewers: codex\n')
+        self.write_seats('interrogate reviewers: codex\nbug-fix: codex\n')
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(seats.main(['validate', '--offline']), 1)
             self.assertEqual(seats.main(['seats', '--role', 'bug-fix']), 0)
@@ -332,6 +371,271 @@ class StartTests(Fixture):
         self.assertEqual(call[call.index('--model') + 1:call.index('--model') + 4:2],
                          ['claude-fable-5-2', 'high'])
         self.assertEqual(call[call.index('--agent') + 1], 'claude')
+
+    def test_non_panel_claude_seats_use_agent_without_a_worker_start(self):
+        for role in ('feature, refactoring', 'bug-fix', 'swarm workers'):
+            with self.subTest(role=role):
+                self.assertEqual(self.start_output(role=role),
+                                 (2, 'HSTACK_START status=refused exit=2 request=none\n'))
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.starts(), [])
+
+    def test_panel_paths_belong_to_role_and_index_across_retry_and_fallback(self):
+        shared = self.home / 'candidate-c'
+        shared.mkdir()
+        alias = self.home / 'link'
+        alias.symlink_to(shared, target_is_directory=True)
+        os.environ['FAKE_START'] = 'failed'
+        self.assertEqual(self.start('--worktree', 'path:~/candidate-c', index='2'), 1)
+        os.environ['FAKE_START'] = 'ready'
+        [failed] = json.loads(self.record.read_text())['seats']
+        retry = ('--task', failed['task_id'], '--retry-of', failed['dispatch_id'],
+                 '--worktree', f'path:{alias}/.')
+        self.assertEqual(self.start(*retry, '--fallback', index='2', spec=False), 0)
+        before = self.record.read_bytes()
+        for role, index in [('arena runners', '0'), ('interrogate reviewers', '2')]:
+            with self.subTest(role=role, index=index):
+                self.assertEqual(self.start_output(*retry, role=role, index=index, spec=False),
+                                 (2, 'HSTACK_START status=refused exit=2 request=none\n'))
+        self.assertEqual(self.record.read_bytes(), before)
+        self.assertEqual(len(self.starts()), 2)
+        self.assertEqual(self.start('--worktree', f'path:{self.home}/candidate-b', index='1'), 0)
+        another = self.root / 'another.json'
+        os.environ['FAKE_RECORD'] = str(another)
+        self.assertEqual(self.start('--record', str(another), '--worktree', f'path:{shared}',
+                                    index='1'), 0)
+
+    def test_legacy_path_selectors_still_reserve_the_directory(self):
+        (self.root / 'bin/git').unlink()
+        coordinator = self.root / 'coordinator'
+        coordinator.mkdir()
+        relative, linked, spelled = (self.root / name for name in
+                                     ('adversary-a', 'adversary-b', 'adversary-c'))
+        nested = self.root / 'adversary-d'
+        for folder in (relative, linked, spelled):
+            folder.mkdir()
+        git_repo(nested)
+        (nested / 'src').mkdir()
+        (self.root / 'link-b').symlink_to(linked, target_is_directory=True)
+        # Prior versions kept the exact selector Orca was given, relative to the coordinator.
+        selectors = ['path:../adversary-a', f'path:{self.root}/link-b',
+                     f'path:{self.root}/./adversary-c/', f'path:{nested}/src']
+        old = {'run_id': 'run_1', 'base_commit': 'old-head', 'seats': [
+            {'role': 'interrogate reviewers', 'index': index, 'request_id': f'old-{index}',
+             'status': 'started', 'worktree': selector} for index, selector in enumerate(selectors)]}
+        self.record.write_text(json.dumps(old))
+        before = self.record.read_bytes()
+        for folder in (relative, linked, spelled, nested):
+            with self.subTest(folder=folder.name):
+                started = self.cli('start', '--role', 'arena runners', '--index', '1',
+                                   '--record', str(self.record), '--spec-file', str(self.spec),
+                                   '--worktree', f'path:{folder}', cwd=coordinator)
+                self.assertEqual(started.returncode, 2, started.stderr)
+                self.assertIn('already uses in this record', started.stderr)
+        self.assertEqual(self.starts(), [])
+        self.assertEqual(self.record.read_bytes(), before)
+
+    def test_panel_seats_take_only_selectors_start_can_check(self):
+        for role, worktree in [('interrogate reviewers', 'current'),
+                               ('interrogate reviewers', 'new-child'),
+                               ('interrogate reviewers', 'name:login-adversary-b'),
+                               ('arena runners', 'current'),
+                               ('arena runners', 'new-child'),
+                               ('arena runners', 'branch:candidate-b'),
+                               ('arena runners', 'path'),
+                               ('arena runners', 'active')]:
+            with self.subTest(role=role, worktree=worktree):
+                self.assertEqual(self.start_output('--worktree', worktree, role=role, index='1'),
+                                 (2, 'HSTACK_START status=refused exit=2 request=none\n'))
+        self.assertEqual(self.starts(), [])
+        self.assertFalse(self.record.exists())
+
+    def test_two_arena_seats_cannot_share_your_checkout_through_current(self):
+        for index in ('0', '1'):
+            with self.subTest(index=index):
+                self.assertEqual(self.start('--worktree', 'current', index=index), 2)
+        self.assertEqual(self.starts(), [])
+        self.assertFalse(self.record.exists())
+
+    def test_race_arms_start_on_current_and_new_child(self):
+        self.assertEqual(self.start('--race', '--worktree', 'current', index='0'), 0)
+        self.assertEqual(self.start('--race', '--worktree', 'current', index='1'), 0)
+        self.assertEqual(self.start('--race', '--worktree', 'new-child', '--name', 'race-c',
+                                    index='2'), 0)
+        entries = json.loads(self.record.read_text())['seats']
+        self.assertEqual([(entry['index'], entry['worktree'], entry['race']) for entry in entries],
+                         [(0, 'current', True), (1, 'current', True), (2, 'new-child', True)])
+        # --race is for arena runners only, and a race arm names no other existing worktree.
+        for role, worktree in [('interrogate reviewers', 'current'),
+                               ('arena cross-judge pool', 'current'),
+                               ('arena runners', 'branch:candidate-b')]:
+            with self.subTest(role=role, worktree=worktree):
+                self.assertEqual(self.start('--race', '--worktree', worktree, role=role,
+                                            index='1'), 2)
+        self.assertEqual(len(self.starts()), 3)
+
+    def test_race_arms_and_panel_seats_do_not_share_a_worktree(self):
+        first, second, third = (self.root / name for name in ('wt-a', 'wt-b', 'wt-c'))
+        for folder in (first, second, third):
+            folder.mkdir()
+        # A race arm first, then panel seats, the same role and index included.
+        self.assertEqual(self.start('--race', '--worktree', f'path:{first}', index='0'), 0)
+        for index in ('1', '0'):
+            with self.subTest(index=index):
+                self.assertEqual(self.start('--worktree', f'path:{first}', index=index), 2)
+        # A panel seat first, then a race arm.
+        self.assertEqual(self.start('--worktree', f'path:{second}', role='interrogate reviewers',
+                                    index='0'), 0)
+        self.assertEqual(self.start('--race', '--worktree', f'path:{second}', index='1'), 2)
+        # Race arms may share a worktree with each other.
+        self.assertEqual(self.start('--race', '--worktree', f'path:{third}', index='1'), 0)
+        self.assertEqual(self.start('--race', '--worktree', f'path:{third}', index='2'), 0)
+        self.assertEqual(len(self.starts()), 4)
+
+    def test_legacy_arena_arm_cannot_lend_its_child_to_the_same_panel_index(self):
+        child = self.root / 'race-a'
+        child.mkdir()
+        workspace = f'repo::{child}'
+        os.environ.update(FAKE_WORKSPACE=workspace, FAKE_REQUEST='completed',
+                          FAKE_RECEIPT=json.dumps({'state': 'ready', 'runId': 'run_1', 'effects': [
+                              {'kind': 'worktree', 'id': workspace}]}))
+        self.assertEqual(self.start('--race', '--worktree', 'new-child', '--name', child.name), 0)
+        old = json.loads(self.record.read_text())
+        for key in ('race', 'worktree_root', 'worktree_head'):
+            old['seats'][0].pop(key, None)
+        self.record.write_text(json.dumps(old))
+        self.assertEqual(self.start('--worktree', f'path:{child}'), 2)
+        self.assertEqual(json.loads(self.record.read_text()), old)
+        self.assertEqual(len(self.starts()), 1)
+        other = self.root / 'panel-a'
+        other.mkdir()
+        self.assertEqual(self.start('--worktree', f'path:{other}'), 0)
+
+    def test_existing_selector_uses_the_same_worktree_reservation_as_a_path(self):
+        self.write_seats('bug-fix: codex\n')
+        panel_path, other = self.root / 'candidate-a', self.root / 'ordinary'
+        panel_path.mkdir()
+        other.mkdir()
+        os.environ['FAKE_ALIASES'] = json.dumps({
+            'name:review': str(panel_path), 'branch:review': str(panel_path), 'active': str(other)})
+        self.assertEqual(self.start('--worktree', f'path:{panel_path}'), 0)
+        for selector in ('name:review', 'branch:review', 'name:missing'):
+            with self.subTest(selector=selector):
+                self.assertEqual(self.start('--worktree', selector, role='bug-fix', index=None), 2)
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(self.start('--worktree', 'active', role='bug-fix', index=None), 0)
+        last = self.starts()[-1]
+        self.assertEqual(last[last.index('--worktree') + 1], f'path:{other.resolve()}')
+        self.assertEqual(self.start('--worktree', f'path:{other}', index='1'), 2)
+        self.assertEqual(len(self.starts()), 2)
+
+    def test_panel_seat_cannot_start_in_the_checkout_start_runs_in(self):
+        (self.root / 'bin/git').unlink()
+        coordinator = self.root / 'coordinator'
+        git_repo(coordinator)
+        (coordinator / 'adversary-a').mkdir()
+        start = ('start', '--record', str(self.record), '--spec-file', str(self.spec))
+        for role, selector in [('interrogate reviewers', 'path:.'),
+                               ('interrogate reviewers', 'path:./adversary-a'),
+                               ('arena runners', f'path:{coordinator}')]:
+            with self.subTest(role=role, selector=selector):
+                started = self.cli(*start, '--role', role, '--index', '1', '--worktree', selector,
+                                   cwd=coordinator)
+                self.assertEqual(started.returncode, 2, started.stderr)
+                self.assertIn('the checkout start runs in', started.stderr)
+        self.assertEqual(self.starts(), [])
+        self.assertFalse(self.record.exists())
+        # Outside a panel, path: may name your checkout, as current does.
+        self.write_seats('bug-fix: codex\n')
+        started = self.cli(*start, '--role', 'bug-fix', '--worktree', 'path:.', cwd=coordinator)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        # So may a race arm, which is not a panel seat.
+        started = self.cli(*start, '--role', 'arena runners', '--index', '1', '--race',
+                           '--worktree', 'path:.', cwd=coordinator)
+        self.assertEqual(started.returncode, 0, started.stderr)
+
+    def test_current_uses_the_coordinator_terminal_after_changing_checkout(self):
+        (self.root / 'bin/git').unlink()
+        coordinator, elsewhere = self.root / 'coordinator', self.root / 'elsewhere'
+        coordinator_head = git_repo(coordinator)
+        git_repo(elsewhere)
+        os.environ['FAKE_COORDINATOR_PATH'] = str(coordinator)
+        os.environ['FAKE_WORKSPACE'] = f'repo::{coordinator}'
+        self.write_seats('bug-fix: codex\n')
+        common = ('--spec-file', str(self.spec), '--record', str(self.record))
+        panel = ('start', '--role', 'interrogate reviewers', '--index', '0', '--worktree', f'path:{coordinator}')
+        # Even the first seat, before any reservation exists, must avoid the coordinator.
+        self.assertEqual(self.cli(*panel, *common, cwd=elsewhere).returncode, 2)
+        started = self.cli('start', '--role', 'bug-fix', '--worktree', 'current', *common, cwd=elsewhere)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        record = json.loads(self.record.read_text())
+        self.assertEqual(record['base_commit'], coordinator_head)
+        entry, = record['seats']
+        self.assertEqual((entry['worktree_root'], entry['worktree_head']),
+                         (str(coordinator.resolve()), coordinator_head))
+        self.assertEqual(self.cli(*panel, *common, cwd=elsewhere).returncode, 2)
+        self.assertEqual(len(self.starts()), 1)
+
+    def test_panel_worktrees_are_compared_by_their_git_top(self):
+        (self.root / 'bin/git').unlink()
+        first, second = self.root / 'adversary-a', self.root / 'adversary-b'
+        for top in (first, second):
+            git_repo(top)
+            (top / 'src').mkdir()
+        # A subfolder first and then the top, or the top first and then a subfolder.
+        self.assertEqual(self.start('--worktree', f'path:{first}/src',
+                                    role='interrogate reviewers', index='0'), 0)
+        self.assertEqual(self.start('--worktree', f'path:{second}', index='0'), 0)
+        for role in ('interrogate reviewers', 'arena runners'):
+            for worktree in (f'path:{first}', f'path:{second}/src'):
+                with self.subTest(role=role, worktree=worktree):
+                    self.assertEqual(self.start('--worktree', worktree, role=role, index='1'), 2)
+        self.assertEqual(len(self.starts()), 2)
+
+    def test_seats_outside_a_panel_cannot_share_a_panel_worktree(self):
+        self.write_seats('swarm workers: codex\nbug-fix: codex\n')
+        first, second, third = (self.root / name for name in ('wt-a', 'wt-b', 'wt-c'))
+        for folder in (first, second, third):
+            folder.mkdir()
+        self.assertEqual(self.start('--worktree', f'path:{first}', role='swarm workers',
+                                    index=None), 0)
+        self.assertEqual(self.start('--worktree', f'path:{first}', role='interrogate reviewers',
+                                    index='1'), 2)
+        self.assertEqual(self.start('--worktree', f'path:{second}', role='interrogate reviewers',
+                                    index='1'), 0)
+        self.assertEqual(self.start('--worktree', f'path:{second}', role='bug-fix', index=None), 2)
+        # Seats outside a panel may share a worktree, as a swarm follow-up does.
+        self.assertEqual(self.start('--worktree', f'path:{third}', role='swarm workers',
+                                    index=None), 0)
+        self.assertEqual(self.start('--worktree', f'path:{third}', role='bug-fix', index=None), 0)
+        self.assertEqual(len(self.starts()), 4)
+
+    def test_concurrent_panel_starts_launch_only_one_worker_per_directory(self):
+        shared = self.home / 'adversary'
+        shared.mkdir()
+        gate = threading.Barrier(2)
+        preflight = seats.preflight
+        alias = self.root / 'same-record.json'
+        alias.symlink_to(self.record)
+
+        def checked(*args):
+            problems = preflight(*args)
+            gate.wait(timeout=10)
+            return problems
+
+        def launch(index):
+            return seats.main(['start', '--role', 'interrogate reviewers', '--index', str(index),
+                               '--record', str((self.record, alias)[index]), '--run', 'run_1',
+                               '--worktree', f'path:{shared}', '--spec-file', str(self.spec)])
+
+        with unittest.mock.patch.object(seats, 'preflight', checked), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(launch, (0, 1))), [0, 2])
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(len(json.loads(self.record.read_text())['seats']), 1)
+        self.assertEqual(len(list(self.root.glob('record.*.spec.md'))), 1)
+        self.assertTrue(alias.is_symlink())
 
     def test_agy_seat_gets_the_instructions_inline_and_no_effort(self):
         self.assertEqual(self.start('--instructions', str(self.instructions), index='2'), 0)
@@ -503,7 +807,7 @@ class StartTests(Fixture):
         def launch(run):
             return seats.main(['start', '--role', 'arena runners', '--index', '1',
                                '--record', str(self.record), '--spec-file', str(self.spec),
-                               '--worktree', 'current'] + (['--run', run] if run else []))
+                               '--worktree', f'path:{self.root}/candidate-1'] + (['--run', run] if run else []))
 
         for runs, expected in [(('run_a', 'run_b'), [0, 2]), (('run_a', 'run_a'), [0, 0]),
                                ((None, None), [0, 0])]:
@@ -599,6 +903,25 @@ class UnknownStartTests(Fixture):
         # Another seat of the Run still starts.
         self.assertEqual(self.start(index='2'), 0)
         self.assertEqual(len(self.starts()), 3)
+
+    def test_unknown_panel_seat_only_blocks_recovery_of_its_own_seat(self):
+        request = self.lose_seat_one()
+        self.assertEqual(self.start('--race', '--worktree', 'current', index='1'), 0)
+        self.assertEqual(len(self.starts()), 3)
+        code, output = self.start_output(index='1')
+        self.assertEqual(code, 2)
+        self.assertIn(f'request={request}', output)
+        self.assertEqual(len(self.starts()), 3)
+
+    def test_unknown_legacy_arena_seat_without_a_race_flag_still_needs_recovery(self):
+        request = self.lose_seat_one()
+        record = json.loads(self.record.read_text())
+        del record['seats'][1]['race']
+        self.record.write_text(json.dumps(record))
+        code, output = self.start_output('--race', '--worktree', 'current', index='1')
+        self.assertEqual(code, 2)
+        self.assertIn(f'request={request}', output)
+        self.assertEqual(len(self.starts()), 2)
 
     def test_unknown_fallback_gets_no_second_fallback(self):
         retry = ('--fallback', '--task', 'task_9', '--retry-of', 'ctx_9')
@@ -876,7 +1199,7 @@ class AfterTheAnswerTests(Fixture):
             "    record.write_text('{\"seats\": [ edited by hand')\n"))
         result = subprocess.run([sys.executable, str(SCRIPT), 'start', '--role', 'arena runners',
                                  '--index', '1', '--spec-file', str(self.spec),
-                                 '--record', str(self.record), '--worktree', 'current'],
+                                 '--record', str(self.record), '--worktree', f'path:{self.root}/candidate-1'],
                                 capture_output=True, text=True,
                                 env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
         [call] = self.starts()
@@ -894,7 +1217,7 @@ class AfterTheAnswerTests(Fixture):
         with contextlib.redirect_stdout(Closed()), contextlib.redirect_stderr(io.StringIO()):
             code = seats.main(['start', '--role', 'arena runners', '--index', '1',
                                '--spec-file', str(self.spec), '--record', str(self.record),
-                               '--worktree', 'current'])
+                               '--worktree', f'path:{self.root}/candidate-1'])
         self.assertEqual(code, 3)
         [entry] = json.loads(self.record.read_text())['seats']
         self.assertEqual(entry['status'], 'started')
@@ -905,7 +1228,7 @@ class AfterTheAnswerTests(Fixture):
         with open(readonly, 'rb') as stdout:
             result = subprocess.run([sys.executable, str(SCRIPT), 'start', '--role', 'arena runners',
                                      '--index', '1', '--spec-file', str(self.spec),
-                                     '--record', str(self.record), '--worktree', 'current'],
+                                     '--record', str(self.record), '--worktree', f'path:{self.root}/candidate-1'],
                                     stdout=stdout, stderr=subprocess.PIPE, text=True,
                                     env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
         self.assertEqual(result.returncode, 3, result.stderr)
@@ -915,7 +1238,8 @@ class AfterTheAnswerTests(Fixture):
     def test_closed_stdout_keeps_the_outcome(self):
         command = ' '.join(f"'{word}'" for word in (
             sys.executable, str(SCRIPT), 'start', '--role', 'arena runners', '--index', '1',
-            '--spec-file', str(self.spec), '--record', str(self.record), '--worktree', 'current'))
+            '--spec-file', str(self.spec), '--record', str(self.record), '--worktree',
+            f'path:{self.root}/candidate-1'))
         result = subprocess.run(['sh', '-c', command + ' 1>&-'], capture_output=True, text=True,
                                 env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -945,6 +1269,170 @@ class AfterTheAnswerTests(Fixture):
         self.assertEqual((stop.exception.code, output.getvalue()),
                          (2, 'HSTACK_START status=refused exit=2 request=none\n'))
 
+
+
+class FinishTests(Fixture):
+    def finish(self, *args, dispatch='ctx_1'):
+        return self.cli('finish', '--record', str(self.record), '--dispatch', dispatch, *args)
+
+    def test_path_start_and_finish_record_the_worker_head_and_result(self):
+        (self.root / 'bin/git').unlink()
+        coordinator = self.root / 'coordinator'
+        worker = self.root / 'candidate-b'
+        run_head, seat_head = git_repo(coordinator), git_repo(worker)
+        self.assertNotEqual(run_head, seat_head)
+        os.environ['GIT_DIR'] = str(coordinator / '.git')
+        (coordinator / 'link').symlink_to(worker, target_is_directory=True)
+        started = self.cli('start', '--role', 'arena runners', '--index', '1',
+                           '--record', str(self.record), '--spec-file', str(self.spec),
+                           '--worktree', 'path:./link', cwd=coordinator)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        [call] = self.starts()
+        self.assertEqual(call[call.index('--worktree') + 1], f'path:{worker.resolve()}')
+        usage = {'input_tokens': 1800, 'output_tokens': 320, 'cost_usd': 0.03}
+        completed = self.finish('--accepted', '1', '--rejected', '2', '--reason', 'One verified',
+                                '--usage', json.dumps(usage))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        data = json.loads(self.record.read_text())
+        [entry] = data['seats']
+        self.assertEqual((data['base_commit'], entry['worktree_head']), (run_head, seat_head))
+        self.assertEqual(entry['status'], 'started')
+        self.assertEqual(entry['outcome'], {'accepted': 1, 'rejected': 2, 'reason': 'One verified'})
+        self.assertEqual(entry['usage'], usage)
+        self.assertEqual(datetime.datetime.fromisoformat(entry['finished']).utcoffset(),
+                         datetime.timedelta(0))
+
+    def test_finish_legacy_retry_and_pending_decision(self):
+        first = {'request_id': 'old', 'task_id': 'task_1', 'dispatch_id': 'ctx_0',
+                 'status': 'failed'}
+        retry = {'request_id': 'retry', 'task_id': 'task_1', 'dispatch_id': 'ctx_1',
+                 'retry_of': 'ctx_0', 'status': 'started'}
+        self.record.write_text(json.dumps({'run_id': 'run_1', 'base_commit': 'old',
+                                           'seats': [first, retry]}))
+        self.assertEqual(self.finish('--reason', 'Awaiting judge').returncode, 0)
+        data = json.loads(self.record.read_text())
+        entry = data['seats'][1]
+        self.assertIsNone(entry['usage'])
+        self.assertEqual(entry['outcome'], {'accepted': None, 'rejected': None,
+                                            'reason': 'Awaiting judge'})
+        # A later pick must keep the time the candidate finished.
+        entry['finished'] = '2026-01-01T02:03:04+00:00'
+        self.record.write_text(json.dumps(data))
+        decided = ('--accepted', '1', '--rejected', '0', '--reason', 'Candidate selected')
+        self.assertEqual(self.finish(*decided, '--usage', '{"output_tokens":32}').returncode, 0)
+        before = self.record.read_bytes()
+        self.assertEqual(self.finish(*decided).returncode, 0)
+        self.assertEqual(self.record.read_bytes(), before)
+        saved = json.loads(before)
+        self.assertEqual(saved['seats'][0], first)
+        self.assertEqual(saved['seats'][1], {**retry, 'finished': entry['finished'],
+                         'outcome': {'accepted': 1, 'rejected': 0, 'reason': 'Candidate selected'},
+                         'usage': {'output_tokens': 32}})
+        self.assertEqual(saved['base_commit'], 'old')
+        self.assertEqual(self.finish('--reason', 'Awaiting judge').returncode, 2)
+        self.assertEqual(self.record.read_bytes(), before)
+        self.assertEqual(self.calls.read_text(), '')
+
+    def test_finish_rejects_missing_dispatch_and_invalid_counts_or_usage(self):
+        self.assertEqual(self.finish('--reason', 'Missing').returncode, 2)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.start(index='1'), 0)
+        before = self.record.read_bytes()
+        for extra in [('--accepted', '1'), ('--accepted', '-1', '--rejected', '0'),
+                      ('--usage', 'not-json'), ('--usage', '[]'), ('--usage', '{"cost_usd":NaN}'),
+                      ('--usage', '{"input_tokens":"1800"}'), ('--usage', '{"output_tokens":-1}'),
+                      ('--usage', '{"output_tokens":true}'), ('--usage', '{"input_tokens":0.5}'),
+                      ('--usage', '{"cost_usd":-1}'), ('--usage', '{"cost_usd":false}'),
+                      ('--dispatch', 'missing')]:
+            with self.subTest(extra=extra):
+                self.assertEqual(self.finish('--reason', 'Decision', *extra).returncode, 2)
+                self.assertEqual(self.record.read_bytes(), before)
+
+    def test_finish_by_request_requires_failure_before_dispatch(self):
+        for status, dispatch in [('unknown', None), ('starting', None), ('started', 'ctx_1'),
+                                 ('failed', 'ctx_1')]:
+            with self.subTest(status=status, dispatch=dispatch):
+                self.record.parent.mkdir(parents=True, exist_ok=True)
+                self.record.write_text(json.dumps({'seats': [{'request_id': 'req-1', 'status': status,
+                                                              'dispatch_id': dispatch}]}))
+                before = self.record.read_bytes()
+                result = self.cli('finish', '--record', str(self.record), '--request', 'req-1',
+                                  '--accepted', '0', '--rejected', '0', '--reason', 'Dropout')
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(self.record.read_bytes(), before)
+
+    def test_finish_names_a_start_without_a_dispatch_by_its_request(self):
+        os.environ['FAKE_START'] = 'failed_early'
+        code, output = self.start_output(index='1')
+        self.assertEqual(code, 1)
+        request = output.splitlines()[-1].rpartition('request=')[2]
+        [entry] = json.loads(self.record.read_text())['seats']
+        self.assertEqual((entry['request_id'], entry['dispatch_id']), (request, None))
+        before = self.record.read_bytes()
+        for named in [('--request', 'missing'), ('--request', ''),
+                      ('--request', request, '--dispatch', 'ctx_1'), ()]:
+            with self.subTest(named=named):
+                refused = self.cli('finish', '--record', str(self.record), *named,
+                                   '--accepted', '0', '--rejected', '0', '--reason', 'Dropout')
+                self.assertEqual(refused.returncode, 2, refused.stderr)
+                self.assertEqual(self.record.read_bytes(), before)
+        done = self.cli('finish', '--record', str(self.record), '--request', request,
+                        '--accepted', '0', '--rejected', '0', '--reason', 'Dropout: no worktree')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        [entry] = json.loads(self.record.read_text())['seats']
+        self.assertEqual((entry['outcome'], entry['usage']),
+                         ({'accepted': 0, 'rejected': 0, 'reason': 'Dropout: no worktree'}, None))
+        self.assertEqual(datetime.datetime.fromisoformat(entry['finished']).utcoffset(),
+                         datetime.timedelta(0))
+
+    def test_assigned_race_worktree_is_exclusive_after_a_direct_or_recovered_start(self):
+        (self.root / 'bin/git').unlink()
+        for mode in ('ready', 'garbled', 'later'):
+            with self.subTest(mode=mode):
+                self.record = self.root / f'{mode}.json'
+                os.environ['FAKE_RECORD'] = str(self.record)
+                child = self.root / f'candidate-{mode}'
+                head = git_repo(child)
+                subprocess.run(['git', '-C', str(child), '-c', 'user.name=Worker', '-c',
+                                'user.email=worker@example.test', 'commit', '--allow-empty',
+                                '-qm', 'worker already committed'], check=True)
+                workspace = f'repo::{child}'
+                receipt = {'state': 'ready', 'runId': 'run_1', 'effects': [
+                    {'kind': 'terminal', 'id': 'term_1'}, {'kind': 'worktree', 'id': workspace}]}
+                os.environ.update(FAKE_START='ready' if mode == 'ready' else 'garbled',
+                                  FAKE_REQUEST='absent' if mode == 'later' else 'completed',
+                                  FAKE_WORKSPACE=workspace, FAKE_RECEIPT=json.dumps(receipt))
+                args = ('--race', '--worktree', 'new-child', '--name', child.name, '--base-branch', head)
+                if mode == 'later':
+                    self.assertEqual(self.start(*args), 3)
+                    os.environ['FAKE_REQUEST'] = 'completed'
+                    self.assertEqual(self.start(*args), 2)
+                else:
+                    self.assertEqual(self.start(*args), 0)
+                [entry] = json.loads(self.record.read_text())['seats']
+                self.assertEqual((entry['worktree_head'], entry['worktree_root']), (head, str(child.resolve())))
+                before = len(self.starts())
+                self.assertEqual(self.start('--worktree', f'path:{child}', index='1'), 2)
+                self.assertEqual(len(self.starts()), before)
+
+    def test_current_and_new_child_starts_record_the_worker_head(self):
+        (self.root / 'bin/git').unlink()
+        coordinator, child = self.root / 'coordinator', self.root / 'candidate-b'
+        run_head = git_repo(coordinator)
+        git_repo(child)
+        self.write_seats('bug-fix: codex\n')
+        start = ('start', '--role', 'bug-fix', '--record', str(self.record),
+                 '--spec-file', str(self.spec))
+        for worktree, workspace in [(('current',), None),
+                                    (('new-child', '--name', 'fix-b'), f'id:repo_1::{child}'),
+                                    (('new-child', '--name', 'fix-c'), None)]:
+            os.environ.pop('FAKE_WORKSPACE', None)
+            if workspace:
+                os.environ['FAKE_WORKSPACE'] = workspace
+            started = self.cli(*start, '--worktree', *worktree, cwd=coordinator)
+            self.assertEqual(started.returncode, 0, started.stderr)
+        heads = [entry['worktree_head'] for entry in json.loads(self.record.read_text())['seats']]
+        self.assertEqual(heads, [run_head, None, None])
 
 
 class CommandLineTests(unittest.TestCase):
