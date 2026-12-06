@@ -976,7 +976,7 @@ class SyncPullRequestTests(ImportFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         body = (self.repo / 'pr.md').read_text()
         self.assertIn('new-skill · 결정 필요', body)
-        self.assertIn('`skills/new-skill/notes.md`', body)
+        self.assertEqual(body.count('`skills/new-skill/notes.md`'), 1)
         self.assertIn('UPSTREAM-README.md:1', body)
         self.assertIn('docs/guide.md:1', body)
         lock = import_upstream.read_lock(self.plugin)
@@ -1010,6 +1010,98 @@ class SyncPullRequestTests(ImportFixture):
         self.write(self.plugin / 'UPSTREAM-README.md', 'Use the installed commands.\n')
         import_upstream.mark_patched(self.plugin, 'UPSTREAM-README.md')
         self.assertEqual(self.problems(), [])
+
+    def test_skill_links_and_command_namespaces(self):
+        self.write(self.pack / 'skills/fix/SKILL.md', '# Fix\n')
+        self.write(self.pack / 'skills/fix/guide notes.md', '# A guide\n')
+        self.write(self.pack / 'docs/start.md',
+                   '[Notes](../skills/fix/guide%20notes.md?raw=1#usage)\n'
+                   '[Folder](../skills/fix/)\n'
+                   '[Sibling](../skills/fix-other/SKILL.md)\n'
+                   '[Outside](https://example.com/skills/fix/guide.md)\n')
+        self.write(self.plugin / 'README.md', '/build:fix\n/demo:fix\n/original:fix\n/fix\n')
+        self.commit('add a skill with a guide')
+        lock = import_upstream.read_lock(self.plugin)
+        lock['command_namespaces'] = ['demo', 'original']
+        lock['include'] = ['docs/start.md']
+        import_upstream.write_lock(self.plugin, lock)
+        self.assertEqual(self.pr_cli().returncode, 0)
+        body = (self.repo / 'pr.md').read_text()
+        references = next(line for line in body.splitlines() if line.startswith('- 참조 위치'))
+        for where in ('docs/start.md:1', 'docs/start.md:2', 'README.md:2', 'README.md:3', 'README.md:4'):
+            self.assertIn(where, references)
+        for where in ('README.md:1', 'docs/start.md:3', 'docs/start.md:4'):
+            self.assertNotIn(where, references)
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append('skills/fix/')
+        import_upstream.write_lock(self.plugin, lock)
+        import_upstream.sync(self.plugin, self.source)
+        problems = self.problems()
+        self.assertEqual(len(problems), 5, problems)
+        self.write(self.plugin / 'README.md', '/build:fix\n')
+        self.write(self.plugin / 'docs/start.md', '[Outside](https://example.com/skills/fix/a.md)\n')
+        import_upstream.mark_patched(self.plugin, 'docs/start.md')
+        self.assertEqual(self.problems(), [])
+
+    def test_large_skill_has_one_pinned_folder_link_and_preserves_special_files(self):
+        for i in range(498):
+            self.write(self.pack / f'skills/large/examples/long-example-file-{i:03}.md', 'Notes\n')
+        self.write(self.pack / 'skills/large/SKILL.md', '# Large\n')
+        tool = self.pack / 'skills/large/check.sh'
+        self.write(tool, 'exit 0\n')
+        tool.chmod(0o755)
+        (self.pack / 'skills/large/shortcut').symlink_to('SKILL.md')
+        self.write(self.pack / 'separate.md', 'Other change.\n')
+        self.commit('new large skill')
+        self.assertEqual(self.pr_cli().returncode, 0)
+        body = (self.repo / 'pr.md').read_text()
+        commit = import_upstream.checked_out_commit(self.source)
+        self.assertIn(f'/tree/{commit}/vendor/pack/skills/large', body)
+        self.assertNotIn('long-example-file-000.md', body)
+        self.assertEqual(body.count('\x60skills/large/check.sh\x60'), 1)
+        self.assertEqual(body.count('\x60skills/large/shortcut\x60'), 1)
+        self.assertIn('새 심볼릭 링크', body)
+        self.assertIn('- \x60separate.md\x60', body)
+        self.assertLessEqual(len(body), 65536)
+
+    def test_raw_workflow_report_can_be_requested_before_appending_checks(self):
+        self.write(self.pack / 'file.md', 'For the PR.\n')
+        self.commit('a change for the workflow')
+        report = self.repo / 'full-report.md'
+        result = self.run_cli('sync_upstream_pr.py', '--date', '2026-02-03', '--report-file', str(report))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('- `file.md`', report.read_text())
+
+    def test_final_workflow_body_counts_checks_and_preserves_the_full_report(self):
+        step = workflow_step('Prepare the final PR body')
+        report = self.repo / 'full-report.md'
+        output = self.repo / 'step-output'
+        env = dict(os.environ, RUNNER_TEMP=str(self.repo), PLUGIN=str(self.plugin),
+                   GITHUB_SERVER_URL='https://github.com', GITHUB_REPOSITORY='owner/repo',
+                   GITHUB_RUN_ID='123', GITHUB_OUTPUT=str(output))
+        for size in (65536, 65537, 100000):
+            with self.subTest(size=size):
+                header = '## Summary\n### 검사 결과\n'
+                source = header + '진' * (size - len(header))
+                report.write_text(source)
+                output.write_text('')
+                step_run = subprocess.run(['bash', '-eo', 'pipefail', '-c', step], cwd=self.repo, env=env,
+                                          capture_output=True, text=True)
+                self.assertEqual(step_run.returncode, 0, step_run.stderr)
+                body = (self.repo / 'body.md').read_text()
+                self.assertLessEqual(len(body), 65536)
+                self.assertEqual(report.read_text(), source)
+                if size == 65536:
+                    self.assertEqual(body, source)
+                    self.assertIn('oversized=false', output.read_text())
+                else:
+                    self.assertIn('oversized=true', output.read_text())
+                    self.assertIn('/actions/runs/123', body)
+                    self.assertIn(f'/tree/{self.first}/vendor/pack', body)
+        local_body = self.repo / 'manual.md'
+        sync_upstream_pr.write_pr_body(local_body, source, import_upstream.read_lock(self.plugin))
+        self.assertLessEqual(len(local_body.read_text()), 65536)
+        self.assertEqual((self.repo / 'manual.md.full.md').read_text(), source)
 
     def test_excluded_principle_references_in_imported_and_local_help(self):
         skill = 'skills/principle-recheck/SKILL.md'
@@ -1445,8 +1537,8 @@ class SyncPullRequestTests(ImportFixture):
         self.assertIsNone(check_release_notes.check_notes('0.1.10', notes))
 
         self.assertIn(f'https://github.com/example/pack/compare/{self.first}...{second}', text)
-        self.assertIn(
-            '### 분류되지 않은 새 원문 파일 (`vendor/pack` 기준 경로)\n\n- `skills/fresh/SKILL.md`', text)
+        self.assertIn('#### fresh · 결정 필요', text)
+        self.assertEqual(text.count('`skills/fresh/SKILL.md`'), 1)
         self.assertIn('### 원문에서 지워진 파일\n\n- `vendor/pack/agents/helper.md`', text)
         self.assertIn('### 충돌이 남은 파일\n\n- 없음', text)
         self.assertIn('### 내용 또는 실행 권한이 바뀐 원문 파일\n\n- `vendor/pack/skills/beta/SKILL.md`', text)

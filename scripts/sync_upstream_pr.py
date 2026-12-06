@@ -11,11 +11,15 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).parent))
 import import_upstream  # noqa: E402
 
 UNCHANGED = 3
+GITHUB_BODY_LIMIT = 65_536
+# Keep each skill section readable even when the whole PR would still fit.
+INLINE_SKILL_FILE_CHARS = 4_096
 UNRELEASED = re.compile(r'##[ \t]+(unreleased|\[unreleased\])[ \t]*', flags=re.I)
 
 
@@ -94,12 +98,21 @@ def listing(title, items, empty):
     return lines + ['']
 
 
+def upstream_tree_url(lock, relative=''):
+    path = '/'.join(part.strip('/') for part in (lock['upstream_root'], relative) if part)
+    repository = lock['repository'].rstrip('/').removesuffix('.git')
+    return f"{repository}/tree/{lock['commit']}/{quote(path)}"
+
+
 def skill_decisions(plugin, lock, report):
     root = lock['upstream_root'].rstrip('/') + '/'
     paths = sorted(path.removeprefix(root) for path in report['unclassified'] + report['new'])
     names = [match[1] for path in paths if (match := import_upstream.SKILL_FILE.fullmatch(path))]
     if not names:
-        return []
+        return [], set()
+    # Runtime and symlink decisions keep their own sections and instructions.
+    special = set(report['new_runtime'] + report['runtime_changes'] + report['new_symlinks'])
+    grouped = set()
     references = import_upstream.skill_references(plugin, lock, names)
     states = {entry.get('upstream'): entry['status'] for entry in lock['files']}
     lines = ['### 새 스킬 분류', '',
@@ -113,13 +126,18 @@ def skill_decisions(plugin, lock, report):
         folder = f'skills/{name}/'
         state = states.get(root + folder + 'SKILL.md')
         decision = '제외' if state == 'skipped' else '가져옴' if state else '결정 필요'
+        files = [path for path in paths if path.startswith(folder) and root + path not in special]
+        grouped.update(root + path for path in files)
+        file_list = ', '.join(f'`{path}`' for path in files) or '없음'
+        if len(file_list) > INLINE_SKILL_FILE_CHARS:
+            file_list = f'{len(files)}개 · [고정 커밋의 스킬 폴더]({upstream_tree_url(lock, folder)})'
         lines += [f'#### {name} · {decision}', '', f'- 폴더: `{folder}`',
-                  '- 파일: ' + ', '.join(f'`{p}`' for p in paths if p.startswith(folder)),
+                  '- 일반 파일: ' + file_list,
                   '- 참조 위치: ' + (', '.join(f'`{path}:{number}`' for path, number in references[name]) or '없음'), '']
-    return lines
+    return lines, grouped
 
 
-def body(old, new, report, version, skills=()):
+def body(old, new, report, version, skills=(), grouped=()):
     """The pull request description, in the language this repository's PRs use."""
     repository = new['repository']
     root = new['upstream_root']
@@ -158,6 +176,8 @@ def body(old, new, report, version, skills=()):
     new_runtime = set(report['new_runtime'])
     ordinary_items, runtime_items = [], []
     for path in report['unclassified']:
+        if path in grouped:
+            continue
         relative = path.removeprefix(root.rstrip('/') + '/')
         item = f'- `{relative}`'
         if path in new_symlinks:
@@ -165,7 +185,12 @@ def body(old, new, report, version, skills=()):
         items = runtime_items if path in new_runtime else ordinary_items
         items.append(item)
     lines += [f'### 분류되지 않은 새 원문 파일 (`{root}` 기준 경로)', '']
-    lines += ordinary_items or ['- 없음']
+    if ordinary_items:
+        lines += ordinary_items
+    elif any(path in grouped for path in report['unclassified']):
+        lines.append('- 위 새 스킬 목록 참고')
+    else:
+        lines.append('- 없음')
     lines.append('')
     if runtime_items:
         lines += [f'### 별도 검토가 필요한 새 실행 구성요소 (`{root}` 기준 경로)', '']
@@ -188,7 +213,7 @@ def body(old, new, report, version, skills=()):
     lines += listing('내용 또는 실행 권한이 바뀐 원문 파일',
                      [path for path in report['updated'] if path not in runtime_changes], '없음')
     lines += listing('잠금 파일에 새로 적은 원문 파일',
-                     [path for path in report['new'] if path not in runtime_changes], '없음')
+                     [path for path in report['new'] if path not in runtime_changes and path not in grouped], '없음')
     if report['skipped_changed']:
         lines += listing('바뀌었지만 `skip`이라 들이지 않은 원문 파일', report['skipped_changed'], '없음')
     return '\n'.join(lines)
@@ -204,7 +229,26 @@ def prepare(repo, plugin, source, date):
     note = (f"Sync with `{new['repository'].removeprefix('https://github.com/')}` at "
             f"`{new['commit'][:7]}` (upstream version {new.get('version', 'unknown')}).")
     release(repo, plugin, name, version, with_release(notes, version, date, note))
-    return body(old, new, report, version, skill_decisions(plugin, new, report))
+    return body(old, new, report, version, *skill_decisions(plugin, new, report))
+
+
+def write_pr_body(path, report, lock, *, run_url=None):
+    """Write a publishable body and keep the complete report when GitHub cannot hold it."""
+    oversized = len(report) > GITHUB_BODY_LIMIT
+    if oversized:
+        if run_url:
+            details = f'[워크플로 실행]({run_url})의 `hstack-sync-report` 아티팩트'
+        else:
+            full = path.with_name(path.name + '.full.md')
+            full.write_text(report, encoding='utf-8')
+            details = f'동기화 명령이 생성한 `{full.name}` 파일'
+        notice = (f'전체 분류 목록과 검사 결과는 {details}에서 확인하세요. '
+                  f'[고정 커밋의 원문 파일]({upstream_tree_url(lock)})\n\n')
+        # Preserve complete lines. Put the notice first in case a later code fence is cut.
+        preview = report[:GITHUB_BODY_LIMIT - len(notice)].rpartition('\n')[0]
+        report = notice + preview
+    path.write_text(report, encoding='utf-8')
+    return oversized
 
 
 def main(argv=None):
@@ -213,14 +257,19 @@ def main(argv=None):
     parser.add_argument('--source', required=True, type=Path,
                         help="upstream checkout at the new commit that also has the lock's commit")
     parser.add_argument('--date', required=True, help='release date, YYYY-MM-DD')
-    parser.add_argument('--body-file', required=True, type=Path)
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument('--body-file', type=Path, help='size-limited GitHub PR body')
+    output.add_argument('--report-file', type=Path, help='complete report for the workflow to append its checks')
     args = parser.parse_args(argv)
     repo = Path(__file__).resolve().parents[1]
     text = prepare(repo, args.plugin, args.source, args.date)
     if text is None:
         print('no imported or unclassified upstream file changed')
         return UNCHANGED
-    args.body_file.write_text(text, encoding='utf-8')
+    if args.report_file:
+        args.report_file.write_text(text, encoding='utf-8')
+    else:
+        write_pr_body(args.body_file, text, import_upstream.read_lock(args.plugin))
     return 0
 
 

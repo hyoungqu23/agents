@@ -23,6 +23,8 @@ Header fields this script reads:
                    first line that contains the anchor text gets the line as
                    the next paragraph, with the file's own line ending. Lines
                    are compared without surrounding whitespace or a CR
+    command_namespaces  plugin names that may qualify its slash commands, including upstream aliases
+                        (defaults to the plugin directory name)
     version_file   a JSON file under that folder whose `version` is copied to
                    the lock's `version`
 
@@ -40,6 +42,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path, PurePosixPath
+from urllib.parse import unquote, urlsplit
 
 LOCK_NAME = 'upstream.lock.json'
 IMPORTED = ('verbatim', 'injected', 'patched')
@@ -574,6 +577,10 @@ def fetched(lock, directory):
 def plugin_problems(plugin, lock, syncing=False):
     """Validate the recorded files, including ones the new upstream tree has deleted."""
     problems = misplaced_skips(lock) + inject_problems(lock)
+    namespaces = lock.get('command_namespaces', [plugin.name])
+    if not isinstance(namespaces, list) or not all(
+            isinstance(name, str) and re.fullmatch(r'[\w-]+', name) for name in namespaces):
+        problems.append('command_namespaces: expected a list of plugin names')
     include = lock.get('include', [])
     if not isinstance(include, list) or not all(
             isinstance(path, str) and path and path == PurePosixPath(path).as_posix()
@@ -668,8 +675,7 @@ def plugin_problems(plugin, lock, syncing=False):
 
 
 SKILL_FILE = re.compile(r'skills/([a-zA-Z0-9_-]+)/SKILL\.md')
-
-
+SLASH_COMMAND = re.compile(r'(?<![\w/.:-])/(?:(?P<namespace>[\w-]+):)?(?P<name>[\w-]+)(?![\w:/-])')
 NAMED_SKILL = re.compile(r'\*\*([a-z][a-z0-9-]*)\*\* (skill|principle)\b')
 
 
@@ -683,8 +689,7 @@ def skill_references(plugin, lock, names):
     locations = {name: [] for name in names}
     if not locations:
         return locations
-    commands = '|'.join(map(re.escape, sorted(locations)))
-    command = re.compile(rf'(?<![\w/.:-])/(?:[\w-]+:)?({commands})(?![\w/-])')
+    namespaces = set(lock.get('command_namespaces', [plugin.name]))
     known = set(locations).union(lock.get('external_skills', []), lock.get('reviewed_skill_skips', []))
     root = lock['upstream_root'].rstrip('/') + '/'
     for entry in lock['files']:
@@ -692,21 +697,28 @@ def skill_references(plugin, lock, names):
         match = SKILL_FILE.fullmatch(path)
         if match:
             known.add(match[1])
-    targets = {f'skills/{name}/SKILL.md': name for name in locations}
     for entry in lock['files']:
         path = entry.get('path', '')
         if entry['status'] == 'skipped' or not path.lower().endswith('.md'):
             continue
         for number, line in enumerate((plugin / path).read_text(encoding='utf-8', errors='replace').splitlines(), 1):
-            found = set(command.findall(line))
+            found = {name for namespace, name in SLASH_COMMAND.findall(line)
+                     if name in locations and (not namespace or namespace in namespaces)}
             for name, kind in NAMED_SKILL.findall(line):
                 skill = named_skill(name, kind, known)
                 if skill in locations:
                     found.add(skill)
             for destination in re.findall(r'\]\(<?([^\s#)>]+)', line):
-                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), destination))
-                if target in targets:
-                    found.add(targets[target])
+                try:
+                    url = urlsplit(destination)
+                except ValueError:
+                    continue
+                if url.scheme or url.netloc or not url.path or url.path.startswith('/'):
+                    continue
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), unquote(url.path)))
+                parts = target.split('/', 2)
+                if len(parts) >= 2 and parts[0] == 'skills' and parts[1] in locations:
+                    found.add(parts[1])
             for name in found:
                 if not path.startswith(f'skills/{name}/'):
                     locations[name].append((path, number))

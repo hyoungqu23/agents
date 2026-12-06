@@ -142,7 +142,7 @@ jobs:
         run: |
           git switch -q -C "$HEAD_BRANCH"
           python3 scripts/sync_upstream_pr.py --plugin "$PLUGIN" --source "$SOURCE" \
-            --date "$(TZ=Asia/Seoul date +%F)" --body-file "$RUNNER_TEMP/body.md"
+            --date "$(TZ=Asia/Seoul date +%F)" --report-file "$RUNNER_TEMP/full-report.md"
           git add -A -- "$PLUGIN" .claude-plugin/marketplace.json
           git -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
@@ -163,11 +163,11 @@ jobs:
             echo
             echo '`validate.sh`와 `load-check.sh`는 여기서 돌리지 않습니다. `validate` 실행이 맡습니다.'
             echo
-          } >> "$RUNNER_TEMP/body.md"
+          } >> "$RUNNER_TEMP/full-report.md"
           record() {
             local label="$1"; shift
             if "$@" > "$RUNNER_TEMP/check.log" 2>&1; then
-              echo "- 통과: $label" >> "$RUNNER_TEMP/body.md"
+              echo "- 통과: $label" >> "$RUNNER_TEMP/full-report.md"
             else
               {
                 echo "- 실패: $label"
@@ -175,7 +175,7 @@ jobs:
                 echo '  ```'
                 tail -n 40 "$RUNNER_TEMP/check.log" | sed 's/^/  /'
                 echo '  ```'
-              } >> "$RUNNER_TEMP/body.md"
+              } >> "$RUNNER_TEMP/full-report.md"
             fi
           }
           record '잠금 파일과 원문·폴더 대조 (`import_upstream.py check --source`)' \
@@ -187,6 +187,30 @@ jobs:
               scripts/tests/test_skill_frontmatter.py scripts/tests/test_review_skill_install.py
           record '릴리스 항목 (`check_release_notes.py`)' \
             python3 scripts/check_release_notes.py pull_request "$BASE_SHA" HEAD
+
+      - name: Prepare the final PR body
+        if: steps.changed.outputs.changed == 'true'
+        id: body
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from import_upstream import read_lock
+          from sync_upstream_pr import write_pr_body
+          temp = Path(os.environ["RUNNER_TEMP"])
+          run_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          oversized = write_pr_body(temp / "body.md", (temp / "full-report.md").read_text(encoding="utf-8"),
+                                    read_lock(Path(os.environ["PLUGIN"])), run_url=run_url)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"oversized={str(oversized).lower()}", file=output)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: steps.body.outputs.oversized == 'true'
+        with:
+          name: hstack-sync-report
+          path: ${{ runner.temp }}/full-report.md
+          if-no-files-found: error
 
       - name: Open the pull request
         if: steps.changed.outputs.changed == 'true'
