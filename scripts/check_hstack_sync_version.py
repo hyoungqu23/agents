@@ -4,6 +4,13 @@ import json
 import os
 import re
 import subprocess
+import sys
+
+
+class InvalidManifest(ValueError):
+    def __init__(self, ref, reason):
+        super().__init__(f'{ref}: {reason}')
+        self.ref = ref
 
 
 def api(path, *options):
@@ -13,9 +20,13 @@ def api(path, *options):
 
 def version(repo, ref):
     manifest = api(f'repos/{repo}/contents/plugins/hstack/.claude-plugin/plugin.json?ref={ref}')
-    value = json.loads(base64.b64decode(manifest['content']))['version']
+    content = base64.b64decode(manifest['content'])
+    try:
+        value = json.loads(content)['version']
+    except (ValueError, KeyError, TypeError) as error:
+        raise InvalidManifest(ref, 'plugin.json must contain a version field in a JSON object') from error
     if not isinstance(value, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value):
-        raise ValueError(f'{ref}: invalid hstack version {value!r}')
+        raise InvalidManifest(ref, f'invalid hstack version {value!r}')
     return tuple(map(int, value.split('.')))
 
 
@@ -34,9 +45,13 @@ def check(repo, run_url, *, event='pull_request'):
 
         publish('pending', 'Checking the open sync release against main')
         try:
-            proposed, current = version(repo, head), version(repo, 'main')
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+            current = version(repo, 'main')
+            proposed = version(repo, head)
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as error:
             publish('error', 'Could not read the hstack version on the PR or main. See the workflow log.')
+            if event == 'push' and isinstance(error, InvalidManifest) and error.ref == head:
+                print(error, file=sys.stderr)
+                continue
             raise
         valid = proposed > current
         status = 'exceeds' if valid else 'must exceed'

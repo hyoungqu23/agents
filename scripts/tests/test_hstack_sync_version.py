@@ -43,6 +43,40 @@ class SyncVersionTests(unittest.TestCase):
         self.assertIn('state=failure', api.call_args.args)
         self.assertEqual(api.call_args.args[0], 'repos/owner/project/statuses/abc')
 
+    def test_invalid_pr_manifest_errors_on_the_pr_but_not_on_main_push(self):
+        pull = {'head': {'repo': {'full_name': 'owner/project'}, 'sha': 'abc'}}
+        main = {'content': base64.b64encode(b'{"version":"0.6.3"}')}
+        for raw in (b'{"version":"0.7"}', b'{}', b'bad json'):
+            manifest = {'content': base64.b64encode(raw)}
+            for event in ('push', 'pull_request'):
+                responses = [[pull], {}, main, manifest, {}]
+                with self.subTest(raw=raw, event=event), patch.object(sync, 'api', side_effect=responses) as api:
+                    if event == 'push':
+                        sync.check('owner/project', 'url', event=event)
+                    else:
+                        with self.assertRaises(ValueError):
+                            sync.check('owner/project', 'url', event=event)
+                    pending, final = api.call_args_list[1], api.call_args_list[-1]
+                    self.assertIn('state=pending', pending.args)
+                    self.assertIn('state=error', final.args)
+                    self.assertEqual(pending.args[0], final.args[0])
+                    self.assertTrue(api.call_args_list[-2].args[0].endswith('?ref=abc'))
+
+    def test_push_still_reports_failures_in_main_or_the_status_api(self):
+        pull = {'head': {'repo': {'full_name': 'owner/project'}, 'sha': 'abc'}}
+        valid = {'content': base64.b64encode(b'{"version":"0.7.0"}')}
+        invalid = {'content': base64.b64encode(b'{"version":"0.7"}')}
+        transport_error = sync.subprocess.CalledProcessError(1, 'gh')
+        for responses, expected in (([invalid, {}], ValueError),
+                                    ([transport_error, {}], sync.subprocess.CalledProcessError),
+                                    ([valid, transport_error, {}], sync.subprocess.CalledProcessError),
+                                    ([valid, invalid, transport_error], sync.subprocess.CalledProcessError)):
+            calls = [[pull], {}, *responses]
+            with self.subTest(responses=responses), patch.object(sync, 'api', side_effect=calls) as api:
+                with self.assertRaises(expected):
+                    sync.check('owner/project', 'url', event='push')
+                self.assertIn('state=error', api.call_args.args)
+
     def test_read_errors_replace_pending_on_the_same_head(self):
         pull = {'head': {'repo': {'full_name': 'owner/project'}, 'sha': 'abc'}}
         for error in (ValueError('invalid version'), sync.subprocess.CalledProcessError(1, 'gh')):
