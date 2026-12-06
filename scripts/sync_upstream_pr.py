@@ -237,13 +237,13 @@ def write_pr_body(path, report, lock, *, run_url=None):
     oversized = len(report) > GITHUB_BODY_LIMIT
     if oversized:
         if run_url:
-            details = f'[워크플로 실행]({run_url})의 `hstack-sync-report` 아티팩트'
+            notice = f'전체 분류 목록과 검사 결과는 [워크플로 실행]({run_url})의 `hstack-sync-report` 아티팩트에서 확인하세요.'
         else:
             full = path.with_name(path.name + '.full.md')
             full.write_text(report, encoding='utf-8')
-            details = f'동기화 명령이 생성한 `{full.name}` 파일'
-        notice = (f'전체 분류 목록과 검사 결과는 {details}에서 확인하세요. '
-                  f'[고정 커밋의 원문 파일]({upstream_tree_url(lock)})\n\n')
+            notice = f'PR을 열 때 `{full.name}` 파일을 첨부하거나 전체 보고서를 읽을 수 있는 링크를 본문에 추가하세요.'
+            print(f'{notice}\n{full}', file=sys.stderr)
+        notice += f' [고정 커밋의 원문 파일]({upstream_tree_url(lock)})\n\n'
         # Preserve complete lines. Put the notice first in case a later code fence is cut.
         preview = report[:GITHUB_BODY_LIMIT - len(notice)].rpartition('\n')[0]
         report = notice + preview

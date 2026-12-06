@@ -1123,6 +1123,7 @@ class SyncPullRequestTests(ImportFixture):
         local_body = self.repo / 'manual.md'
         sync_upstream_pr.write_pr_body(local_body, source, import_upstream.read_lock(self.plugin))
         self.assertLessEqual(len(local_body.read_text()), 65536)
+        self.assertIn('`manual.md.full.md` 파일을 첨부하거나 전체 보고서를 읽을 수 있는 링크', local_body.read_text())
         self.assertEqual((self.repo / 'manual.md.full.md').read_text(), source)
 
     def test_excluded_principle_references_in_imported_and_local_help(self):
