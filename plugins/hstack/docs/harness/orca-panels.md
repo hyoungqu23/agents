@@ -8,8 +8,8 @@ A panel runs one worker per seat of a role: `arena runners` for `arena`, `interr
 
 ### Seats
 
-1. Run `python3 <hstack>/scripts/hstack_seats.py preflight --role <role>` before anything else. When it prints a problem, show it and stop.
-2. Start one worker per seat, in the order `seats` prints them, with `--index <n>`. Do not add or repeat seats. Keep at most four open: when a role has more seats, start the rest as earlier workers report and are released.
+1. Run `python3 <hstack>/scripts/hstack_seats.py preflight --role <role>` before anything else. If it exits nonzero, report the problems and stop. On exit 0, report each `dropout:` and omit its index from panel setup and launch.
+2. Start one worker per available seat, in the order `seats` prints them. Pass its original zero-based `--index <n>`, including when an earlier seat dropped out. Do not add or repeat seats. Keep at most four open: when a role has more seats, start the rest as earlier workers report and are released.
 3. A seat that `start` refuses or fails to start is a dropout, and so is a seat that drops out later as Dropouts says. Go on while two seats remain and one of them is `codex` or `agy`. Otherwise end the skill unfinished: release the workers that have finished, and stop the ones still running with `orca orchestration worker-stop --dispatch <dispatch id> --environment local`.
 
 ### Worktrees
