@@ -197,6 +197,7 @@ A change finishes with no extra review when all of these hold:
 - Its success condition is clear.
 - It is reversible. No hard-to-reverse case in Exceptions applies.
 - Each user behavior it changes has a verification record whose verdict is `VERIFIED`.
+- Before closing the change, the coordinator opens the Evidence for each changed behavior and checks that it shows the recorded start state, observed result and expected outcome. For inline terminal output, read the cited output in the transcript. If the evidence is missing, unreadable or for a different run, request evidence from the implementer and keep that behavior `UNVERIFIED` until it can be checked. A result that contradicts the expected outcome is `FAILED` and goes back to the implementer.
 - The evidence leaves no open technical question.
 
 This path adds no entry and starts no reviewer, so a reviewer seat that is missing or broken cannot stop it. A repo gate or a review the user asked for still adds its own entry, as Exceptions says. A `FAILED` record goes back to the same implementer, as the Verification section says. A behavior without a `VERIFIED` record does not finish on this path, and a review does not replace the missing record. Report it `UNVERIFIED`, as the Verification section says.
