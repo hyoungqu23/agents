@@ -19,7 +19,7 @@ def version(repo, ref):
     return tuple(map(int, value.split('.')))
 
 
-def check(repo, run_url):
+def check(repo, run_url, *, event='pull_request'):
     owner = repo.split('/')[0]
     pulls = api(f'repos/{repo}/pulls?state=open&base=main&head={owner}:hstack-sync/main')
     for pull in pulls:
@@ -33,15 +33,20 @@ def check(repo, run_url):
                 '-f', f'description={description}', '-f', f'target_url={run_url}')
 
         publish('pending', 'Checking the open sync release against main')
-        proposed, current = version(repo, head), version(repo, 'main')
+        try:
+            proposed, current = version(repo, head), version(repo, 'main')
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+            publish('error', 'Could not read the hstack version on the PR or main. See the workflow log.')
+            raise
         valid = proposed > current
         status = 'exceeds' if valid else 'must exceed'
         message = f'PR {".".join(map(str, proposed))} {status} main {".".join(map(str, current))}'
         publish('success' if valid else 'failure', message)
-        if not valid:
+        if not valid and event == 'pull_request':
             raise SystemExit(message)
 
 
 if __name__ == '__main__':
     repository = os.environ['GITHUB_REPOSITORY']
-    check(repository, f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+    check(repository, f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+          event=os.environ['GITHUB_EVENT_NAME'])

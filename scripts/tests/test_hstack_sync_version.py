@@ -35,6 +35,27 @@ class SyncVersionTests(unittest.TestCase):
             sync.check(repo, 'https://example.com/run')
         self.assertEqual(published[1::2], ['state=success', 'state=failure', 'state=failure', 'state=success'])
 
+    def test_push_posts_failure_without_failing_the_main_commit(self):
+        pull = {'head': {'repo': {'full_name': 'owner/project'}, 'sha': 'abc'}}
+        with patch.object(sync, 'api', side_effect=[[pull], {}, {}]) as api, \
+                patch.object(sync, 'version', return_value=(0, 6, 10)):
+            sync.check('owner/project', 'url', event='push')
+        self.assertIn('state=failure', api.call_args.args)
+        self.assertEqual(api.call_args.args[0], 'repos/owner/project/statuses/abc')
+
+    def test_read_errors_replace_pending_on_the_same_head(self):
+        pull = {'head': {'repo': {'full_name': 'owner/project'}, 'sha': 'abc'}}
+        for error in (ValueError('invalid version'), sync.subprocess.CalledProcessError(1, 'gh')):
+            for values in ([error], [(0, 6, 10), error]):
+                with self.subTest(values=values), patch.object(sync, 'version', side_effect=values), \
+                        patch.object(sync, 'api', side_effect=[[pull], {}, {}]) as api:
+                    with self.assertRaises((ValueError, sync.subprocess.CalledProcessError)):
+                        sync.check('owner/project', 'url')
+                    pending, final = api.call_args_list[1:]
+                    self.assertIn('state=pending', pending.args)
+                    self.assertIn('state=error', final.args)
+                    self.assertEqual(pending.args[0], final.args[0])
+
     def test_no_same_repository_pr(self):
         for rows in ([], [{'head': {'repo': {'full_name': 'fork/project'}}}]):
             with patch.object(sync, 'api', return_value=rows) as api:
