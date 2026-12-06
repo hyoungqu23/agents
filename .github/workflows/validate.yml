@@ -6,6 +6,29 @@ on:
   pull_request:
 
 jobs:
+  hstack-sync-version:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'hstack-sync/main' && github.base_ref == 'main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    concurrency:
+      group: hstack-sync-version-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - name: Check the open sync PR against current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_hstack_sync_version.py
+
   validate:
     runs-on: ubuntu-latest
     steps:
