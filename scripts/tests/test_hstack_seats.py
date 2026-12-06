@@ -1291,6 +1291,120 @@ class AfterTheAnswerTests(Fixture):
 
 
 
+class RetentionTests(Fixture):
+    def test_legacy_snapshot_and_interrupted_deletion(self):
+        folder = seats.state_dir()
+        folder.mkdir(parents=True)
+        old = '2020-01-01T00:00:00+00:00'
+        entry = {'status': 'started', 'finished': old, 'outcome': {'accepted': 1, 'rejected': 0}}
+        for name, markers in [('legacy', ('head', 'scope.index', 'scope.files')),
+                              ('current', ('coordinator.json', 'paths.json'))]:
+            with self.subTest(name=name):
+                scope = folder / (name + '-scope')
+                scope.mkdir()
+                for marker in markers:
+                    (scope / marker).touch()
+                record = folder / (name + '.json')
+                spec = folder / (name + '.abcdef12.spec.md')
+                spec.touch()
+                record.write_text(json.dumps({'completed': old, 'seats': [
+                    dict(entry, request_id='abcdef12', spec=str(spec))]}))
+
+                def interrupted(path):
+                    (path / markers[0]).unlink()
+                    raise OSError('interrupted')
+
+                with unittest.mock.patch.object(seats.shutil, 'rmtree', side_effect=interrupted) as remove:
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(seats.prune(30), 1)
+                    remove.assert_called_once()
+                self.assertTrue(record.is_file())
+                self.assertTrue(spec.is_file())
+                self.assertEqual(self.cli('prune', '--older-than', '30').returncode, 0)
+                self.assertEqual([p for p in folder.iterdir() if not p.name.endswith('.lock')], [])
+
+    def test_prune_removes_generated_spec_through_a_linked_state_directory(self):
+        volume = self.root / 'state-volume'
+        volume.mkdir()
+        (self.home / '.local').mkdir(exist_ok=True)
+        (self.home / '.local/state').symlink_to(volume, target_is_directory=True)
+        self.record = seats.state_dir() / 'run.json'
+        os.environ['FAKE_RECORD'] = str(self.record)
+        self.assertEqual(self.start(index='1'), 0)
+        data = json.loads(self.record.read_text())
+        spec = Path(data['seats'][0]['spec'])
+        self.assertTrue(spec.is_file())
+        result = self.cli('finish', '--record', str(self.record), '--dispatch',
+                          data['seats'][0]['dispatch_id'], '--accepted', '1', '--rejected', '0',
+                          '--reason', 'verified')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.cli('close-run', '--record', str(self.record)).returncode, 0)
+        data = json.loads(self.record.read_text())
+        data['completed'] = '2020-01-01T00:00:00+00:00'
+        unmanaged = self.root / 'run.deadbeef.spec.md'
+        unmanaged.touch()
+        decoy = self.record.with_name(unmanaged.name)
+        decoy.touch()
+        data['seats'].append(dict(data['seats'][0], request_id='deadbeef', spec=str(unmanaged)))
+        self.record.write_text(json.dumps(data))
+        result = self.cli('prune', '--older-than', '30')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(spec.exists())
+        self.assertFalse(self.record.exists())
+        self.assertTrue(unmanaged.is_file())
+        self.assertTrue(decoy.is_file())
+
+    def test_prune_preserves_an_unrecognized_snapshot(self):
+        folder = seats.state_dir()
+        folder.mkdir(parents=True)
+        record = folder / 'old.json'
+        old = '2020-01-01T00:00:00+00:00'
+        record.write_text(json.dumps({'completed': old, 'seats': [
+            {'status': 'started', 'finished': old, 'outcome': {'accepted': 1, 'rejected': 0}}]}))
+        scope = folder / 'old-scope'
+        scope.mkdir()
+        (scope / 'head').touch()
+        self.assertNotEqual(self.cli('prune', '--older-than', '30').returncode, 0)
+        self.assertTrue((scope / 'head').is_file())
+        self.assertTrue(record.is_file())
+
+    def test_prune_removes_only_explicitly_closed_old_runs(self):
+        folder = seats.state_dir()
+        folder.mkdir(parents=True)
+        old = '2020-01-01T00:00:00+00:00'
+        entry = {'request_id': '00000000-0000-0000-0000-0000abcdef12', 'status': 'started',
+                 'finished': old, 'outcome': {'accepted': 1, 'rejected': 0}}
+        for name in ('old', 'recent', 'unclosed', 'unknown', 'pending'):
+            path = folder / f'{name}.json'
+            spec = folder / f'{name}.abcdef12.spec.md'
+            spec.write_text('generated')
+            path.write_text(json.dumps({'seats': [dict(entry, spec=str(spec))]}))
+            if name != 'unclosed':
+                self.assertEqual(self.cli('close-run', '--record', str(path)).returncode, 0)
+                data = json.loads(path.read_text())
+                if name != 'recent':
+                    data['completed'] = old
+                if name == 'unknown':
+                    data['seats'][0]['status'] = 'unknown'
+                if name == 'pending':
+                    data['seats'][0]['outcome']['accepted'] = None
+                path.write_text(json.dumps(data))
+        scope = folder / 'old-scope'
+        scope.mkdir()
+        for marker in ('coordinator.json', 'paths.json'):
+            (scope / marker).write_text('{}')
+        (folder / 'input.spec.md').write_text('keep')
+        self.assertEqual(self.cli('prune', '--older-than', '30').returncode, 0)
+        self.assertFalse(scope.exists())
+        self.assertFalse((folder / 'old.json').exists())
+        self.assertFalse((folder / 'old.abcdef12.spec.md').exists())
+        for name in ('recent', 'unclosed', 'unknown', 'pending'):
+            self.assertTrue((folder / f'{name}.json').is_file())
+            self.assertTrue((folder / f'{name}.abcdef12.spec.md').is_file())
+        self.assertTrue((folder / 'input.spec.md').is_file())
+        self.assertNotEqual(self.cli('close-run', '--record', str(folder / 'unknown.json')).returncode, 0)
+
+
 class FinishTests(Fixture):
     def finish(self, *args, dispatch='ctx_1'):
         return self.cli('finish', '--record', str(self.record), '--dispatch', dispatch, *args)
