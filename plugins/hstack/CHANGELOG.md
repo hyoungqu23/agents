@@ -2,7 +2,6 @@
 
 ## 0.6.3 - 2026-12-04
 
-- Panel seats reserve distinct worktrees before dispatch. The run records the coordinator commit, and each seat records its starting commit when it is known. Use `hstack_seats.py finish` to record a dispatch's usage and outcome.
 - `hstack_panel.py` freezes the working changes, seeds each seat, verifies its diff, and applies the selected candidate. Seat letters bind to Git worktree roots, including when a command names a subdirectory. Seeding the coordinator is refused before its index changes.
 
 ## 0.6.2 - 2026-12-02

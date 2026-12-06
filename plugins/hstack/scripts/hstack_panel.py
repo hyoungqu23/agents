@@ -342,7 +342,13 @@ def changed(args):
             index = verified_index(snap, args.letter, directory)
             git(seat, 'diff', '--cached', *PATCH_OPTIONS, base, index=index, stdout=None)
         return
-    index = snap / f'{args.letter}.index'
+    with (snap / f'{args.letter}.changed.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        publish_comparison(snap, seat, args.letter, base)
+
+
+def publish_comparison(snap, seat, letter, base):
+    index = snap / f'{letter}.index'
     # Publish only a complete comparison. A failed retry must invalidate earlier evidence.
     try:
         index.unlink()
@@ -356,7 +362,7 @@ def changed(args):
         git(seat, 'diff', '--cached', '--no-color', '--ignore-submodules=dirty', '--name-status',
             base, index=staging, stdout=None)
         found = subprocess.run(['find', str(seat), '-path', str(seat / '.git'), '-prune', '-o',
-                                '-newer', str(snap / f'{args.letter}.tree'), '-type', 'f', '-print'])
+                                '-newer', str(snap / f'{letter}.tree'), '-type', 'f', '-print'])
         if found.returncode:
             raise ValueError(f'find failed with exit status {found.returncode}')
         staging.replace(index)

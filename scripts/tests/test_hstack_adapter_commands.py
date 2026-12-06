@@ -2,6 +2,7 @@
 import itertools
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -878,6 +879,37 @@ class PanelCommandTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((snapshot / 'next.index').exists())
         self.assertEqual((top / 'note').read_text(), 'selected')
+
+    def test_overlapping_comparisons_publish_the_latest_seat_contents(self):
+        top = new_repo(self.run_dir, {'note': 'base'})
+        snapshot, seat = seat_from_scope(self, top, top, self.run_dir)
+        (seat / 'note').write_text('first')
+        shim = self.run_dir / 'bin'
+        shim.mkdir()
+        barrier = shim / 'find'
+        barrier.write_text('#!/bin/sh\necho staged >&2\nread release\n')
+        barrier.chmod(0o755)
+        command = [sys.executable, str(PANEL), 'changed', 'a', '--snapshot', str(snapshot), '--worktree', str(seat)]
+        with subprocess.Popen(command, cwd=top, env=environment(path=shim), stdin=subprocess.PIPE,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as first:
+            try:
+                self.assertTrue(select.select([first.stderr], [], [], 10)[0], 'first comparison did not reach find')
+                self.assertEqual(first.stderr.readline(), 'staged\n')
+                (seat / 'note').write_text('second')
+                with subprocess.Popen(command, cwd=top, env=environment(), stdout=subprocess.DEVNULL) as second:
+                    try:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            second.wait(timeout=0.5)
+                    finally:
+                        first.communicate('release\n', timeout=10)
+                    self.assertEqual(second.wait(timeout=10), 0)
+            finally:
+                if first.poll() is None:
+                    first.kill()
+        self.assertEqual(first.returncode, 0)
+        result = panel('patch', top, snapshot, seat)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((top / 'note').read_text(), 'second')
 
     def test_verified_unchanged_candidate_is_a_successful_noop(self):
         top = new_repo(self.run_dir, {'a.txt': 'base\n'})
