@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 import import_upstream  # noqa: E402
 import sync_upstream_pr  # noqa: E402
 import upstream_lock  # noqa: E402
+from test_review_skill_install import broken_links  # noqa: E402
 
 REPO_ROOT = Path(__file__).parents[2]
 LOCKED_PLUGINS = sorted(
@@ -26,7 +27,6 @@ LOCKED_PLUGINS = sorted(
 
 # pstack names another skill as "the **arena** skill" and a principle skill as
 # "the **prove-it-works** principle". test_skill_delegation.py reads neither.
-NAMED = re.compile(r'\*\*([a-z][a-z0-9-]*)\*\* (skill|principle)\b')
 ANCHOR = 'Read [the adapter](../../docs/adapter.md) first.'
 # The line sync inserts goes below the first line that has this link.
 LINK = '(../../docs/adapter.md)'
@@ -47,9 +47,8 @@ def unknown_skill_names(plugin):
         if not path.startswith('skills/') or not path.endswith('.md'):
             continue
         text = (plugin / path).read_text(encoding='utf-8')
-        for name, kind in NAMED.findall(text):
-            skill = f'principle-{name}' if kind == 'principle' else name
-            if skill not in known and name not in known:
+        for name, kind in import_upstream.NAMED_SKILL.findall(text):
+            if import_upstream.named_skill(name, kind, known) not in known:
                 failures.append(f'{path}: {name} {kind}')
     return sorted(set(failures))
 
@@ -963,6 +962,216 @@ class SyncPullRequestTests(ImportFixture):
     def prepare(self):
         return sync_upstream_pr.prepare(self.repo, self.plugin, self.source, '2026-02-03')
 
+    def test_skill_decision_lists_files_and_references_and_preserves_other_decisions(self):
+        self.write(self.pack / 'docs/guide.md', 'Existing help.\n')
+        self.commit('seed existing help')
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.write(self.pack / 'docs/guide.md', 'See [the guide](../skills/new-skill/SKILL.md).\n')
+        self.write(self.pack / 'skills/new-skill/SKILL.md', '# New skill\n')
+        self.write(self.pack / 'skills/new-skill/notes.md', 'Notes.\n')
+        self.write(self.pack / 'README.md', 'Run [/new-skill](skills/new-skill/SKILL.md).\n')
+        self.write(self.pack / 'unrelated.txt', 'Other change.\n')
+        self.commit('add skill and update guide')
+        result = self.pr_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = (self.repo / 'pr.md').read_text()
+        self.assertIn('new-skill · 결정 필요', body)
+        self.assertEqual(body.count('`skills/new-skill/notes.md`'), 1)
+        self.assertIn('UPSTREAM-README.md:1', body)
+        self.assertIn('docs/guide.md:1', body)
+        lock = import_upstream.read_lock(self.plugin)
+        lock['include'] = ['skills/new-skill/SKILL.md', 'skills/new-skill/notes.md']
+        import_upstream.write_lock(self.plugin, lock)
+        report = import_upstream.sync(self.plugin, self.source)
+        self.assertTrue((self.plugin / 'skills/new-skill/SKILL.md').is_file())
+        self.assertEqual(report['unclassified'], ['vendor/pack/unrelated.txt'])
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append('unrelated.txt')
+        import_upstream.write_lock(self.plugin, lock)
+        import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(self.problems(), [])
+        self.assertIn('skills/gone/', lock['skip'])
+        installed = self.repo / 'installed'
+        shutil.copytree(self.plugin, installed)
+        self.assertEqual(broken_links(installed, installed / 'skills/new-skill'), [])
+        self.assertEqual(broken_links(installed, installed / 'docs'), [])
+
+    def test_skipping_a_new_skill_requires_fixing_shipped_help(self):
+        self.write(self.pack / 'skills/new-skill/SKILL.md', '# New skill\n')
+        self.write(self.pack / 'README.md', 'Run /new-skill here.\n')
+        self.commit('add new command')
+        self.assertEqual(self.pr_cli().returncode, 0)
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append('skills/new-skill/')
+        import_upstream.write_lock(self.plugin, lock)
+        import_upstream.sync(self.plugin, self.source)
+        self.assertFalse((self.plugin / 'skills/new-skill').exists())
+        self.assertTrue(any('UPSTREAM-README.md:1' in p for p in self.problems()))
+        self.write(self.plugin / 'UPSTREAM-README.md', 'Use the installed commands.\n')
+        import_upstream.mark_patched(self.plugin, 'UPSTREAM-README.md')
+        self.assertEqual(self.problems(), [])
+
+    def test_dot_plugin_uses_directory_namespace_with_a_legacy_lock(self):
+        self.assertNotIn('command_namespaces', import_upstream.read_lock(self.plugin))
+
+        def run(command):
+            return subprocess.run([sys.executable, '-B', str(self.scripts / 'import_upstream.py'),
+                                   command, '--plugin', '.', '--source', str(self.source)],
+                                  cwd=self.plugin, capture_output=True, text=True)
+
+        for command in ('check', 'sync'):
+            with self.subTest(command=command):
+                result = run(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+        lock = import_upstream.read_lock(self.plugin)
+        lock['reviewed_skill_skips'] = ['retired']
+        import_upstream.write_lock(self.plugin, lock)
+        self.write(self.plugin / 'README.md', '/demo:retired\n/other:retired\n')
+        result = run('check')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('README.md:1: remove the reference to excluded skill retired', result.stderr)
+        self.assertNotIn('README.md:2:', result.stderr)
+
+    def test_skill_links_and_command_namespaces(self):
+        self.write(self.pack / 'skills/fix/SKILL.md', '# Fix\n')
+        self.write(self.pack / 'skills/fix/guide notes.md', '# A guide\n')
+        self.write(self.pack / 'docs/start.md',
+                   '[Notes](../skills/fix/guide%20notes.md?raw=1#usage)\n'
+                   '[Folder](../skills/fix/)\n'
+                   '[Sibling](../skills/fix-other/SKILL.md)\n'
+                   '[Outside](https://example.com/skills/fix/guide.md)\n')
+        self.write(self.plugin / 'README.md', '/build:fix\n/demo:fix\n/original:fix\n/fix\n')
+        self.commit('add a skill with a guide')
+        lock = import_upstream.read_lock(self.plugin)
+        lock['command_namespaces'] = ['demo', 'original']
+        lock['include'] = ['docs/start.md']
+        import_upstream.write_lock(self.plugin, lock)
+        self.assertEqual(self.pr_cli().returncode, 0)
+        body = (self.repo / 'pr.md').read_text()
+        references = next(line for line in body.splitlines() if line.startswith('- 참조 위치'))
+        for where in ('docs/start.md:1', 'docs/start.md:2', 'README.md:2', 'README.md:3', 'README.md:4'):
+            self.assertIn(where, references)
+        for where in ('README.md:1', 'docs/start.md:3', 'docs/start.md:4'):
+            self.assertNotIn(where, references)
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append('skills/fix/')
+        import_upstream.write_lock(self.plugin, lock)
+        import_upstream.sync(self.plugin, self.source)
+        problems = self.problems()
+        self.assertEqual(len(problems), 5, problems)
+        self.write(self.plugin / 'README.md', '/build:fix\n')
+        self.write(self.plugin / 'docs/start.md', '[Outside](https://example.com/skills/fix/a.md)\n')
+        import_upstream.mark_patched(self.plugin, 'docs/start.md')
+        self.assertEqual(self.problems(), [])
+
+    def test_large_skill_has_one_pinned_folder_link_and_preserves_special_files(self):
+        for i in range(498):
+            self.write(self.pack / f'skills/large/examples/long-example-file-{i:03}.md', 'Notes\n')
+        self.write(self.pack / 'skills/large/SKILL.md', '# Large\n')
+        tool = self.pack / 'skills/large/check.sh'
+        self.write(tool, 'exit 0\n')
+        tool.chmod(0o755)
+        (self.pack / 'skills/large/shortcut').symlink_to('SKILL.md')
+        self.write(self.pack / 'separate.md', 'Other change.\n')
+        self.commit('new large skill')
+        self.assertEqual(self.pr_cli().returncode, 0)
+        body = (self.repo / 'pr.md').read_text()
+        commit = import_upstream.checked_out_commit(self.source)
+        self.assertIn(f'/tree/{commit}/vendor/pack/skills/large', body)
+        self.assertNotIn('long-example-file-000.md', body)
+        self.assertEqual(body.count('\x60skills/large/check.sh\x60'), 1)
+        self.assertEqual(body.count('\x60skills/large/shortcut\x60'), 1)
+        self.assertIn('새 심볼릭 링크', body)
+        self.assertIn('- \x60separate.md\x60', body)
+        self.assertLessEqual(len(body), 65536)
+
+    def test_raw_workflow_report_can_be_requested_before_appending_checks(self):
+        self.write(self.pack / 'file.md', 'For the PR.\n')
+        self.commit('a change for the workflow')
+        report = self.repo / 'full-report.md'
+        result = self.run_cli('sync_upstream_pr.py', '--date', '2026-02-03', '--report-file', str(report))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('- `file.md`', report.read_text())
+
+    def test_final_workflow_body_counts_checks_and_preserves_the_full_report(self):
+        step = workflow_step('Prepare the final PR body')
+        report = self.repo / 'full-report.md'
+        output = self.repo / 'step-output'
+        env = dict(os.environ, RUNNER_TEMP=str(self.repo), PLUGIN=str(self.plugin),
+                   GITHUB_SERVER_URL='https://github.com', GITHUB_REPOSITORY='owner/repo',
+                   GITHUB_RUN_ID='123', GITHUB_OUTPUT=str(output))
+        for size in (65536, 65537, 100000):
+            with self.subTest(size=size):
+                header = '## Summary\n### 검사 결과\n'
+                source = header + '진' * (size - len(header))
+                report.write_text(source)
+                output.write_text('')
+                step_run = subprocess.run(['bash', '-eo', 'pipefail', '-c', step], cwd=self.repo, env=env,
+                                          capture_output=True, text=True)
+                self.assertEqual(step_run.returncode, 0, step_run.stderr)
+                body = (self.repo / 'body.md').read_text()
+                self.assertLessEqual(len(body), 65536)
+                self.assertEqual(report.read_text(), source)
+                if size == 65536:
+                    self.assertEqual(body, source)
+                    self.assertIn('oversized=false', output.read_text())
+                else:
+                    self.assertIn('oversized=true', output.read_text())
+                    self.assertIn('/actions/runs/123', body)
+                    self.assertIn(f'/tree/{self.first}/vendor/pack', body)
+        local_body = self.repo / 'manual.md'
+        sync_upstream_pr.write_pr_body(local_body, source, import_upstream.read_lock(self.plugin))
+        self.assertLessEqual(len(local_body.read_text()), 65536)
+        self.assertIn('`manual.md.full.md` 파일을 첨부하거나 전체 보고서를 읽을 수 있는 링크', local_body.read_text())
+        self.assertEqual((self.repo / 'manual.md.full.md').read_text(), source)
+
+    def test_excluded_principle_references_in_imported_and_local_help(self):
+        skill = 'skills/principle-recheck/SKILL.md'
+        self.write(self.pack / skill, '# Recheck\n')
+        self.write(self.pack / 'README.md', 'Use the **recheck** principle skill.\n')
+        self.write(self.plugin / 'README.md', 'Run /principle-recheck.\n')
+        self.commit('document a new principle')
+        self.assertEqual(self.pr_cli().returncode, 0)
+        body = (self.repo / 'pr.md').read_text()
+        references = next(line for line in body.splitlines() if line.startswith('- 참조 위치'))
+        self.assertIn('`UPSTREAM-README.md:1`', references)
+        self.assertIn('`README.md:1`', references)
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append('skills/principle-recheck/')
+        import_upstream.write_lock(self.plugin, lock)
+        import_upstream.sync(self.plugin, self.source)
+        problems = self.problems()
+        self.assertTrue(any(p.startswith('UPSTREAM-README.md:1') and 'patch' in p for p in problems))
+        self.assertTrue(any(p.startswith('README.md:1') and 'local' in p and 'patch' not in p
+                            for p in problems))
+        self.write(self.plugin / 'README.md', 'Local help.\n')
+        self.write(self.plugin / 'UPSTREAM-README.md', 'Imported help.\n')
+        import_upstream.mark_patched(self.plugin, 'UPSTREAM-README.md')
+        self.assertEqual(self.problems(), [])
+
+    def test_exclusion_survives_upstream_deletion_until_the_skill_is_installed(self):
+        skill = 'skills/returned/SKILL.md'
+        self.write(self.pack / skill, '# Returned\n')
+        self.commit('introduce skill')
+        self.assertEqual(self.pr_cli().returncode, 0)
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append('skills/returned/')
+        import_upstream.write_lock(self.plugin, lock)
+        import_upstream.sync(self.plugin, self.source)
+        (self.pack / skill).unlink()
+        self.write(self.pack / 'README.md', 'Run /returned.\n')
+        self.commit('remove skill while adding a reference')
+        import_upstream.sync(self.plugin, self.source)
+        self.assertTrue(any(p.startswith('UPSTREAM-README.md:1') for p in self.problems()))
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].remove('skills/returned/')
+        import_upstream.write_lock(self.plugin, lock)
+        self.write(self.pack / skill, '# Shipped again\n')
+        self.commit('restore the skill')
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.assertEqual(self.problems(), [])
+
     def test_pr_records_resolved_conflicts_before_accepting_new_files(self):
         path = 'UPSTREAM-README.md'
         target = self.plugin / path
@@ -1351,8 +1560,8 @@ class SyncPullRequestTests(ImportFixture):
         self.assertIsNone(check_release_notes.check_notes('0.1.10', notes))
 
         self.assertIn(f'https://github.com/example/pack/compare/{self.first}...{second}', text)
-        self.assertIn(
-            '### 분류되지 않은 새 원문 파일 (`vendor/pack` 기준 경로)\n\n- `skills/fresh/SKILL.md`', text)
+        self.assertIn('#### fresh · 결정 필요', text)
+        self.assertEqual(text.count('`skills/fresh/SKILL.md`'), 1)
         self.assertIn('### 원문에서 지워진 파일\n\n- `vendor/pack/agents/helper.md`', text)
         self.assertIn('### 충돌이 남은 파일\n\n- 없음', text)
         self.assertIn('### 내용 또는 실행 권한이 바뀐 원문 파일\n\n- `vendor/pack/skills/beta/SKILL.md`', text)
