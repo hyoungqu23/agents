@@ -1011,6 +1011,28 @@ class SyncPullRequestTests(ImportFixture):
         import_upstream.mark_patched(self.plugin, 'UPSTREAM-README.md')
         self.assertEqual(self.problems(), [])
 
+    def test_dot_plugin_uses_directory_namespace_with_a_legacy_lock(self):
+        self.assertNotIn('command_namespaces', import_upstream.read_lock(self.plugin))
+
+        def run(command):
+            return subprocess.run([sys.executable, '-B', str(self.scripts / 'import_upstream.py'),
+                                   command, '--plugin', '.', '--source', str(self.source)],
+                                  cwd=self.plugin, capture_output=True, text=True)
+
+        for command in ('check', 'sync'):
+            with self.subTest(command=command):
+                result = run(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+        lock = import_upstream.read_lock(self.plugin)
+        lock['reviewed_skill_skips'] = ['retired']
+        import_upstream.write_lock(self.plugin, lock)
+        self.write(self.plugin / 'README.md', '/demo:retired\n/other:retired\n')
+        result = run('check')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('README.md:1: remove the reference to excluded skill retired', result.stderr)
+        self.assertNotIn('README.md:2:', result.stderr)
+
     def test_skill_links_and_command_namespaces(self):
         self.write(self.pack / 'skills/fix/SKILL.md', '# Fix\n')
         self.write(self.pack / 'skills/fix/guide notes.md', '# A guide\n')

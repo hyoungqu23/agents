@@ -577,7 +577,7 @@ def fetched(lock, directory):
 def plugin_problems(plugin, lock, syncing=False):
     """Validate the recorded files, including ones the new upstream tree has deleted."""
     problems = misplaced_skips(lock) + inject_problems(lock)
-    namespaces = lock.get('command_namespaces', [plugin.name])
+    namespaces = lock.get('command_namespaces', [])
     if not isinstance(namespaces, list) or not all(
             isinstance(name, str) and re.fullmatch(r'[\w-]+', name) for name in namespaces):
         problems.append('command_namespaces: expected a list of plugin names')
@@ -689,7 +689,7 @@ def skill_references(plugin, lock, names):
     locations = {name: [] for name in names}
     if not locations:
         return locations
-    namespaces = set(lock.get('command_namespaces', [plugin.name]))
+    namespaces = set(lock.get('command_namespaces', [plugin.resolve().name]))
     known = set(locations).union(lock.get('external_skills', []), lock.get('reviewed_skill_skips', []))
     root = lock['upstream_root'].rstrip('/') + '/'
     for entry in lock['files']:
