@@ -1136,7 +1136,8 @@ def main(argv=None):
             print(problem, file=sys.stderr)
         return 1 if problems else 0
     seats = []
-    for role in args.role:
+    requested_roles = dict.fromkeys(args.role)
+    for role in requested_roles:
         if role == 'arena cross-judge pool' and role in roles:
             # One judge runs, chosen as start chooses it; the rest of the pool is not used.
             picked = pick_seat(roles, argparse.Namespace(role=role, index=args.judge_index,
@@ -1148,7 +1149,7 @@ def main(argv=None):
         else:
             seats.extend(dict(seat, role=role, index=i)
                          for i, seat in enumerate(roles.get(role, {'seats': []})['seats']))
-    unknown = [role for role in args.role if role not in roles]
+    unknown = [role for role in requested_roles if role not in roles]
     found = problems + [f'unknown role "{role}"' for role in unknown] + preflight(seats, args.reads, panel_quorum=True)
     for problem in found:
         print(problem, file=sys.stderr)

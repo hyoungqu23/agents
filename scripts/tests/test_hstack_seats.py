@@ -310,6 +310,14 @@ class PreflightTests(Fixture):
                 self.assertEqual(seats.main(['preflight', '--role', 'arena runners']), expected)
             self.assertIn('arena runners seat 2:', errors.getvalue())
 
+    def test_duplicate_role_cannot_supply_two_available_seats(self):
+        os.environ['FAKE_AGENTS'] = 'codex'
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            code = seats.main(['preflight', '--role', 'arena runners', '--role', 'arena runners'])
+        self.assertEqual(code, 2, errors.getvalue())
+        self.assertIn('arena runners seat 0:', errors.getvalue())
+
     def test_ready_machine_passes(self):
         self.assertEqual(self.problems('arena runners', reads=[self.workspaces / 'a/b']), [])
 
