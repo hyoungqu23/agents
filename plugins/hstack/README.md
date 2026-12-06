@@ -1,7 +1,5 @@
 # Hstack
 
-> **Not checked from a new session yet.** `arena`, `interrogate` and `swarm` start Orca workers, and the Orca adapter now covers every step of them. Until each has been run by its slash command in a new session, expect to find gaps; report them.
-
 Hstack is [pstack](https://github.com/cursor/plugins/tree/main/pstack) for Claude Code, imported with its source text intact. pstack is written by Lauren Tan and published under the MIT license; see [LICENSE](LICENSE) and the original [README](UPSTREAM-README.md).
 
 Hstack is for Claude Code only. Install it from this marketplace and call a skill with the plugin prefix:
@@ -15,6 +13,16 @@ Start work with `/hstack:hstack <goal>`. It checks your seats, then follows `pot
 
 Installing the `skills/` folder by itself is not supported. The skills link `docs/` in the plugin folder, and their short names (`how`, `why`, `tdd`) would be installed without a prefix.
 
+## Fresh-session verification
+
+| Command | Last completed session | Evidence still needed |
+| --- | --- | --- |
+| `/hstack:arena` | No session recorded | Candidate comparison, judge decision and selected patch |
+| `/hstack:interrogate` | No session recorded | Adversaries' findings checked against the frozen scope |
+| `/hstack:swarm` | No session recorded | Worker results collected in the final report |
+
+After running a command from a fresh Claude Code session, record its date, hstack version and transcript or report here. Record any steps that did not finish.
+
 ## What is imported
 
 Files come from `harness/pstack/claude-code/` in `cursor/plugins`, the Claude Code bundle that repository generates from pstack. [`upstream.lock.json`](upstream.lock.json) records the commit, every upstream file, and what was done with it.
@@ -23,6 +31,7 @@ Files come from `harness/pstack/claude-code/` in `cursor/plugins`, the Claude Co
 | --- | --- |
 | `verbatim` | Byte-for-byte the upstream file |
 | `injected` | The upstream file plus one generated line that points at [the Orca adapter](docs/harness/orca.md), below the first line that links the Claude Code adapter |
+| `patched` | Imported file edited here. Record its contents with the `patch` command below so later syncs merge the edit |
 | `skipped` | Not imported |
 | `local` | Written in this repository |
 
@@ -51,12 +60,21 @@ Every Monday the `hstack-upstream-sync` workflow compares `cursor/plugins` `main
 
 The pull request is opened by the workflow token, so its `validate` run waits for approval. Approve it first. `validate` then compares the lock with the upstream commit itself, which is what catches an upstream file the lock does not mention.
 
-To do the same by hand:
+For a manual release, use the same PR preparation command as the scheduled workflow. Run from the repository root, with the upstream checkout at the intended commit:
 
 ```sh
-python3 scripts/import_upstream.py sync --plugin plugins/hstack --source <checkout of cursor/plugins>
-python3 scripts/import_upstream.py check --plugin plugins/hstack --source <the same checkout>
+python3 scripts/sync_upstream_pr.py --plugin plugins/hstack --source "$UPSTREAM_CHECKOUT" \
+  --date "$(date +%F)" --body-file "${TMPDIR:-/tmp}/hstack-sync-pr.md"
 ```
+
+The command updates the lock, increments the patch version in both manifests and adds the newest `CHANGELOG.md` entry. Exit 3 means there is no release to prepare. Resolve and record any conflicts, classify the files listed in the generated PR body, then run:
+
+```sh
+python3 scripts/import_upstream.py check --plugin plugins/hstack --source "$UPSTREAM_CHECKOUT"
+./scripts/validate.sh
+```
+
+Include the plugin, its changelog and `.claude-plugin/marketplace.json` in the PR. If another hstack release reaches `main` first, update the PR branch with `main` and choose a fresh patch version in both manifests and the changelog. The `validate / hstack sync version` status on the sync PR rechecks the version when either branch advances.
 
 `sync` reads the checkout's `HEAD` commit, rewrites the imported files and inserts the generated line again. To classify new files in a sync pull request, check out the upstream commit named in its lock. Put the paths to leave out in `skip` first. Folder prefixes need a trailing slash, such as `skills/statechart/`. `sync --accept-new` rejects unmatched new exclusions. A rule that previously skipped files stays valid if upstream removes them, and skips them again if they return. Without `--accept-new`, such a prefix and a prefix that matches files already imported get a warning. Existing imports keep their classification.
 
