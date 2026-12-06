@@ -71,8 +71,11 @@ PANEL_RUNNERS = ('arena runners', 'interrogate reviewers')
 # seat but is not a panel seat: read-only arms start on current, the others on new-child.
 PANEL_WORKTREES = ('path',)
 RACE_WORKTREES = ('path', 'current', 'new-child')
-VENDOR_WORDS = re.compile(r'claude|codex|agy|gemini|gpt|openai|anthropic|google|opus|fable|sonnet'
-                          r'|haiku|neon|argon|hydrogen|flash', re.I)
+# Match complete model/vendor tokens. These two compound project terms have a
+# separate meaning and are allowed even when used as the worktree slug.
+VENDOR_WORDS = re.compile(
+    r'(?<![a-z])(?:claude|codex|agy|gemini|gpt|openai|anthropic|google(?![-_]sso(?![a-z]))'
+    r'|opus|fable|sonnet|haiku|neon|argon|hydrogen|flash(?![-_]messages(?![a-z])))(?![a-z])', re.I)
 REPORT_RULES = ('command(orca orchestration send)', 'command(orca orchestration check)')
 # start's exit codes, as the last line of its output names them.
 STATUSES = {0: 'started', 1: 'failed', 2: 'refused', 3: 'unknown'}
@@ -219,13 +222,15 @@ def covered(path, rules):
     for rule in rules:
         found = re.fullmatch(r'read_file\((.+)\)', rule)
         if found:
+            if found.group(1) == '*':
+                return True
             folder = Path(found.group(1)).resolve()
             if target == folder or folder in target.parents:
                 return True
     return False
 
 
-def preflight(seats, reads=()):
+def preflight(seats, reads=(), *, panel_quorum=False):
     """Everything that stops these seats from starting now, as sentences."""
     problems = []
     try:
@@ -243,34 +248,42 @@ def preflight(seats, reads=()):
     if agents is None:
         problems.append('`orca agent installed` failed, so the seats cannot be checked')
         agents = set(CLIS.values())
+    rules = agy_rules() if any(seat['cli'] == 'agy' for seat in seats) else []
+    checked = {}
     for seat in seats:
-        if shutil.which(seat['cli']) is None:
-            problems.append(f'{seat["cli"]} is not installed on this computer')
-            continue
-        if CLIS[seat['cli']] not in agents:
-            problems.append(f'Orca cannot start the {CLIS[seat["cli"]]} agent here; '
-                            'enable it in Orca\'s agent settings')
-            continue
-        if seat['cli'] != 'agy':
-            continue
-        if models is None:
-            models = agy_models()
-        if models is None:
-            problems.append('`agy models` failed, so the agy model cannot be checked')
-        elif seat['model'] not in models:
-            allowed = sorted(m for m in models
-                             if m.startswith('gemini-') and 'orchestrator' not in m)
-            problems.append(f'agy does not offer {seat["model"]}; it offers {", ".join(allowed)}')
-    if any(seat['cli'] == 'agy' for seat in seats):
-        rules = agy_rules()
-        for rule in REPORT_RULES:
-            if rule not in rules:
-                problems.append(f'agy cannot report without asking: add "{rule}" to '
-                                'permissions.allow in ~/.gemini/antigravity-cli/settings.json')
-        for path in reads:
-            if not covered(path, rules):
-                problems.append(f'agy would ask before reading {path}: add a read_file rule '
-                                'for a folder that holds it')
+        cli = seat['cli']
+        issues = []
+        if shutil.which(cli) is None:
+            issues.append(f'{cli} is not installed on this computer')
+        elif CLIS[cli] not in agents:
+            issues.append(f'Orca cannot start the {CLIS[cli]} agent here; enable it in Orca settings')
+        elif cli == 'agy':
+            if models is None:
+                models = agy_models()
+            if models is None:
+                issues.append('`agy models` failed, so the agy model cannot be checked')
+            elif seat['model'] not in models:
+                allowed = sorted(m for m in models if m.startswith('gemini-') and 'orchestrator' not in m)
+                issues.append(f'agy does not offer {seat["model"]}; it offers {", ".join(allowed)}')
+            for rule in REPORT_RULES:
+                if rule not in rules:
+                    issues.append(f'agy cannot report without asking: add "{rule}" to permissions.allow')
+            for path in reads:
+                if not covered(path, rules):
+                    issues.append(f'agy would ask before reading {path}: add a read_file rule for its folder')
+        checked.setdefault(seat.get('role'), []).append((seat, issues))
+
+    for role, results in checked.items():
+        available = [s['cli'] for s, issues in results if not issues]
+        proceed = (panel_quorum and role in PANEL_RUNNERS and len(available) >= 2
+                   and any(cli in ('codex', 'agy') for cli in available))
+        for seat, issues in results:
+            for issue in issues:
+                message = f'{role} seat {seat["index"]}: {issue}' if role else issue
+                if proceed:
+                    print(f'dropout: {message}', file=sys.stderr)
+                else:
+                    problems.append(message)
     return list(dict.fromkeys(problems))
 
 
@@ -724,7 +737,7 @@ def start_checked(args, attempt):
                                           or same_folder(root, worktree_root(Path.cwd()))):
         refused.append(f'{args.worktree} is in {root}, the coordinator or the checkout start runs in; '
                        'give each panel seat its own worktree')
-    refused += preflight([seat], args.reads)
+    refused += preflight([dict(seat, role=args.role, index=index)], args.reads)
     if refused:
         return refuse(refused)
 
@@ -1131,11 +1144,12 @@ def main(argv=None):
             if isinstance(picked, str):
                 problems = problems + [picked]
             else:
-                seats.append(picked[1])
+                seats.append(dict(picked[1], role=role, index=picked[0]))
         else:
-            seats += roles.get(role, {'seats': []})['seats']
+            seats.extend(dict(seat, role=role, index=i)
+                         for i, seat in enumerate(roles.get(role, {'seats': []})['seats']))
     unknown = [role for role in args.role if role not in roles]
-    found = problems + [f'unknown role "{role}"' for role in unknown] + preflight(seats, args.reads)
+    found = problems + [f'unknown role "{role}"' for role in unknown] + preflight(seats, args.reads, panel_quorum=True)
     for problem in found:
         print(problem, file=sys.stderr)
     return 2 if found else 0
