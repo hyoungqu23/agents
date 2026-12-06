@@ -94,7 +94,32 @@ def listing(title, items, empty):
     return lines + ['']
 
 
-def body(old, new, report, version):
+def skill_decisions(plugin, lock, report):
+    root = lock['upstream_root'].rstrip('/') + '/'
+    paths = sorted(path.removeprefix(root) for path in report['unclassified'] + report['new'])
+    names = [match[1] for path in paths if (match := import_upstream.SKILL_FILE.fullmatch(path))]
+    if not names:
+        return []
+    references = import_upstream.skill_references(plugin, lock, names)
+    states = {entry.get('upstream'): entry['status'] for entry in lock['files']}
+    lines = ['### 새 스킬 분류', '',
+             '이 PR의 원문 커밋에서 스킬별로 결정합니다. 가져올 파일은 `include`에 정확한 경로를 각각 적고 '
+             '`sync`를 실행합니다. 실행 구성요소는 아래 별도 검토 목록에서도 확인합니다. '
+             '심볼릭 링크는 `skip`에 적습니다. 다른 미분류 파일은 그대로 남습니다.', '',
+             '제외할 때는 스킬 폴더를 끝의 `/`까지 `skip`에 적고 `sync`를 실행합니다. '
+             '도움말과 가이드에서 해당 스킬의 호출 예시와 링크를 제거하고 각 파일을 `patch`로 기록합니다. '
+             '마지막으로 `check --source`로 확인합니다.', '']
+    for name in names:
+        folder = f'skills/{name}/'
+        state = states.get(root + folder + 'SKILL.md')
+        decision = '제외' if state == 'skipped' else '가져옴' if state else '결정 필요'
+        lines += [f'#### {name} · {decision}', '', f'- 폴더: `{folder}`',
+                  '- 파일: ' + ', '.join(f'`{p}`' for p in paths if p.startswith(folder)),
+                  '- 참조 위치: ' + (', '.join(f'`{where}`' for where in references[name]) or '없음'), '']
+    return lines
+
+
+def body(old, new, report, version, skills=()):
     """The pull request description, in the language this repository's PRs use."""
     repository = new['repository']
     root = new['upstream_root']
@@ -118,15 +143,16 @@ def body(old, new, report, version):
         '항목에서 `upstream`, `upstream_blob`, `applied_blob`을 빼고 `status`를 `local`로 바꿉니다.',
         f"4. 아래 \"분류되지 않은 새 원문 파일\"을 분류합니다. 먼저 원문 체크아웃을 이 PR의 기준 커밋 "
         f"`{new['commit']}`로 맞춥니다. 더 새로운 커밋에서 돌리면 이 목록에 없는 파일까지 들어옵니다. "
-        '들이지 않을 파일의 경로를 아래에 '
+        '새 스킬이 있으면 먼저 아래 스킬별 안내에 따라 분류합니다. 나머지 파일 중 들이지 않을 경로를 아래에 '
         '적힌 그대로 먼저 잠금 파일의 `skip`에 더합니다. 실행 구성요소는 내용을 검토한 뒤 가져올 파일의 '
         '정확한 경로를 잠금 파일의 `include` 배열에 한 개씩 적습니다. 삭제 후 돌아온 실행 파일의 새 버전을 '
         '거절하려면 그 파일의 정확한 경로를 `skip`에 적습니다. 마지막으로 승인한 파일은 `local`로 남습니다. '
-        '결정을 기록한 뒤 '
+        '나머지 일반 파일을 모두 가져오기로 결정한 뒤에만 '
         '`python3 scripts/import_upstream.py sync --accept-new --plugin <플러그인 경로> '
         '--source <원문 체크아웃 경로>`를 실행합니다. 로컬 사본도 필요 없으면 동기화 후 파일과 해당 `local` 항목을 함께 지웁니다.',
         '',
     ]
+    lines.extend(skills)
     # Keep paths ready to paste into skip or include, both relative to the root.
     new_symlinks = set(report['new_symlinks'])
     new_runtime = set(report['new_runtime'])
@@ -178,7 +204,7 @@ def prepare(repo, plugin, source, date):
     note = (f"Sync with `{new['repository'].removeprefix('https://github.com/')}` at "
             f"`{new['commit'][:7]}` (upstream version {new.get('version', 'unknown')}).")
     release(repo, plugin, name, version, with_release(notes, version, date, note))
-    return body(old, new, report, version)
+    return body(old, new, report, version, skill_decisions(plugin, new, report))
 
 
 def main(argv=None):

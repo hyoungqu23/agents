@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 import import_upstream  # noqa: E402
 import sync_upstream_pr  # noqa: E402
 import upstream_lock  # noqa: E402
+from test_review_skill_install import broken_links  # noqa: E402
 
 REPO_ROOT = Path(__file__).parents[2]
 LOCKED_PLUGINS = sorted(
@@ -962,6 +963,55 @@ class SyncPullRequestTests(ImportFixture):
 
     def prepare(self):
         return sync_upstream_pr.prepare(self.repo, self.plugin, self.source, '2026-02-03')
+
+    def test_skill_decision_lists_files_and_references_and_preserves_other_decisions(self):
+        self.write(self.pack / 'docs/guide.md', 'Existing help.\n')
+        self.commit('seed existing help')
+        import_upstream.sync(self.plugin, self.source, accept_new=True)
+        self.write(self.pack / 'docs/guide.md', 'See [the guide](../skills/new-skill/SKILL.md).\n')
+        self.write(self.pack / 'skills/new-skill/SKILL.md', '# New skill\n')
+        self.write(self.pack / 'skills/new-skill/notes.md', 'Notes.\n')
+        self.write(self.pack / 'README.md', 'Run [/new-skill](skills/new-skill/SKILL.md).\n')
+        self.write(self.pack / 'unrelated.txt', 'Other change.\n')
+        self.commit('add skill and update guide')
+        result = self.pr_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = (self.repo / 'pr.md').read_text()
+        self.assertIn('new-skill · 결정 필요', body)
+        self.assertIn('`skills/new-skill/notes.md`', body)
+        self.assertIn('UPSTREAM-README.md:1', body)
+        self.assertIn('docs/guide.md:1', body)
+        lock = import_upstream.read_lock(self.plugin)
+        lock['include'] = ['skills/new-skill/SKILL.md', 'skills/new-skill/notes.md']
+        import_upstream.write_lock(self.plugin, lock)
+        report = import_upstream.sync(self.plugin, self.source)
+        self.assertTrue((self.plugin / 'skills/new-skill/SKILL.md').is_file())
+        self.assertEqual(report['unclassified'], ['vendor/pack/unrelated.txt'])
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append('unrelated.txt')
+        import_upstream.write_lock(self.plugin, lock)
+        import_upstream.sync(self.plugin, self.source)
+        self.assertEqual(self.problems(), [])
+        self.assertIn('skills/gone/', lock['skip'])
+        installed = self.repo / 'installed'
+        shutil.copytree(self.plugin, installed)
+        self.assertEqual(broken_links(installed, installed / 'skills/new-skill'), [])
+        self.assertEqual(broken_links(installed, installed / 'docs'), [])
+
+    def test_skipping_a_new_skill_requires_fixing_shipped_help(self):
+        self.write(self.pack / 'skills/new-skill/SKILL.md', '# New skill\n')
+        self.write(self.pack / 'README.md', 'Run /new-skill here.\n')
+        self.commit('add new command')
+        self.assertEqual(self.pr_cli().returncode, 0)
+        lock = import_upstream.read_lock(self.plugin)
+        lock['skip'].append('skills/new-skill/')
+        import_upstream.write_lock(self.plugin, lock)
+        import_upstream.sync(self.plugin, self.source)
+        self.assertFalse((self.plugin / 'skills/new-skill').exists())
+        self.assertTrue(any('UPSTREAM-README.md:1' in p for p in self.problems()))
+        self.write(self.plugin / 'UPSTREAM-README.md', 'Use the installed commands.\n')
+        import_upstream.mark_patched(self.plugin, 'UPSTREAM-README.md')
+        self.assertEqual(self.problems(), [])
 
     def test_pr_records_resolved_conflicts_before_accepting_new_files(self):
         path = 'UPSTREAM-README.md'

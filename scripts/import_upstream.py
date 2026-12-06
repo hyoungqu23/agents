@@ -35,6 +35,8 @@ import argparse
 import hashlib
 import json
 import subprocess
+import posixpath
+import re
 import sys
 import tempfile
 from pathlib import Path, PurePosixPath
@@ -322,6 +324,8 @@ def sync(plugin, source, accept_new=False):
     # name the commit the files were read from.
     commit = checked_out_commit(source)
     files = upstream_files(source, commit, root.rstrip('/'))
+    retired_before = lock.get('retired_skip', [])
+    guarded_skills = set(lock.get('reviewed_skill_skips', []))
     unmatched = unmatched_skips(lock, files, root)
     # A previously matched exclusion stays valid while its upstream files are
     # gone. Keep that history across syncs, since the lock drops absent files.
@@ -451,6 +455,10 @@ def sync(plugin, source, accept_new=False):
 
         previous = entry['status']
         entry = {'upstream': upstream, 'status': previous, 'upstream_blob': blob}
+        if (previous == 'skipped' and lock.get('commit') and upstream not in known
+                and (skill := SKILL_FILE.fullmatch(relative))
+                and not any(under(relative, prefix) for prefix in retired_before)):
+            guarded_skills.add(skill[1])
         if entry['status'] != 'skipped':
             entry['path'] = placed(lock, relative)
             data = git_output(source, 'cat-file', 'blob', blob)
@@ -521,6 +529,10 @@ def sync(plugin, source, accept_new=False):
             report['removed'].append(upstream)
             entries.append(entry)
 
+    # Keep an explicit exclusion across upstream deletion and reintroduction.
+    # Existing skipped skills retain the help policy they had before this check.
+    if guarded_skills:
+        lock['reviewed_skill_skips'] = sorted(guarded_skills)
     lock['files'] = entries
     # Approval covers this sync's inputs only. A missing file or symbolic link
     # may later become a different, importable file at the same path.
@@ -655,10 +667,47 @@ def plugin_problems(plugin, lock, syncing=False):
     return problems
 
 
+SKILL_FILE = re.compile(r'skills/([a-zA-Z0-9_-]+)/SKILL\.md')
+
+
+def skill_references(plugin, lock, names):
+    """Locations in shipped upstream Markdown that link to or invoke a reviewed skill."""
+    locations = {name: [] for name in names}
+    if not locations:
+        return locations
+    commands = '|'.join(map(re.escape, sorted(locations)))
+    command = re.compile(rf'(?<![\w/.:-])/(?:[\w-]+:)?({commands})(?![\w/-])')
+    named = re.compile(rf'\*\*({commands})\*\* skill\b')
+    targets = {f'skills/{name}/SKILL.md': name for name in locations}
+    for entry in lock['files']:
+        path = entry.get('path', '')
+        if entry['status'] not in IMPORTED or not path.lower().endswith('.md'):
+            continue
+        for number, line in enumerate((plugin / path).read_text(encoding='utf-8', errors='replace').splitlines(), 1):
+            found = set(command.findall(line)) | set(named.findall(line))
+            for destination in re.findall(r'\]\(<?([^\s#)>]+)', line):
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), destination))
+                if target in targets:
+                    found.add(targets[target])
+            for name in found:
+                if not path.startswith(f'skills/{name}/'):
+                    locations[name].append(f'{path}:{number}')
+    return locations
+
+
 def check(plugin, source=None):
     """List what disagrees between the lock, the plugin folder and a checkout."""
     lock = read_lock(plugin)
     problems = plugin_problems(plugin, lock)
+    if not problems:
+        root = lock['upstream_root'].rstrip('/') + '/'
+        skipped = [match[1] for entry in lock['files']
+                   if entry['status'] == 'skipped'
+                   and (match := SKILL_FILE.fullmatch(entry['upstream'].removeprefix(root)))
+                   and match[1] in lock.get('reviewed_skill_skips', [])]
+        for name, references in skill_references(plugin, lock, skipped).items():
+            problems.extend(f'{where}: remove the reference to excluded skill {name} and record the patch'
+                            for where in references)
     if source is not None:
         problems += compare_with_source(lock, source)
     return problems
