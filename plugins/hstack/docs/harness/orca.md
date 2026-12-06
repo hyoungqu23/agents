@@ -356,27 +356,13 @@ Each seat works in its own worktree, which you create before the start so the wo
 Freeze the scope once, before the first seat, so every seat starts from the same code even when a seat waits for a free slot. For `interrogate` the scope is the changes under review. For `arena` it is your checkout as it is, `<paths>` is `.`, and the base is the saved commit, so each candidate starts from your uncommitted work too.
 
 1. Write `<paths>` relative to the top of your checkout: for `interrogate`, the paths the user named, each prefixed with `git rev-parse --show-prefix` when you are in a subfolder, or `.` when the scope is the whole branch. Use the same `<paths>` in the spec.
-2. Save the commit, the base commit the seats diff from, the tracked changes, the untracked files and the files the scope holds under `<snapshot>`: the run record's path without `.json`, plus `-scope`, as an absolute path. A new run's record is new, so `mkdir` without `-p` refuses a folder an earlier run left. The `&&` stops at the first command that fails:
+2. Freeze the scope under the run record's absolute path without `.json`, followed by `-scope`. Use a new directory outside the checkout. Pass each top-relative pathspec as a separate quoted argument after `--`, or use `.` for the whole checkout. For a branch review, add `--base-branch "<base branch>"` before `--` to record its merge base. Otherwise the base is the current commit. The snapshot reads tracked files from disk, including files Git marks assume-unchanged. It reads through a private index and preserves the checkout's flags. The command prints the saved HEAD.
 
    ```sh
-   cd "$(git rev-parse --show-toplevel)" &&
-   mkdir -p "$(dirname <snapshot>)" &&
-   mkdir <snapshot> <snapshot>/files &&
-   git rev-parse HEAD > <snapshot>/head &&
-   <base> > <snapshot>/base &&
-   git diff --no-ext-diff --no-textconv --no-color --submodule=short --ignore-submodules=dirty --unified=3 --src-prefix=a/ --dst-prefix=b/ --binary "$(cat <snapshot>/head)" -- <paths> > <snapshot>/tracked.patch &&
-   git ls-files --others --exclude-standard -z -- <paths> > <snapshot>/untracked &&
-   rsync -a --from0 --files-from=<snapshot>/untracked ./ <snapshot>/files/ &&
-   cp -p "$(git rev-parse --path-format=absolute --git-path index)" <snapshot>/scope.index &&
-   git ls-files -z -- <paths> > <snapshot>/tracked &&
-   GIT_INDEX_FILE=<snapshot>/scope.index git update-index -z --add --remove --ignore-skip-worktree-entries --stdin < <snapshot>/tracked &&
-   GIT_INDEX_FILE=<snapshot>/scope.index git --literal-pathspecs add -f --pathspec-from-file=<snapshot>/untracked --pathspec-file-nul &&
-   GIT_INDEX_FILE=<snapshot>/scope.index git ls-files -s -z -- <paths> > <snapshot>/scope.files
+   python3 "<hstack>/scripts/hstack_panel.py" snapshot --snapshot "<snapshot>" -- "<path>"
    ```
 
-   `<base>` is `git merge-base <base branch> "$(cat <snapshot>/head)"` when the scope is the branch, or `cat <snapshot>/head` when it is only uncommitted work. When the block fails, report the command and its output and start no seat. A symbolic link whose target is missing is known to fail here.
-
-   Keep the diff options. Without them your Git configuration decides what the patch holds: color, an external diff tool, or a `diff=` driver or textconv in `.gitattributes` writes text that `apply` skips without an error, a `diff.context` of 0 makes `apply` put an added line at the end of its file, and a submodule setting can drop a submodule's new commit. `--ignore-submodules=dirty` leaves out uncommitted work inside a submodule, which a patch cannot carry. The last five lines stage the scope in a copy of your index, so your own index stays as it is, and save each file's mode and object in `scope.files`, which the seat copy checks against. The tracked files go to `update-index` through a file, not a pipe, because a pipe hides a failure of the command on its left. `cp -p` keeps the index's time, for the reason Verify gives. `update-index` stages a submodule's new commit even when `.gitmodules` tells `git add` to ignore it, as the patch does. `--ignore-skip-worktree-entries` keeps a file that a sparse checkout leaves off the disk from being staged as deleted; the patch leaves it alone too. `--literal-pathspecs` makes `add` take each untracked file's name as it is, so a name such as `draft[12].txt` or `:notes.md` is not read as a pattern. `<paths>` stays a pattern, read the same way by every command here.
+   If the snapshot fails, report the command and error and stop before starting a seat. It refuses a directory inside the checkout that Git does not ignore, and an untracked folder in the scope that is a Git repository of its own. A failed snapshot removes the directory it created.
 
 Then, for each seat:
 
@@ -384,20 +370,16 @@ Then, for each seat:
 2. Create it from the saved commit:
 
    ```sh
-   orca worktree create --environment local --name <name> --base-branch "$(cat <snapshot>/head)" --parent-worktree current --json
+   orca worktree create --environment local --name "<name>" --base-branch "<saved HEAD>" --parent-worktree current --json
    ```
 
-3. Copy the saved changes in and stage them. `apply --index` stages the tracked changes, deletions and files added with `git add -f` included; `--whitespace=nowarn` keeps an `apply.whitespace` setting from changing their lines. The `add` line stages the untracked files, each by its exact name as the snapshot does; `-f` keeps a `.gitignore` change outside `<paths>` from blocking them. The `cmp` line compares the seat's staged files under `<paths>` with `scope.files`, mode and content, so a change the patch lost or put in the wrong place stops here instead of starting a seat on old code. When `ls-files` fails, `cmp` gets nothing and stops the block too. When only untracked files changed, the patch is empty and the check still passes. The last line saves what the seat was given, which Verify compares with:
+3. Stage the frozen scope in the fresh worktree. The command checks the staged paths, file modes and Git object IDs against the snapshot, including when the only changes are untracked. After the comparison succeeds, it records the starting tree and binds the seat letter to that worktree. Use that same worktree for `changed` and `patch`. Only one letter can use each worktree in a snapshot. A path to a subdirectory selects the whole Git worktree for all seat commands. Snapshots that predate coordinator or seat binding need a fresh snapshot and seed before applying a patch. It refuses a worktree at another commit, a seat it already seeded, and a worktree that holds an unstaged edit or an untracked file the snapshot lacks, because Verify would report those as the worker's. It also refuses a change staged outside the paths, which would enter the saved tree unseen by Verify and Phase E. Ignored files may stay.
 
    ```sh
-   git -C <worktree> apply --index --allow-empty --whitespace=nowarn <snapshot>/tracked.patch &&
-   rsync -a --from0 --files-from=<snapshot>/untracked <snapshot>/files/ <worktree>/ &&
-   git -C <worktree> --literal-pathspecs add -f --pathspec-from-file=<snapshot>/untracked --pathspec-file-nul &&
-   git -C <worktree> ls-files -s -z -- <paths> | cmp - <snapshot>/scope.files &&
-   git -C <worktree> write-tree > <snapshot>/<letter>.tree
+   python3 "<hstack>/scripts/hstack_panel.py" seed "<letter>" --snapshot "<snapshot>" --worktree "<worktree>"
    ```
 
-   When it fails, do not start the seat. Report the command and its output, then compare `git -C <worktree> status` with yours and fix the copy by hand, or treat the seat as a dropout. When `cmp` reports a difference, the seat's files differ from yours even though `apply` succeeded. A rename that changes only letter case, and an untracked folder that is a Git repository of its own, are known to fail here.
+   A copy refuses a symbolic link in a destination file's parent directories. If the copy fails, report the error. To repair the seat, fix the paths the error names in its worktree, stage them, and run the same command again. It then checks the worktree as it is, with the same checks, and saves the tree only when they pass. Otherwise count the seat as a dropout. Do not start a seat until the command succeeds. A rename that changes only letter case fails on a case-insensitive file system, and the error names it.
 
 4. Start the seat in it with `--worktree path:<worktree>`. A panel seat takes no other selector. `start` refuses with exit 2, before it starts anything:
 
@@ -416,19 +398,13 @@ Write the spec as Workers says. Leave out `--instructions`: a panel worker follo
 
 Rerun each reported command yourself in that seat's worktree, where its repros are, after the worker reports. Read the output yourself; a worker's description of its output is not evidence.
 
-First list what the worker changed in its worktree since it was given the scope, without touching its Git state. The first five lines compare through a separate index, so the worktree's own index stays as the worker left it, and it covers commits, deletions and untracked files. The separate index starts as a copy of the worktree's own index, so a tracked file that `.gitignore` matches is not reported as deleted, and a file the worker added with `git add -f` is reported. `cp -p` keeps the index's time, without which Git misses a file edited in the same second as the index was written and left the same size. `update-index` stages a submodule's new commit that `.gitmodules` tells `git add` to ignore, and `--ignore-submodules=dirty` shows it, so the list and Phase E see it. `--ignore-skip-worktree-entries` keeps a file that the seat's sparse checkout leaves off the disk from being listed, and brought into your checkout, as deleted. The diff still compares with what the seat was given. The `find` line lists every file written since, ignored files such as `.env.local` included. When any line fails, the last line deletes `<letter>.index`, so Phase D and Phase E never read a list that misses part of the change:
+List changes against the tree the seat received. Run this after the worker finishes. The command uses a separate index and also lists newer files, including ignored configuration files. It preserves the worker's index. A failed comparison invalidates the index for Phase D and Phase E.
 
 ```sh
-cp -p "$(git -C <worktree> rev-parse --path-format=absolute --git-path index)" <snapshot>/<letter>.index &&
-GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> add -A &&
-GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> ls-files -z > <snapshot>/<letter>.tracked &&
-GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> update-index -z --add --remove --ignore-skip-worktree-entries --stdin < <snapshot>/<letter>.tracked &&
-GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> diff --cached --no-color --ignore-submodules=dirty --name-status "$(cat <snapshot>/<letter>.tree)" &&
-find <worktree> -newer <snapshot>/<letter>.tree -type f -not -path '<worktree>/.git' ||
-{ rm -f <snapshot>/<letter>.index; false; }
+python3 "<hstack>/scripts/hstack_panel.py" changed "<letter>" --snapshot "<snapshot>" --worktree "<worktree>"
 ```
 
-When the block fails, report the command and its output. You cannot tell what that worker changed, so treat its change as unknown: for `interrogate`, report the seat's findings as unverified; for `arena`, leave the candidate out of the judge and the pick, and say why.
+If the comparison fails, report the error. Mark that seat's findings unverified in `interrogate`, or exclude its candidate from the judge and the pick in `arena`.
 
 A failure that needs one of those changes, to the code under review or to a file it reads such as configuration, is the worker's, not the scope's. Keep the finding only when the command runs the scope's code and files as they were given, plus repro scripts and tests the worker added. When you cannot tell what the command reads, report it as unverified.
 
@@ -457,22 +433,13 @@ Follow the skill with Panels, `arena runners` as the role and `candidate` as the
   ```
 
   `start` picks the pool's first seat that is not `claude`. When a playbook checked the judge before its first step and that seat failed, check the next one that is not `claude` with `preflight --role "arena cross-judge pool" --judge-index <n>` instead of stopping, and pass the `--index` that passed to `start`. The judge spec gives the rubric, and for each candidate its worktree path and the files it changed, so the judge reads those files there. It names candidates only by their worktree, never by seat, and tells the judge not to edit anything. When `start` refuses or the judge drops out, start the next seat of the pool that is not `claude` with `--index`. When none is left, skip the judge and say so.
-- Phase D. Read each candidate's change with `GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> diff --cached --ignore-submodules=dirty "$(cat <snapshot>/<letter>.tree)"` and read the rationales from the reports.
-- Phase E. Bring the base in from your checkout, which still holds the frozen scope. The `test` line stops when Verify left no `<letter>.index`: Git reads a missing index as an empty one, and the patch would then delete every file. The next line saves the tree the candidate left. The `--raw` and `grep` lines stop on a submodule the candidate moved: `git apply` cannot move a submodule in a checkout and skips it with only a warning. The list goes through a file, so a failing `diff` stops the block instead of leaving `grep` nothing to find. The `--binary` line saves the candidate's change as a patch, with the snapshot's diff options and for the same reason. The next three apply the patch to a scratch index at what the candidate was given and check that it gives the candidate's tree, before anything touches your checkout. The last line applies it from the top of your checkout: from a subfolder, a plain `git apply` applies nothing and still succeeds.
+- Phase D. Read each candidate's change with `python3 "<hstack>/scripts/hstack_panel.py" changed "<letter>" --snapshot "<snapshot>" --worktree "<worktree>" --diff` and read the rationales from the reports.
+- Phase E. From your checkout, apply the selected candidate after its successful comparison. The command verifies that the patch reproduces the candidate's tree in a scratch index before applying it. If the candidate moved a submodule, the patch differs from the verified tree, or it no longer applies to your checkout, report the error and stop. Fold grafts in by hand as the skill says.
 
   ```sh
-  test -f <snapshot>/<letter>.index &&
-  GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> write-tree > <snapshot>/base.tree &&
-  GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> diff --cached --no-color --ignore-submodules=dirty --raw "$(cat <snapshot>/<letter>.tree)" > <snapshot>/base.raw &&
-  ! grep -E '^:([0-7]+ )?160000 ' <snapshot>/base.raw &&
-  GIT_INDEX_FILE=<snapshot>/<letter>.index git -C <worktree> diff --cached --no-ext-diff --no-textconv --no-color --submodule=short --ignore-submodules=dirty --unified=3 --src-prefix=a/ --dst-prefix=b/ --binary "$(cat <snapshot>/<letter>.tree)" > <snapshot>/base.patch &&
-  GIT_INDEX_FILE=<snapshot>/base.index git -C <worktree> read-tree "$(cat <snapshot>/<letter>.tree)" &&
-  GIT_INDEX_FILE=<snapshot>/base.index git -C <worktree> apply --cached --whitespace=nowarn <snapshot>/base.patch &&
-  GIT_INDEX_FILE=<snapshot>/base.index git -C <worktree> write-tree | cmp - <snapshot>/base.tree &&
-  git -C "$(git rev-parse --show-toplevel)" apply --whitespace=nowarn <snapshot>/base.patch
+  python3 "<hstack>/scripts/hstack_panel.py" patch "<letter>" --snapshot "<snapshot>" --worktree "<worktree>"
   ```
 
-  When the `test` line fails, run Verify for that candidate first, and leave the candidate out when Verify fails, as it says. When the `grep` line prints a line, the candidate moved the submodule it names: report the submodule and the commit it moved to, and stop. When `cmp` reports a difference, the patch does not reproduce the candidate's change: report that and stop. When it does not apply because your checkout changed, report that and stop. Fold grafts in by hand as the skill says.
 - Phase F runs in your checkout.
 - The synthesis note names candidates by letter and adds each letter's seat from the run record, so the reader learns which vendor wrote what only after the pick.
 
