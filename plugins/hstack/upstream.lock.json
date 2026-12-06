@@ -3324,6 +3324,10 @@
       "status": "local"
     },
     {
+      "path": "docs/harness/orca-panels.md",
+      "status": "local"
+    },
+    {
       "path": "docs/harness/orca.md",
       "status": "local"
     },
