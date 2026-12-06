@@ -1102,7 +1102,7 @@ def prune(days):
         return refuse(['--older-than must be a positive number of days'])
     cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
     failures = []
-    for record in sorted(state_dir().glob('*.json')):
+    for record in sorted(state_dir().resolve().glob('*.json')):
         if record.is_symlink() or not record.is_file():
             continue
         try:
@@ -1121,7 +1121,8 @@ def prune(days):
                     request = entry.get('request_id', '')
                     if re.fullmatch(r'[a-zA-Z0-9-]*[a-fA-F0-9]{8}', request):
                         spec = record.with_name(f'{record.stem}.{request[-8:]}.spec.md')
-                        if entry.get('spec') == str(spec):
+                        saved = Path(entry.get('spec') or '')
+                        if saved.is_absolute() and saved.name == spec.name and saved.parent.resolve() == record.parent:
                             spec.unlink(missing_ok=True)
                 record.unlink()
                 print(record)

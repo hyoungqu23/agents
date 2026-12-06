@@ -1303,6 +1303,37 @@ class RetentionTests(Fixture):
                 self.assertEqual(self.cli('prune', '--older-than', '30').returncode, 0)
                 self.assertEqual([p for p in folder.iterdir() if not p.name.endswith('.lock')], [])
 
+    def test_prune_removes_generated_spec_through_a_linked_state_directory(self):
+        volume = self.root / 'state-volume'
+        volume.mkdir()
+        (self.home / '.local').mkdir(exist_ok=True)
+        (self.home / '.local/state').symlink_to(volume, target_is_directory=True)
+        self.record = seats.state_dir() / 'run.json'
+        os.environ['FAKE_RECORD'] = str(self.record)
+        self.assertEqual(self.start(index='1'), 0)
+        data = json.loads(self.record.read_text())
+        spec = Path(data['seats'][0]['spec'])
+        self.assertTrue(spec.is_file())
+        result = self.cli('finish', '--record', str(self.record), '--dispatch',
+                          data['seats'][0]['dispatch_id'], '--accepted', '1', '--rejected', '0',
+                          '--reason', 'verified')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.cli('close-run', '--record', str(self.record)).returncode, 0)
+        data = json.loads(self.record.read_text())
+        data['completed'] = '2020-01-01T00:00:00+00:00'
+        unmanaged = self.root / 'run.deadbeef.spec.md'
+        unmanaged.touch()
+        decoy = self.record.with_name(unmanaged.name)
+        decoy.touch()
+        data['seats'].append(dict(data['seats'][0], request_id='deadbeef', spec=str(unmanaged)))
+        self.record.write_text(json.dumps(data))
+        result = self.cli('prune', '--older-than', '30')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(spec.exists())
+        self.assertFalse(self.record.exists())
+        self.assertTrue(unmanaged.is_file())
+        self.assertTrue(decoy.is_file())
+
     def test_prune_preserves_an_unrecognized_snapshot(self):
         folder = seats.state_dir()
         folder.mkdir(parents=True)
