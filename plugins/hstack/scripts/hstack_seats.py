@@ -5,6 +5,8 @@
     validate   check the seats file; setup-pstack runs this before it finishes
     preflight  check that the seats of the named roles can start now
     start      check one seat, record the request, then start it as an Orca worker
+    close-run  mark a completed run eligible for retention cleanup
+    prune      remove completed runs older than the requested number of days
     finish     record a settled worker's finish time, usage and outcome by Dispatch or request
 
 A seat is `<cli> [<model> [<effort>]]` with cli `claude`, `codex` or `agy`.
@@ -693,6 +695,8 @@ def start_checked(args, attempt):
     record = Path(args.record).resolve() if args.record else state_dir() / f'hstack-{request}.json'
     same_seat = seat_matcher(args.role, index, args.fallback, args.race)
     data = peek(record)
+    if data.get("completed"):
+        return refuse([f"{record} is closed; start a new run with a new record"])
     # A start that names another Run must not touch this record, not even to recover it.
     if args.run and data.get('run_id') and args.run != data['run_id']:
         return refuse([f'{record} belongs to Run {data["run_id"]}, not {args.run}'])
@@ -818,6 +822,8 @@ def start_worker(args, seat, index, binding, attempt, request, record, same_seat
 
     # Written before the call: if the response is lost, these ids are how to ask.
     def request_first(data):
+        if data.get("completed"):
+            raise ValueError(f"{record} is closed; use a new record")
         known = data.get('run_id')
         if args.run and known and args.run != known:
             raise ValueError(f'{record} belongs to Run {known}, not {args.run}')
@@ -1032,6 +1038,71 @@ def finish(args):
     return 0
 
 
+def settled_run(data):
+    entries = data.get('seats')
+    return bool(entries) and all(
+        entry.get('status') in ('started', 'failed') and entry.get('finished')
+        and isinstance(entry.get('outcome'), dict)
+        and all(type(entry['outcome'].get(key)) is int for key in ('accepted', 'rejected'))
+        for entry in entries)
+
+
+def close_run(record):
+    def complete(data):
+        if not settled_run(data):
+            raise ValueError('every seat needs a known final status and a finished decision')
+        data.setdefault('completed', now())
+
+    try:
+        if not record.is_file():
+            raise ValueError(f'no record at {record}')
+        update_record(record, complete)
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        print(f'cannot close run: {error}', file=sys.stderr)
+        return 2
+    return 0
+
+
+def prune(days):
+    if days < 1:
+        return refuse(['--older-than must be a positive number of days'])
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+    failures = []
+    for record in sorted(state_dir().glob('*.json')):
+        if record.is_symlink() or not record.is_file():
+            continue
+        try:
+            # Only lock a record eligible for deletion. Read it again under the same
+            # lock used by start and finish before touching its recovery material.
+            if not json.loads(record.read_text()).get('completed'):
+                continue
+            with locked(record):
+                if not record.exists():
+                    continue
+                data = json.loads(record.read_text())
+                if not settled_run(data) or datetime.datetime.fromisoformat(data['completed']) >= cutoff:
+                    continue
+                scope = record.with_name(record.stem + '-scope')
+                if scope.exists() or scope.is_symlink():
+                    if (scope.is_symlink() or not (scope / 'coordinator.json').is_file()
+                            or not (scope / 'paths.json').is_file()):
+                        raise ValueError(f'unrecognized panel snapshot at {scope}')
+                    shutil.rmtree(scope)
+                for entry in data['seats']:
+                    request = entry.get('request_id', '')
+                    if re.fullmatch(r'[a-zA-Z0-9-]*[a-fA-F0-9]{8}', request):
+                        spec = record.with_name(f'{record.stem}.{request[-8:]}.spec.md')
+                        if entry.get('spec') == str(spec):
+                            spec.unlink(missing_ok=True)
+                record.unlink()
+                print(record)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            failures.append(f'{record}: {error}')
+    for message in failures:
+        print(message, file=sys.stderr)
+    return int(bool(failures))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--seats', type=Path, help='seats file (default ~/.config/hstack/seats.md)')
@@ -1071,6 +1142,10 @@ def main(argv=None):
     begin.add_argument('--keep-open', action='store_true')
     begin.add_argument('--reads', nargs='*', default=[], help='paths an agy seat will read')
     begin.add_argument('--record', help='run record file; one is created when omitted')
+    close = commands.add_parser('close-run', help='mark a fully settled run complete')
+    close.add_argument('--record', required=True, type=Path)
+    cleanup = commands.add_parser('prune', help='remove old completed runs from the hstack state directory')
+    cleanup.add_argument('--older-than', type=int, default=30, metavar='DAYS')
     end = commands.add_parser('finish')
     end.add_argument('--record', required=True, type=Path, help='existing run record file')
     named = end.add_mutually_exclusive_group(required=True)
@@ -1090,6 +1165,10 @@ def main(argv=None):
 
     if args.command == 'start':
         return start(args)
+    if args.command == 'prune':
+        return prune(args.older_than)
+    if args.command == 'close-run':
+        return close_run(args.record.resolve())
     if args.command == 'finish':
         return finish(args)
     if args.command == 'seats' and args.defaults:

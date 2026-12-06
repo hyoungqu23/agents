@@ -34,6 +34,8 @@ To read a file as upstream has it, open `https://github.com/cursor/plugins/blob/
 
 Each pstack role runs on a seat: Claude Code, Codex or agy, with a model. `/hstack:setup-pstack` writes your choices to `~/.config/hstack/seats.md`; roles you leave out keep the defaults. [`scripts/hstack_seats.py`](scripts/hstack_seats.py) reads that file, and it is the only way hstack starts a worker. Before each start it checks that Orca is reachable, that this session runs in an Orca terminal, that the seat's CLI is installed, that an agy model is one `agy models` offers, and that agy may report and read without asking. When a check fails it starts nothing. It writes each request to a run record under `~/.local/state/hm2/hstack/runs/` before starting, so a lost response can be looked up instead of starting the worker twice.
 
+Keep run records for 30 days after the coordinator closes the run. For manual cleanup, run `python3 <hstack>/scripts/hstack_seats.py prune --older-than 30`. This removes the closed record, the generated worker specs it owns and its panel snapshot from the standard runs directory. Records still in use, unknown starts, pending decisions and legacy records without a close time stay available for resuming. Custom record locations and original input briefs remain under their owner's control.
+
 ## Not imported
 
 | Upstream | Why |

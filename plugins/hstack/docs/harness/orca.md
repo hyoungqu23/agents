@@ -324,6 +324,8 @@ When verification or the arena pick is still pending, omit both counts and say w
 - Ask the user before deleting a worker's worktree. An unpicked candidate's changes live only there.
 - List the released workers and the kept worktrees in the final report.
 
+After the final report, when all workers have settled and every decision has been recorded, run `hstack_seats.py close-run --record <record>`. Keep the record open between batches, during review, or while waiting for a user decision.
+
 ### Resuming
 
 The run record holds each start's request id, Task id, Dispatch id and status. A start reads `starting` while it waits for Orca's answer. One still `starting` after its `start` process ended, or after the `deadline` it records, stopped before it could write the answer, so it counts as `unknown`.

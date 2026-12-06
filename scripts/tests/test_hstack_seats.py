@@ -1271,6 +1271,44 @@ class AfterTheAnswerTests(Fixture):
 
 
 
+class RetentionTests(Fixture):
+    def test_prune_removes_only_explicitly_closed_old_runs(self):
+        folder = seats.state_dir()
+        folder.mkdir(parents=True)
+        old = '2020-01-01T00:00:00+00:00'
+        entry = {'request_id': '00000000-0000-0000-0000-0000abcdef12', 'status': 'started',
+                 'finished': old, 'outcome': {'accepted': 1, 'rejected': 0}}
+        for name in ('old', 'recent', 'unclosed', 'unknown', 'pending'):
+            path = folder / f'{name}.json'
+            spec = folder / f'{name}.abcdef12.spec.md'
+            spec.write_text('generated')
+            path.write_text(json.dumps({'seats': [dict(entry, spec=str(spec))]}))
+            if name != 'unclosed':
+                self.assertEqual(self.cli('close-run', '--record', str(path)).returncode, 0)
+                data = json.loads(path.read_text())
+                if name != 'recent':
+                    data['completed'] = old
+                if name == 'unknown':
+                    data['seats'][0]['status'] = 'unknown'
+                if name == 'pending':
+                    data['seats'][0]['outcome']['accepted'] = None
+                path.write_text(json.dumps(data))
+        scope = folder / 'old-scope'
+        scope.mkdir()
+        for marker in ('coordinator.json', 'paths.json'):
+            (scope / marker).write_text('{}')
+        (folder / 'input.spec.md').write_text('keep')
+        self.assertEqual(self.cli('prune', '--older-than', '30').returncode, 0)
+        self.assertFalse(scope.exists())
+        self.assertFalse((folder / 'old.json').exists())
+        self.assertFalse((folder / 'old.abcdef12.spec.md').exists())
+        for name in ('recent', 'unclosed', 'unknown', 'pending'):
+            self.assertTrue((folder / f'{name}.json').is_file())
+            self.assertTrue((folder / f'{name}.abcdef12.spec.md').is_file())
+        self.assertTrue((folder / 'input.spec.md').is_file())
+        self.assertNotEqual(self.cli('close-run', '--record', str(folder / 'unknown.json')).returncode, 0)
+
+
 class FinishTests(Fixture):
     def finish(self, *args, dispatch='ctx_1'):
         return self.cli('finish', '--record', str(self.record), '--dispatch', dispatch, *args)
