@@ -300,6 +300,24 @@ class PreflightTests(Fixture):
         roles_found, _ = seats.read_seats()
         return seats.preflight([s for r in roles for s in roles_found[r]['seats']], reads)
 
+    def test_panel_preflight_keeps_original_indices_and_requires_quorum(self):
+        self.settings({'permissions': {'allow': [*seats.REPORT_RULES, 'read_file(*)']}})
+        self.assertEqual(self.problems('arena runners', reads=['/another/project']), [])
+        for enabled, expected in [('claude,codex', 0), ('claude', 2)]:
+            os.environ['FAKE_AGENTS'] = enabled
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                self.assertEqual(seats.main(['preflight', '--role', 'arena runners']), expected)
+            self.assertIn('arena runners seat 2:', errors.getvalue())
+
+    def test_duplicate_role_cannot_supply_two_available_seats(self):
+        os.environ['FAKE_AGENTS'] = 'codex'
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            code = seats.main(['preflight', '--role', 'arena runners', '--role', 'arena runners'])
+        self.assertEqual(code, 2, errors.getvalue())
+        self.assertIn('arena runners seat 0:', errors.getvalue())
+
     def test_ready_machine_passes(self):
         self.assertEqual(self.problems('arena runners', reads=[self.workspaces / 'a/b']), [])
 
@@ -318,7 +336,7 @@ class PreflightTests(Fixture):
         os.environ['FAKE_AGENTS'] = 'claude,codex'
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(seats.main(['preflight', '--role', 'arena cross-judge pool']), 0)
-            self.assertEqual(seats.main(['preflight', '--role', 'arena runners']), 2)
+            self.assertEqual(seats.main(['preflight', '--role', 'arena runners']), 0)
 
     def test_judge_preflight_can_check_a_later_seat_of_the_pool(self):
         os.environ['FAKE_AGENTS'] = 'claude,antigravity'
@@ -713,7 +731,9 @@ class StartTests(Fixture):
                                     index='2'), 0)
 
     def test_arena_names_that_reveal_the_seat_are_refused(self):
-        for name in ('hstack-codex', 'try-gemini', 'Opus-run'):
+        for allowed in ('octopus-a', 'jargon', 'google-sso-a', 'flash-messages'):
+            self.assertIsNone(seats.VENDOR_WORDS.search(allowed))
+        for name in ('hstack-codex', 'try-gemini', 'Opus-run', 'opus_a', 'codex2'):
             with self.subTest(name=name):
                 self.assertEqual(self.start('--name', name, index='1'), 2)
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
