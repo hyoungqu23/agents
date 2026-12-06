@@ -1,5 +1,4 @@
 """Recheck the same open PR head after the base branch releases its version."""
-import base64
 import json
 import sys
 import unittest
@@ -8,6 +7,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check_hstack_sync_version as sync
+
+
+def manifest_response(text):
+    blob = {'__typename': 'Blob', 'text': text, 'isTruncated': False} if text is not None else None
+    return {'data': {'repository': {'revision': {'__typename': 'Commit'}, 'manifest': blob}}}
 
 
 class SyncVersionTests(unittest.TestCase):
@@ -19,9 +23,11 @@ class SyncVersionTests(unittest.TestCase):
         def api(endpoint, *options):
             if '/pulls?' in endpoint:
                 return [{'head': {'repo': {'full_name': repo}, 'sha': 'abc'}}]
-            if '/contents/' in endpoint:
-                version = versions[endpoint.split('ref=')[1]]
-                return {'content': base64.b64encode(json.dumps({'version': version}).encode())}
+            if endpoint == 'graphql':
+                fields = dict(option.split('=', 1) for option in options if option != '-f')
+                self.assertEqual((fields['owner'], fields['name']), ('owner', 'project'))
+                self.assertEqual(fields['path'], f"{fields['ref']}:plugins/hstack/.claude-plugin/plugin.json")
+                return manifest_response(json.dumps({'version': versions[fields['ref']]}))
             self.assertEqual(endpoint, 'repos/owner/project/statuses/abc')
             published.append(next(arg for arg in options if arg.startswith('state=')))
 
@@ -45,9 +51,9 @@ class SyncVersionTests(unittest.TestCase):
 
     def test_invalid_pr_manifest_errors_on_the_pr_but_not_on_main_push(self):
         pull = {'head': {'repo': {'full_name': 'owner/project'}, 'sha': 'abc'}}
-        main = {'content': base64.b64encode(b'{"version":"0.6.3"}')}
-        for raw in (b'{"version":"0.7"}', b'{}', b'bad json'):
-            manifest = {'content': base64.b64encode(raw)}
+        main = manifest_response('{"version":"0.6.3"}')
+        for raw in ('{"version":"0.7"}', '{}', 'bad json', None):
+            manifest = manifest_response(raw)
             for event in ('push', 'pull_request'):
                 responses = [[pull], {}, main, manifest, {}]
                 with self.subTest(raw=raw, event=event), patch.object(sync, 'api', side_effect=responses) as api:
@@ -60,14 +66,21 @@ class SyncVersionTests(unittest.TestCase):
                     self.assertIn('state=pending', pending.args)
                     self.assertIn('state=error', final.args)
                     self.assertEqual(pending.args[0], final.args[0])
-                    self.assertTrue(api.call_args_list[-2].args[0].endswith('?ref=abc'))
+                    self.assertIn('ref=abc', api.call_args_list[-2].args)
 
     def test_push_still_reports_failures_in_main_or_the_status_api(self):
         pull = {'head': {'repo': {'full_name': 'owner/project'}, 'sha': 'abc'}}
-        valid = {'content': base64.b64encode(b'{"version":"0.7.0"}')}
-        invalid = {'content': base64.b64encode(b'{"version":"0.7"}')}
+        valid = manifest_response('{"version":"0.7.0"}')
+        invalid = manifest_response('{"version":"0.7"}')
+        missing = manifest_response(None)
+        unreadable = {'data': {'repository': {'revision': None, 'manifest': None}}}
+        truncated = manifest_response('{"version":"0.7.0"}')
+        truncated['data']['repository']['manifest']['isTruncated'] = True
         transport_error = sync.subprocess.CalledProcessError(1, 'gh')
         for responses, expected in (([invalid, {}], ValueError),
+                                    ([missing, {}], ValueError),
+                                    ([valid, unreadable, {}], ValueError),
+                                    ([valid, truncated, {}], ValueError),
                                     ([transport_error, {}], sync.subprocess.CalledProcessError),
                                     ([valid, transport_error, {}], sync.subprocess.CalledProcessError),
                                     ([valid, invalid, transport_error], sync.subprocess.CalledProcessError)):

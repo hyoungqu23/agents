@@ -1,10 +1,20 @@
 """Update the open hstack sync PR's version check when its head or main changes."""
-import base64
 import json
 import os
 import re
 import subprocess
 import sys
+
+
+MANIFEST_PATH = 'plugins/hstack/.claude-plugin/plugin.json'
+MANIFEST_QUERY = """
+query($owner: String!, $name: String!, $ref: String!, $path: String!) {
+  repository(owner: $owner, name: $name) {
+    revision: object(expression: $ref) { __typename }
+    manifest: object(expression: $path) { __typename ... on Blob { text isTruncated } }
+  }
+}
+"""
 
 
 class InvalidManifest(ValueError):
@@ -19,10 +29,21 @@ def api(path, *options):
 
 
 def version(repo, ref):
-    manifest = api(f'repos/{repo}/contents/plugins/hstack/.claude-plugin/plugin.json?ref={ref}')
-    content = base64.b64decode(manifest['content'])
+    owner, name = repo.split('/', 1)
+    response = api('graphql', '-f', f'query={MANIFEST_QUERY}', '-f', f'owner={owner}',
+                   '-f', f'name={name}', '-f', f'ref={ref}', '-f', f'path={ref}:{MANIFEST_PATH}')
+    repository = response['data']['repository']
+    if repository is None or (repository['revision'] or {}).get('__typename') != 'Commit':
+        raise ValueError(f'{ref}: could not read the commit')
+    manifest = repository['manifest']
+    if manifest is None:
+        raise InvalidManifest(ref, f'{MANIFEST_PATH} is missing')
+    if manifest['__typename'] != 'Blob':
+        raise InvalidManifest(ref, f'{MANIFEST_PATH} must be a file')
+    if manifest['isTruncated']:
+        raise ValueError(f'{ref}: GitHub returned incomplete manifest contents')
     try:
-        value = json.loads(content)['version']
+        value = json.loads((manifest['text'] or '').removeprefix('\ufeff'))['version']
     except (ValueError, KeyError, TypeError) as error:
         raise InvalidManifest(ref, 'plugin.json must contain a version field in a JSON object') from error
     if not isinstance(value, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value):
