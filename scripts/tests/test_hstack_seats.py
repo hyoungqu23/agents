@@ -1272,6 +1272,51 @@ class AfterTheAnswerTests(Fixture):
 
 
 class RetentionTests(Fixture):
+    def test_legacy_snapshot_and_interrupted_deletion(self):
+        folder = seats.state_dir()
+        folder.mkdir(parents=True)
+        old = '2020-01-01T00:00:00+00:00'
+        entry = {'status': 'started', 'finished': old, 'outcome': {'accepted': 1, 'rejected': 0}}
+        for name, markers in [('legacy', ('head', 'scope.index', 'scope.files')),
+                              ('current', ('coordinator.json', 'paths.json'))]:
+            with self.subTest(name=name):
+                scope = folder / (name + '-scope')
+                scope.mkdir()
+                for marker in markers:
+                    (scope / marker).touch()
+                record = folder / (name + '.json')
+                spec = folder / (name + '.abcdef12.spec.md')
+                spec.touch()
+                record.write_text(json.dumps({'completed': old, 'seats': [
+                    dict(entry, request_id='abcdef12', spec=str(spec))]}))
+
+                def interrupted(path):
+                    (path / markers[0]).unlink()
+                    raise OSError('interrupted')
+
+                with unittest.mock.patch.object(seats.shutil, 'rmtree', side_effect=interrupted) as remove:
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(seats.prune(30), 1)
+                    remove.assert_called_once()
+                self.assertTrue(record.is_file())
+                self.assertTrue(spec.is_file())
+                self.assertEqual(self.cli('prune', '--older-than', '30').returncode, 0)
+                self.assertEqual([p for p in folder.iterdir() if not p.name.endswith('.lock')], [])
+
+    def test_prune_preserves_an_unrecognized_snapshot(self):
+        folder = seats.state_dir()
+        folder.mkdir(parents=True)
+        record = folder / 'old.json'
+        old = '2020-01-01T00:00:00+00:00'
+        record.write_text(json.dumps({'completed': old, 'seats': [
+            {'status': 'started', 'finished': old, 'outcome': {'accepted': 1, 'rejected': 0}}]}))
+        scope = folder / 'old-scope'
+        scope.mkdir()
+        (scope / 'head').touch()
+        self.assertNotEqual(self.cli('prune', '--older-than', '30').returncode, 0)
+        self.assertTrue((scope / 'head').is_file())
+        self.assertTrue(record.is_file())
+
     def test_prune_removes_only_explicitly_closed_old_runs(self):
         folder = seats.state_dir()
         folder.mkdir(parents=True)

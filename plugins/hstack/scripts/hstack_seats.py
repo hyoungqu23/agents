@@ -284,16 +284,21 @@ def locked(path):
         yield
 
 
+def write_record(path, record):
+    """Replace the record atomically while the caller holds its lock."""
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.record-')
+    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+        json.dump(record, handle, indent=2, ensure_ascii=False)
+        handle.write('\n')
+    os.replace(temporary, path)
+
+
 def update_record(path, change):
     with locked(path):
         record = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {
             'created': now(), 'base_commit': base_commit(coordinator_root()), 'run_id': None, 'seats': []}
         change(record)
-        fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.record-')
-        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            json.dump(record, handle, indent=2, ensure_ascii=False)
-            handle.write('\n')
-        os.replace(temporary, path)
+        write_record(path, record)
         return record
 
 
@@ -1063,6 +1068,35 @@ def close_run(record):
     return 0
 
 
+def prune_scope(record, data):
+    scope = record.with_name(record.stem + '-scope')
+    token = data.get('pruning_scope')
+    if token is None and not os.path.lexists(scope):
+        return
+    if token is not None and (not isinstance(token, str) or not re.fullmatch('[0-9a-f]{32}', token)):
+        raise ValueError(f'invalid pending snapshot in {record}')
+    destination_id = token or uuid.uuid4().hex
+    pending = record.with_name(f'.{record.stem}-scope-{destination_id}')
+    if os.path.lexists(scope):
+        formats = (('coordinator.json', 'paths.json'), ('head', 'scope.index', 'scope.files'))
+        if (scope.is_symlink() or not scope.is_dir() or not any(
+                all((scope / name).is_file() and not (scope / name).is_symlink() for name in markers)
+                for markers in formats)):
+            raise ValueError(f'unrecognized panel snapshot at {scope}')
+        if os.path.lexists(pending):
+            raise ValueError(f'both original and pending snapshots exist for {record}')
+        # Save the destination first: a retry can finish the rename or continue
+        # removing the private directory after its format markers disappeared.
+        if token is None:
+            data['pruning_scope'] = destination_id
+            write_record(record, data)
+        scope.rename(pending)
+    if os.path.lexists(pending):
+        if pending.is_symlink() or not pending.is_dir():
+            raise ValueError(f'unrecognized pending snapshot at {pending}')
+        shutil.rmtree(pending)
+
+
 def prune(days):
     if days < 1:
         return refuse(['--older-than must be a positive number of days'])
@@ -1082,12 +1116,7 @@ def prune(days):
                 data = json.loads(record.read_text())
                 if not settled_run(data) or datetime.datetime.fromisoformat(data['completed']) >= cutoff:
                     continue
-                scope = record.with_name(record.stem + '-scope')
-                if scope.exists() or scope.is_symlink():
-                    if (scope.is_symlink() or not (scope / 'coordinator.json').is_file()
-                            or not (scope / 'paths.json').is_file()):
-                        raise ValueError(f'unrecognized panel snapshot at {scope}')
-                    shutil.rmtree(scope)
+                prune_scope(record, data)
                 for entry in data['seats']:
                     request = entry.get('request_id', '')
                     if re.fullmatch(r'[a-zA-Z0-9-]*[a-fA-F0-9]{8}', request):
