@@ -11,7 +11,7 @@ Hstack is for Claude Code only. Install it from this marketplace and call a skil
 /hstack:how
 ```
 
-Start work with `/hstack:hstack <goal>`. It checks your seats, then follows `poteto-mode`. Reviews and second opinions from another vendor run as Orca workers, so start Claude Code in an Orca terminal.
+In Claude Code, type `/hstack:hstack` and a space, paste the brief after it, then submit. Pasting the command and brief together can turn them into a plain text block and leave the skill unopened. It checks your seats, then follows `poteto-mode`. Reviews and second opinions from another vendor run as Orca workers, so start Claude Code in an Orca terminal.
 
 Installing the `skills/` folder by itself is not supported. The skills link `docs/` in the plugin folder, and their short names (`how`, `why`, `tdd`) would be installed without a prefix.
 
