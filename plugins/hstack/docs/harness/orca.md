@@ -89,7 +89,7 @@ Every step that verifies or reproduces a behavior writes one record per behavior
 | Expected | What the user should see. For a CLI, the exit code, the output and the files it writes |
 | Observed | What the run showed, in the same terms |
 | Evidence | Where the result files, terminal output or screenshots are kept |
-| Verdict | `VERIFIED` when observed matches expected, `FAILED` when it does not, `UNVERIFIED` when no path ran to the end |
+| Verdict | `VERIFIED` when observed matches expected, `FAILED` when it does not, `UNVERIFIED` when no path ran to the end. For the [default review](#default-no-extra-review), the final report also uses `UNVERIFIED` until the coordinator can read the evidence for that run |
 
 ### Pick the path
 
