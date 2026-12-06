@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 ADAPTER = Path(__file__).resolve().parents[2] / 'plugins/hstack/docs/harness/orca.md'
+PANEL_ADAPTER = ADAPTER.with_name('orca-panels.md')
 PANEL = ADAPTER.parents[2] / 'scripts/hstack_panel.py'
 PLACEHOLDER = re.compile(r'<[^<>\n]*>')
 CHANGES_GIT_OR_LINKS = re.compile(r'\b(git|ln|rsync)\b')
@@ -254,7 +255,10 @@ class PanelCommandTests(unittest.TestCase):
         self.run_dir = Path(directory.name).resolve()
 
     def test_adapter_commands(self):
-        blocks = [command for _, command in shell_blocks(ADAPTER.read_text())]
+        self.assertIn('(orca-panels.md)', ADAPTER.read_text())
+        self.assertNotIn('hstack_panel.py snapshot', ADAPTER.read_text())
+        blocks = [command for path in (ADAPTER, PANEL_ADAPTER)
+                  for _, command in shell_blocks(path.read_text())]
         links = [block for block in blocks if 'ln -s' in block]
         self.assertEqual(len(links), 1)
         self.assertEqual(link_problems(links[0], self.run_dir), [])
@@ -277,7 +281,7 @@ class PanelCommandTests(unittest.TestCase):
         (top / 'outside').write_text('local change')
         snap = self.run_dir / 'saved scope'
         seat = self.run_dir / 'seat a'
-        blocks = {body.split()[2]: body for _, body in shell_blocks(ADAPTER.read_text()) if 'hstack_panel.py' in body}
+        blocks = {body.split()[2]: body for _, body in shell_blocks(PANEL_ADAPTER.read_text()) if 'hstack_panel.py' in body}
 
         def documented(name, **extra):
             command = fill(blocks[name], hstack=PANEL.parents[1], snapshot=snap,
