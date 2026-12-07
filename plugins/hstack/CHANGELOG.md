@@ -3,6 +3,7 @@
 ## 0.6.4 - 2026-12-07
 
 - Sync with `cursor/plugins` at `dc596cc` (upstream version 0.15.51).
+- Add `no-prose`, which inventories agent-facing prose, replaces enforceable claims with code, types, lints or tests, and prunes the rest by blinded ablation.
 
 ## 0.6.3 - 2026-12-04
 

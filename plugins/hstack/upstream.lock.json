@@ -305,6 +305,13 @@
       "applied_blob": "f969f35115f65df49813100e8bfd04e12a813ec3"
     },
     {
+      "upstream": "harness/pstack/claude-code/skills/no-prose/SKILL.md",
+      "status": "injected",
+      "upstream_blob": "15af317b4fc2cd368b536dd6793dcb815396505f",
+      "path": "skills/no-prose/SKILL.md",
+      "applied_blob": "b0f21fe3dbf9536d37c6602818ad474acf4e137c"
+    },
+    {
       "upstream": "harness/pstack/claude-code/skills/poteto-help/SKILL.md",
       "status": "injected",
       "upstream_blob": "e6bd086a25f95518f721d5d90f760414f73df773",
