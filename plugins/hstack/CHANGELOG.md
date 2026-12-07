@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.4 - 2026-12-07
+
+- Sync with `cursor/plugins` at `dc596cc` (upstream version 0.15.51).
+
 ## 0.6.3 - 2026-12-04
 
 - `hstack_panel.py` freezes the working changes, seeds each seat, verifies its diff, and applies the selected candidate. Seat letters bind to Git worktree roots, including when a command names a subdirectory. Seeding the coordinator is refused before its index changes.

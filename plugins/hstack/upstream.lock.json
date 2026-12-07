@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/cursor/plugins",
-  "commit": "4d5593ed7f5d978ab643800443aad3d8c131d289",
-  "version": "0.15.49",
+  "commit": "dc596cc050ee187d0a3d67360e764e4c8238f543",
+  "version": "0.15.51",
   "version_file": "plugin.json",
   "command_namespaces": [
     "hstack",
@@ -32,7 +32,7 @@
     {
       "upstream": "harness/pstack/claude-code/.claude-plugin/plugin.json",
       "status": "skipped",
-      "upstream_blob": "cab24a3db9672fc65fd4ebd49b323bbfd54ca84b"
+      "upstream_blob": "23a5e844c3d9fd940aacb645c79956f2e6885060"
     },
     {
       "upstream": "harness/pstack/claude-code/LICENSE",
@@ -43,7 +43,7 @@
     {
       "upstream": "harness/pstack/claude-code/README.md",
       "status": "verbatim",
-      "upstream_blob": "ac79b1fe819f0c54795d10efe29e29169013ae49",
+      "upstream_blob": "8ef864b390a84f555b20ea60bbfec7e229079903",
       "path": "UPSTREAM-README.md"
     },
     {
@@ -109,7 +109,7 @@
     {
       "upstream": "harness/pstack/claude-code/docs/guide/09-make-it-yours.md",
       "status": "verbatim",
-      "upstream_blob": "92ed39b6ebf9637e70052de035330a890c0d729a",
+      "upstream_blob": "b43de185adc5aa5bcd6f3d1ef04bd1755a7471c8",
       "path": "docs/guide/09-make-it-yours.md"
     },
     {
@@ -163,7 +163,7 @@
     {
       "upstream": "harness/pstack/claude-code/plugin.json",
       "status": "skipped",
-      "upstream_blob": "cab24a3db9672fc65fd4ebd49b323bbfd54ca84b"
+      "upstream_blob": "23a5e844c3d9fd940aacb645c79956f2e6885060"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/architect/SKILL.md",
@@ -307,9 +307,9 @@
     {
       "upstream": "harness/pstack/claude-code/skills/poteto-help/SKILL.md",
       "status": "injected",
-      "upstream_blob": "1d42ed3de9c1c483fe7b5fa9f8e20a19d31a1abd",
+      "upstream_blob": "e6bd086a25f95518f721d5d90f760414f73df773",
       "path": "skills/poteto-help/SKILL.md",
-      "applied_blob": "0a821104e68f63bddf3ad1b3f3972f0422ac4974"
+      "applied_blob": "00bd70333856a5f75f78ef8f90c494e8fc2287b0"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/poteto-help/references/prompting.md",
@@ -320,7 +320,7 @@
     {
       "upstream": "harness/pstack/claude-code/skills/poteto-help/references/recipes.md",
       "status": "verbatim",
-      "upstream_blob": "cc7a4e6828f5bfc3bcbf5954876358074718f45c",
+      "upstream_blob": "e2cebc3e0fb86c4b56c5590421b2398a614a67df",
       "path": "skills/poteto-help/references/recipes.md"
     },
     {
@@ -369,7 +369,7 @@
     {
       "upstream": "harness/pstack/claude-code/skills/poteto-mode/playbooks/eval.md",
       "status": "verbatim",
-      "upstream_blob": "5e5762500dec34b63219c9002161215fb45ec438",
+      "upstream_blob": "89d25f58f342bdb36bff2d5921925463b30c22ae",
       "path": "skills/poteto-mode/playbooks/eval.md"
     },
     {
@@ -773,12 +773,12 @@
     {
       "upstream": "harness/pstack/claude-code/skills/statechart/SKILL.md",
       "status": "skipped",
-      "upstream_blob": "dbc7446a8221132d063f1b5d5df8b24817c03c61"
+      "upstream_blob": "700c456cc9d63e5dc29dcf25a9f1dfc4f9bccbd3"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/statechart/references/render.md",
       "status": "skipped",
-      "upstream_blob": "aaa98d6cd913def0489a92fe5f80782a3d577e26"
+      "upstream_blob": "e7174ac7f68659caa1a0934010e4185d2f8af257"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/statechart/scripts/backends/cfg.ts",
