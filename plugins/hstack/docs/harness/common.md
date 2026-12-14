@@ -40,7 +40,9 @@ inside this plugin, and HOST with `claude` or `codex`.
    pass `--verify-commit SHA` (full ID) to both route and native-reserve, and
    `--isolated` to route. Prepare a clean sibling with
    `git worktree add --detach CHECKOUT SHA` before reservation. Never share it,
-   even for reads. Recheck HEAD and cleanliness on arrival before verification.
+   even for reads. Use a full checkout without assume-unchanged or skip-worktree
+   entries. If refused, prepare a fresh worktree without changing the user's index.
+   Recheck HEAD and cleanliness on arrival before verification.
    Add `--read-only` only for a worker forbidden to write. On refusal stop. Save the
    returned attempt_id and request_id and include them in the worker brief.
 3. Start a fresh host agent once. Require it to confirm its working directory and
