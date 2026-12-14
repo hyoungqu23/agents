@@ -27,7 +27,7 @@ installation. Never register this preview in the production marketplace.
 
 ## Installation evidence for #150
 
-The previous CLI trials used Claude Code's `--plugin-dir` and a Codex cache path.
-Before closing #150, install through both temporary marketplaces. In fresh sessions,
-invoke the installed hstack entry and why by name without supplying a file path.
-Record the selected package, version, host, invocation and outcome for all four calls.
+On 2026-12-14, both hosts installed the temporary marketplace package built
+from `68acb96`. Four fresh sessions selected hstack and why by name.
+See the [installation and invocation evidence](../reports/hstack-invocation-2026-12-14/README.md)
+for the host versions, selection methods and results.

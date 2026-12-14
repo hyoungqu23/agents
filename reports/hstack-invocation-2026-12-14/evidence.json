@@ -1,0 +1,60 @@
+{
+  "commit": "68acb9683ad092ad71e04a0c262a23c23bbc0c5d",
+  "plugin": "hstack@hm2-hstack-preview",
+  "version": "0.6.4",
+  "fixture": "ede158791607b885abbffc2b726ea1ef9c579d7b",
+  "sessions": [
+    {
+      "command": "/hstack:hstack",
+      "model": "claude-opus-5-5",
+      "session_sha256": "0ab2c47150f468faa84f37c81735a8829dbc5616ad8c182faf608c3cd53c9198",
+      "log_sha256": "a46b722e754e759ab8adfcc3a3178fb7746775545b1a3091d39f5622cb73d0ba",
+      "skill_sha256": "a45aa7e7ba2fd8d33a8a55da49d6001b6654c1cdbd9e0618069518f18e575cd9",
+      "reads": [
+        "docs/harness/common.md",
+        "docs/harness/claude.md",
+        "skills/poteto-mode/SKILL.md"
+      ],
+      "result": "count(\"a, ,a,\") = 2"
+    },
+    {
+      "command": "/hstack:why",
+      "model": "claude-opus-5-5",
+      "session_sha256": "3acce267df8fd9651172d9faece616010369b6462d7276d7b247a1a657c89d8a",
+      "log_sha256": "1b78f3d625a0dc4e3bdcfc13fe425817c2fb3cdab73d0dac1b8b68f88f0581b8",
+      "skill_sha256": "6b65b3180f1f1bd3b696d7933daf900747410c82931d220a3f57a98addb1c0fd",
+      "reads": [
+        "docs/harness/common.md",
+        "docs/harness/claude.md"
+      ],
+      "result": "ede1587: trailing separators"
+    },
+    {
+      "command": "$hstack:hstack",
+      "model": "gpt-6.3-astra",
+      "session_sha256": "2032f202d69025abb6e424b85567a85de00aaa824f4b95ef77d1680dccf74a8d",
+      "log_sha256": "769cef51ce8060cca953b07d52a633ef6d44d6ad7a386c4509e93bd6b663d708",
+      "skill_sha256": "e939fdfdc6b712bb736ba002b53722a29cdcedaea08d30ef3e743d2b2e02ae8a",
+      "reads": [
+        "docs/harness/common.md",
+        "docs/harness/codex.md",
+        "skills/poteto-mode/SKILL.md"
+      ],
+      "result": "count(\"a, ,a,\") = 2"
+    },
+    {
+      "command": "$hstack:why",
+      "model": "gpt-6.3-astra",
+      "session_sha256": "7ef64dd4a260303b4d6d848cfaa4c54ff8b87f8de4d3ca8940a4e2034140a1df",
+      "log_sha256": "40d31784d00e343b87e5633313b93867e3ab1756c9c42ac6f1ca5ce625ccc80e",
+      "skill_sha256": "330c139c0042d81263097666617dd44ffdc004a1502ba81ff38a636a86c77357",
+      "reads": [
+        "docs/harness/common.md",
+        "docs/harness/codex.md"
+      ],
+      "result": "ede1587: trailing separators"
+    }
+  ],
+  "claude_package_sha256": "00611ab4ccd0f1e403bf4893302adbf66816429c9ec77ffc63e0d0a7a1f0ebd0",
+  "codex_package_sha256": "10b2dc0894a6fa8ccfb288863b09f012a71cb8007429da4249ad4e928470c36c"
+}
