@@ -1331,6 +1331,84 @@ class AfterTheAnswerTests(Fixture):
 
 
 
+class WorkflowTests(Fixture):
+    def reserve(self, unit, path=None, host='codex', *extra):
+        return self.cli('--host', host, 'native-reserve', '--unit', unit, '--role', 'bug-fix',
+                        '--record', str(self.record), '--path', str(path or self.root), *extra)
+
+    def test_cross_host_recovery_and_mixed_run(self):
+        self.assertEqual(self.start('--unit', 'first', index='1'), 0)
+        first = json.loads(self.record.read_text())['seats'][0]
+        self.assertEqual(first['executor'], 'orca')
+        work = self.root / 'native'
+        work.mkdir()
+        result = self.reserve('native-a', work)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reservation = json.loads(result.stdout)
+        self.assertEqual(reservation['workflow_id'], first['workflow_id'])
+        self.assertNotEqual(reservation['attempt_id'], first['attempt_id'])
+        self.assertNotEqual(reservation['request_id'], reservation['attempt_id'])
+        self.assertEqual(self.start('--unit', 'native-a', index='2'), 2)
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(self.orca_calls('request-show'), [])
+        self.assertEqual(self.reserve('native-a', self.home, 'claude').returncode, 2)
+        self.assertEqual(self.reserve('another').returncode, 2)
+        separate = self.root / 'independent'
+        separate.mkdir()
+        self.assertEqual(self.reserve('another', separate).returncode, 0)
+        close = ['close-run', '--record', str(self.record)]
+        self.assertEqual(self.cli(*close).returncode, 2)
+        for entry in json.loads(self.record.read_text())['seats']:
+            args = ['--record', str(self.record), '--attempt', entry['attempt_id']]
+            finish = ['finish', *args, '--reason', 'checked', '--accepted', '1', '--rejected', '0']
+            if entry['executor'] == 'native':
+                self.assertEqual(self.cli(*finish).returncode, 2)
+                confirm = ['--host', 'codex', 'native-confirm', *args, '--worker', entry['work_unit_id']]
+                self.assertEqual(self.cli(*confirm).returncode, 0)
+                self.assertEqual(self.cli(*confirm).returncode, 0)
+                self.assertEqual(self.cli(*confirm[:-1], 'other').returncode, 2)
+            self.assertEqual(self.cli(*finish).returncode, 0)
+            saved = self.record.read_bytes()
+            self.assertEqual(self.cli(*finish).returncode, 0)
+            self.assertEqual(saved, self.record.read_bytes())
+        self.assertEqual(self.cli(*close).returncode, 0)
+        self.assertEqual(self.reserve('after-close').returncode, 2)
+
+    def test_reordered_seat_recovers_by_unit_before_selecting_a_new_worker(self):
+        os.environ['FAKE_START'] = 'garbled'
+        self.assertEqual(self.start('--unit', 'work-a', '--run', 'run_a', index='1'), 3)
+        self.assertEqual(self.start('--unit', 'work-a', index='0'), 2)
+        self.assertEqual(len(self.starts()), 1)
+        self.assertTrue(self.orca_calls('request-show'))
+
+    def test_native_record_does_not_need_orca_and_unknown_cannot_be_pruned(self):
+        self.record = seats.state_dir() / 'native.json'
+        del os.environ['ORCA_TERMINAL_HANDLE']
+        (self.root / 'bin/orca').unlink()
+        result = self.reserve('work')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.cli('prune').returncode, 0)
+        self.assertTrue(self.record.is_file())
+        self.assertEqual(self.cli('close-run', '--record', str(self.record)).returncode, 2)
+        self.assertEqual(self.calls.read_text(), '')
+
+    def test_review_is_bound_to_vendor_and_revision(self):
+        self.assertEqual(self.start('--purpose', 'implementation', '--author', 'claude',
+                                    '--unit', 'review', '--revision', 'abc', index='1',
+                                    role='arena cross-judge pool'), 0)
+        entry = json.loads(self.record.read_text())['seats'][0]
+        args = ['finish', '--record', str(self.record), '--attempt', entry['attempt_id'],
+                '--accepted', '1', '--rejected', '0', '--reason', 'checked']
+        for vendor, revision in [('claude', 'abc'), ('agy', 'other')]:
+            self.assertEqual(self.cli(*args, '--actual-vendor', vendor, '--revision', revision).returncode, 2)
+        self.assertEqual(self.cli(*args, '--actual-vendor', 'agy', '--revision', 'abc').returncode, 0)
+        status = ['review-status', '--record', str(self.record), '--purpose', 'implementation',
+                  '--subject', 'review', '--author', 'claude', '--revision']
+        self.assertEqual(self.cli(*status, 'abc').returncode, 0)
+        self.assertEqual(self.cli(*status, 'xyz').returncode, 2)
+        self.assertEqual(self.cli(*status, 'abc', '--author', 'agy').returncode, 2)
+
+
 class RetentionTests(Fixture):
     def test_legacy_snapshot_and_interrupted_deletion(self):
         folder = seats.state_dir()

@@ -91,12 +91,20 @@ For a review discovered during the run, check its seats when the branch is reach
 
 ### Starting
 
+Use the [execution record](common.md#execution-record) for all hosts. Keep one stable
+`--unit` across host or seat changes. For concurrent attempts on separate panel seats,
+use distinct unit IDs and a shared `--subject`. Pass the reviewed content digest via
+`--revision` on a review or judge start. Supply `--actual-vendor` and that digest when
+finishing it. To check coverage after integration use `review-status` with the final
+subject, purpose, digest and complete list of author flags. A matching attempt is
+evidence of execution. Read its decision and recheck panel quorum before accepting it.
+
 Start every worker with `hstack_seats.py start`. Never call `orca orchestration worker-start` yourself, because only `start` checks the seat and records the request first.
 
 ```sh
 python3 <hstack>/scripts/hstack_seats.py start --role <role> --worktree <selector> \
   --spec-file <spec> --instructions <hstack>/skills/poteto-mode/worker.md \
-  --task-title <title> --record <record>
+  --task-title <title> --record <record> --unit <stable-unit>
 ```
 
 - Write the spec to a file first, under the run record's folder, not the repository. Make it stand alone: the goal, the scope, what the worker may edit, and the evidence that proves it is done.
@@ -152,6 +160,10 @@ When verification or the arena pick is still pending, omit both counts and say w
 After the final report, when all workers have settled and every decision has been recorded, run `hstack_seats.py close-run --record <record>`. Keep the record open between batches, during review, or while waiting for a user decision.
 
 ### Resuming
+
+Resolve native attempts through the originating host as the shared policy describes.
+The Orca request lookup below applies only to Orca attempts. Keep each provider's IDs
+with its original attempt even when switching hosts.
 
 The run record holds each start's request id, Task id, Dispatch id and status. A start reads `starting` while it waits for Orca's answer. One still `starting` after its `start` process ended, or after the `deadline` it records, stopped before it could write the answer, so it counts as `unknown`.
 

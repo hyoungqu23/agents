@@ -19,6 +19,27 @@ For each unit, record the decision and reason, actual contributors and vendors, 
 
 For any cross-vendor review, exclude every contributing vendor for that unit. Count semantic integration edits and uncertain edits as contributions. Applying an unchanged patch preserves its authorship. For a design opinion, use the design authors. If authorship is unknown or no eligible reviewer remains, pause the required review. After any change to reviewed content, invalidate the affected review and repeat the required check. Keep Arena candidates anonymous until the pick. Its judge must be a separate agent who wrote none of the candidates. Ordinary verification has no vendor requirement. Never silently replace an unavailable vendor with the session model.
 
+## Execution record
+
+Use a single absolute record path per workflow, including across sessions. Give each
+independent task a stable `--unit` before dispatch. Never derive it from a seat index,
+host or worktree. Keep it through retries and host changes. Use distinct IDs for
+parallel candidates and separate review tasks. A new attempt and request get unique
+IDs before dispatch. The record's workflow_id groups attempts. The run_id, task_id and
+dispatch_id fields belong to Orca. Native attempts use their host worker ID.
+
+A missing reply leaves the attempt unknown. Query the original provider or inspect
+the originating session before any new request. A native worker ID confirms a start,
+and only positive proof of nonexecution permits a failed-start confirmation. Never
+restart an unresolved writer. Keep unrelated writes in distinct worktrees. Preserve
+old records without unit IDs under the original seat recovery rules.
+
+For reviews record the subject (the behavior ID), digest of the reviewed content,
+purpose and every author vendor. After integration compare the digest and author set
+again. Retain obsolete results as history and repeat any missing required review.
+Record the worker report or transcript path with `finish --evidence`. Record each
+candidate's vendor, selected letter and judge in the final decision after the pick.
+
 ## Following the repo's conventions
 
 ### Which example to copy

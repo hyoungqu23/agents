@@ -339,10 +339,11 @@ def write_record(path, record):
     os.replace(temporary, path)
 
 
-def update_record(path, change):
+def update_record(path, change, *, native=False):
     with locked(path):
         record = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {
-            'created': now(), 'base_commit': base_commit(coordinator_root()), 'run_id': None, 'seats': []}
+            'created': now(), 'base_commit': base_commit(Path.cwd() if native else coordinator_root()),
+            'run_id': None, 'seats': []}
         change(record)
         write_record(path, record)
         return record
@@ -730,7 +731,118 @@ def start(args):
     return code
 
 
+def identify(data, entry, unit, executor, host):
+    """Assign local identities before dispatch. Orca's IDs remain provider-owned."""
+    if unit is not None and not unit.strip():
+        raise ValueError('--unit cannot be empty')
+    workflow = data.setdefault('workflow_id', str(uuid.uuid4()))
+    entry.update(workflow_id=workflow, work_unit_id=unit or entry['request_id'],
+                 attempt_id=str(uuid.uuid4()), explicit_unit=unit is not None, executor=executor, host=host,
+                 vendor=entry['seat']['cli'])
+
+
+def blocked_unit(data, unit):
+    if not unit:
+        return []
+    return [seat for seat in data.get('seats', []) if seat.get('work_unit_id') == unit
+            and seat.get('status') in ('starting', 'unknown', 'started')
+            and not seat.get('finished')]
+
+
+def native_request(args):
+    """Persist an intent before calling the host tool. Confirm the observed response separately."""
+    record = args.record.resolve()
+    try:
+        if args.command == 'native-confirm':
+            if not record.is_file():
+                raise ValueError('no native record')
+            def confirm(data):
+                entry = find_attempt(data, args.attempt)
+                if entry.get('executor') != 'native' or entry['host'] != args.host:
+                    raise ValueError('confirm on the originating native host')
+                if args.worker and not args.worker.strip():
+                    raise ValueError('empty native worker id')
+                status = 'started' if args.worker else 'failed'
+                if entry['status'] != 'unknown':
+                    if (entry['status'], entry.get('worker')) != (status, args.worker):
+                        raise ValueError('conflicting native result')
+                    return
+                if args.worker and any(s.get('executor') == 'native' and s.get('worker') == args.worker
+                                       and s['host'] == args.host for s in data['seats']):
+                    raise ValueError('this native worker already belongs to an attempt')
+                entry.update(status=status, worker=args.worker, confirmed=now())
+            update_record(record, confirm, native=True)
+            return 0
+
+        roles, problems = read_seats(args.seats, {args.role}, args.host)
+        if problems:
+            return refuse(problems)
+        seat = roles[args.role]['seats'][0]
+        if seat['cli'] != args.host or args.role == 'agy fallback':
+            raise ValueError('external seats require Orca')
+        path = args.path.resolve(strict=True)
+        if not path.is_dir():
+            raise ValueError('a checkout directory is required')
+        root = worktree_root(path)
+        entry = dict(role=args.role, index=0, seat=seat, status='unknown', request_id=str(uuid.uuid4()),
+                     requested=now(), worktree=f'path:{path}', worktree_root=str(root),
+                     worktree_head=base_commit(root), read_only=args.read_only)
+
+        def reserve(data):
+            if data.get('completed'):
+                raise ValueError('record is closed')
+            if blocked_unit(data, args.unit):
+                raise ValueError(f'{args.unit} already has an unsettled attempt')
+            if any(s.get('executor') != 'native' and unconfirmed(s) and
+                   (not data.get('run_id') or not s.get('work_unit_id')) for s in data['seats']):
+                raise ValueError('recover the previous Orca start first')
+            if shared_worktree(data, args.role, 0, False, root):
+                raise ValueError('a panel already owns this checkout')
+            check_native_overlap(data, root, args.read_only)
+            identify(data, entry, args.unit, 'native', args.host)
+            data['seats'].append(entry)
+        update_record(record, reserve, native=True)
+        print(json.dumps(entry, ensure_ascii=False))
+        return 0
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError) as error:
+        return refuse([str(error)])
+
+
+def check_native_overlap(data, root, read_only=False, *, orca=False):
+    for prior in data['seats']:
+        if prior.get('status') not in ('starting', 'unknown', 'started') or prior.get('finished'):
+            continue
+        if orca and prior.get('executor') != 'native' and not (
+                prior.get('explicit_unit') and unconfirmed(prior)):
+            continue
+        if read_only and prior.get('read_only'):
+            continue
+        previous = prior.get('worktree_root')
+        if previous and root and not same_folder(Path(previous), root):
+            old_root = Path(previous).resolve()
+            if not (old_root in root.parents or root in old_root.parents):
+                continue
+        raise ValueError('an unsettled write may share this checkout')
+
+
+def find_attempt(data, attempt):
+    entries = [entry for entry in data['seats'] if entry.get('attempt_id') == attempt]
+    if len(entries) != 1:
+        raise ValueError('expected a unique attempt id')
+    return entries[0]
+
+
 def start_checked(args, attempt):
+    if args.unit and not args.record:
+        return refuse(['--unit requires a stable --record path'])
+    if args.unit and args.record:
+        path = Path(args.record).resolve()
+        current = peek(path)
+        if args.run and current.get('run_id') and current['run_id'] != args.run:
+            return refuse(['record belongs to a different Run'])
+        pending = blocked_unit(current, args.unit)
+        if pending:
+            return recover_unit(path, pending, attempt)
     selected = {args.role}
     if args.fallback:
         selected.add('agy fallback')
@@ -746,7 +858,7 @@ def start_checked(args, attempt):
     # Orca takes only a UUID here.
     request = str(uuid.uuid4())
     record = Path(args.record).resolve() if args.record else state_dir() / f'hstack-{request}.json'
-    same_seat = seat_matcher(args.role, index, args.fallback, args.race)
+    same_seat = seat_matcher(args.role, index, args.fallback, args.race, args.unit)
     data = peek(record)
     if data.get("completed"):
         return refuse([f"{record} is closed; start a new run with a new record"])
@@ -790,9 +902,11 @@ def start_checked(args, attempt):
                             path, root)
 
 
-def seat_matcher(role, index, fallback, race):
+def seat_matcher(role, index, fallback, race, unit=None):
     """Identify the seat to recover. Older records may not distinguish race arms."""
     def same_seat(seen):
+        if unit and seen.get('explicit_unit'):
+            return unit == seen.get('work_unit_id')
         return (seen.get('role') == role and seen.get('index') == index
                 and bool(seen.get('fallback')) == bool(fallback)
                 and ('race' not in seen or seen['race'] == race))
@@ -818,12 +932,21 @@ def in_the_way(data, same_seat, bound):
     Every start holds the binding lock until its answer is written, so under that lock
     (bound) one still starting there was cut off.
     """
-    seats = [seen for seen in data.get('seats') or [] if isinstance(seen, dict)]
+    seats = [seen for seen in data.get('seats') or []
+             if isinstance(seen, dict) and seen.get('executor') != 'native']
     if data.get('run_id'):
         return [seen for seen in seats if same_seat(seen) and unconfirmed(seen)]
     if bound:
         return [seen for seen in seats if seen.get('status') in ('unknown', 'starting')]
     return [seen for seen in seats if unconfirmed(seen)]
+
+
+def recover_unit(record, pending, attempt):
+    unresolved = [s for s in pending if s.get('executor') != 'native' and unconfirmed(s)]
+    if unresolved:
+        return recover(record, unresolved, lambda entry: True, attempt)
+    return refuse([f"inspect existing {s['executor']} attempt {s['attempt_id']} before restarting"
+                   for s in pending])
 
 
 class Unconfirmed(Exception):
@@ -884,6 +1007,11 @@ def start_worker(args, seat, index, binding, attempt, request, record, same_seat
         known = data.get('run_id')
         if args.run and known and args.run != known:
             raise ValueError(f'{record} belongs to Run {known}, not {args.run}')
+        pending = blocked_unit(data, args.unit)
+        if pending:
+            raise ValueError(f'{args.unit} already has an unsettled attempt')
+        if args.worktree not in ('new-child', 'new-top-level'):
+            check_native_overlap(data, root, orca=True)
         blocking = in_the_way(data, same_seat, bound=True)
         if blocking:
             raise Unconfirmed(blocking)
@@ -904,6 +1032,9 @@ def start_worker(args, seat, index, binding, attempt, request, record, same_seat
         entry.update(requested=requested.isoformat(timespec='seconds'),
                      deadline=deadline.isoformat(timespec='seconds'))
         entry['run_id'] = data['run_id'] = known or args.run
+        identify(data, entry, args.unit, 'orca', args.host)
+        if args.revision:
+            entry.update(revision=args.revision, subject=args.subject or args.unit)
         data['seats'].append(entry)
 
     try:
@@ -981,7 +1112,8 @@ def answered(args, record, entry, result):
                 seen.update(found)
         data['run_id'] = data.get('run_id') or found['run_id']
     update_record(record, answer)
-    print(json.dumps({'record': str(record), 'request_id': request, **found,
+    print(json.dumps({'record': str(record), 'request_id': request, 'attempt_id': entry['attempt_id'],
+                      'workflow_id': entry['workflow_id'], 'work_unit_id': entry['work_unit_id'], **found,
                       'receipt': receipt if receipt is not None else stdout[-2000:]},
                      ensure_ascii=False, indent=2), flush=True)
     return {'started': 0, 'failed': 1}.get(status, 3)
@@ -1053,6 +1185,9 @@ def finish(args):
     key, label, value = (('dispatch_id', 'Dispatch', args.dispatch) if args.dispatch is not None
                          else ('request_id', 'request', args.request))
 
+    if args.attempt is not None:
+        key, label, value = 'attempt_id', 'attempt', args.attempt
+
     def settle(data):
         entries = [entry for entry in data['seats'] if entry.get(key) == value]
         if len(entries) != 1:
@@ -1060,6 +1195,24 @@ def finish(args):
         entry = entries[0]
         if key == 'request_id' and (entry.get('status') != 'failed' or entry.get('dispatch_id')):
             raise ValueError('--request requires a confirmed failed start without a Dispatch')
+        if key == 'attempt_id' and entry.get('status') not in ('started', 'failed'):
+            raise ValueError('confirm the execution before finishing it')
+        if entry.get('purpose') and entry.get('status') == 'started':
+            if args.actual_vendor != entry['vendor'] or args.actual_vendor in entry.get('authors', []):
+                raise ValueError('missing or ineligible reviewer vendor')
+            if args.revision != entry.get('revision'):
+                raise ValueError('reviewed revision changed')
+            if entry['purpose'] == 'judge':
+                candidates = [s for s in data['seats'] if s.get('role') == 'arena runners' and not s.get('race')]
+                if not entry.get('dispatch_id') or any(
+                        entry['dispatch_id'] == s.get('dispatch_id') or
+                        (entry.get('worker') and entry['worker'] == s.get('worker')) for s in candidates):
+                    raise ValueError('judge must be a separate worker')
+            entry['actual_vendor'] = args.actual_vendor
+        if args.evidence:
+            if entry.get('evidence') not in (None, args.evidence):
+                raise ValueError('conflicting evidence')
+            entry['evidence'] = args.evidence
         prior = entry.get('outcome')
         if prior and prior['accepted'] is not None and prior != outcome:
             raise ValueError(f'this {label} already has a final outcome')
@@ -1212,6 +1365,9 @@ def main(argv=None):
     begin.add_argument('--fallback', action='store_true', help='use the agy fallback seat')
     begin.add_argument('--race', action='store_true',
                        help="an arm of swarm's model race on an arena runners seat, not a panel seat")
+    begin.add_argument('--unit', help='stable logical request across host changes and retries')
+    begin.add_argument('--subject', help='behavior under review')
+    begin.add_argument('--revision', help='content digest of the reviewed behavior')
     begin.add_argument('--task-title', default='hstack worker')
     begin.add_argument('--spec-file')
     begin.add_argument('--task', help='retry: the Task whose attempt failed')
@@ -1228,6 +1384,24 @@ def main(argv=None):
     begin.add_argument('--keep-open', action='store_true')
     begin.add_argument('--reads', nargs='*', default=[], help='paths an agy seat will read')
     begin.add_argument('--record', help='run record file; one is created when omitted')
+    status = commands.add_parser('review-status', help='list independent results covering this revision')
+    status.add_argument('--record', required=True, type=Path)
+    status.add_argument('--purpose', required=True, choices=CROSS_REVIEWS)
+    status.add_argument('--author', required=True, action='append', choices=CLIS)
+    status.add_argument('--subject', required=True)
+    status.add_argument('--revision', required=True)
+    native = commands.add_parser('native-reserve', help='record intent before native delegation')
+    native.add_argument('--record', type=Path, required=True)
+    native.add_argument('--unit', required=True)
+    native.add_argument('--role', choices=SINGLE, required=True)
+    native.add_argument('--path', type=Path, required=True)
+    native.add_argument('--read-only', action='store_true')
+    confirm = commands.add_parser('native-confirm', help='confirm a native worker or a definite launch failure')
+    confirm.add_argument('--record', type=Path, required=True)
+    confirm.add_argument('--attempt', required=True)
+    decision = confirm.add_mutually_exclusive_group(required=True)
+    decision.add_argument('--worker')
+    decision.add_argument('--failed', action='store_true')
     close = commands.add_parser('close-run', help='mark a fully settled run complete')
     close.add_argument('--record', required=True, type=Path)
     cleanup = commands.add_parser('prune', help='remove old completed runs from the hstack state directory')
@@ -1237,6 +1411,10 @@ def main(argv=None):
     named = end.add_mutually_exclusive_group(required=True)
     named.add_argument('--dispatch', help='the settled worker Dispatch')
     named.add_argument('--request', help='the start request id, for a start without a Dispatch')
+    named.add_argument('--attempt')
+    end.add_argument('--revision')
+    end.add_argument('--actual-vendor', choices=CLIS)
+    end.add_argument('--evidence')
     end.add_argument('--usage', type=json.loads, help='JSON object of measured usage, if available')
     end.add_argument('--accepted', type=int, help='number of accepted findings or contributions')
     end.add_argument('--rejected', type=int, help='number rejected; omit both counts until decided')
@@ -1249,9 +1427,22 @@ def main(argv=None):
             print(start_line(2, None))
         raise
 
+    if args.command == 'review-status':
+        entries = peek(args.record.resolve()).get('seats', [])
+        matches = [s for s in entries if s.get('purpose') == args.purpose and s.get('subject') == args.subject
+                   and s.get('revision') == args.revision and s.get('status') == 'started'
+                   and s.get('finished') and s.get('outcome', {}).get('accepted') is not None
+                   and set(s.get('authors', [])) == set(args.author)
+                   and s.get('actual_vendor') in CLIS and s['actual_vendor'] not in args.author]
+        print(json.dumps([s['attempt_id'] for s in matches]))
+        return 0 if matches else 2
+    if args.command in ('native-reserve', 'native-confirm'):
+        return native_request(args)
     if args.command in ('start', 'preflight'):
         try:
             check_review_args(args, {args.role} if args.command == 'start' else set(args.role))
+            if args.command == 'start' and args.purpose and not (args.unit and args.revision):
+                raise ValueError('review attempts require --unit and --revision')
         except ValueError as error:
             if args.command == 'start':
                 print(start_line(2, None))

@@ -95,7 +95,7 @@ Follow the skill with Panels, `arena runners` as the role and `candidate` as the
 
   ```sh
   python3 <hstack>/scripts/hstack_seats.py start --role "arena cross-judge pool" --purpose judge --worktree current \
-    --spec-file <judge spec> --task-title <title> --record <record> --reads <each candidate worktree>
+    --spec-file <judge spec> --task-title <title> --record <record> --unit <judge-unit> --revision <digest> --reads <each candidate worktree>
   ```
 
   `start` picks the pool's first seat. When a playbook checked the judge before its first step and that seat failed, check the next seat with `preflight --purpose judge --role "arena cross-judge pool" --judge-index <n>` instead of stopping, and pass the `--index` that passed to `start`. The judge spec gives the rubric, and for each candidate its worktree path and the files it changed, so the judge reads those files there. It names candidates only by their worktree, never by seat, and tells the judge not to edit anything. When `start` refuses or the judge drops out, start the next seat of the pool with `--index`. When none is left, skip the judge and say so.
