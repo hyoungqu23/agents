@@ -357,7 +357,7 @@ def git_env():
     """The environment for a Git command run with -C: a coordinator in a Git hook can
     have GIT_DIR set, which overrides -C."""
     return {key: value for key, value in os.environ.items()
-            if key not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')}
+            if key not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE')}
 
 
 def base_commit(directory, ref='HEAD'):
@@ -763,6 +763,13 @@ def verify_checkout(root, commit):
         raise ValueError('verification needs a separate checkout')
     if base_commit(root) != commit:
         raise ValueError('verification checkout is not at the requested commit')
+    # status can hide tracked edits. With -v, lowercase means assume-unchanged
+    # and S (or s when both flags are set) means skip-worktree.
+    tags = subprocess.run(['git', '-C', str(root), 'ls-files', '-v', '-z'],
+                          capture_output=True, timeout=60, env=git_env())
+    if tags.returncode or any(row[:1] == b'S' or row[:1].islower()
+                              for row in tags.stdout.split(b'\0')):
+        raise ValueError('verification needs an inspectable index without assume-unchanged or skip-worktree')
     result = run('git', '-C', str(root), 'status', '--porcelain', '--untracked-files=all',
                  '--ignore-submodules=none', env=git_env())
     if result.returncode or result.stdout:

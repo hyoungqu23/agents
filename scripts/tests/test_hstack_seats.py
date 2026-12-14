@@ -95,7 +95,8 @@ elif args[:2] == ['orchestration', 'worker-start']:
     if mode == 'null':
         print('null')
         sys.exit(1)
-    answer = {'dispatchId': 'ctx_1', 'taskId': 'task_1',
+    task = args[args.index('--task') + 1] if '--task' in args else 'task_1'
+    answer = {'dispatchId': 'ctx_1', 'taskId': task,
               'runId': args[args.index('--run') + 1] if '--run' in args else 'run_1',
               'state': 'ready', 'terminal': 'term_1'}
     if os.environ.get('FAKE_WORKSPACE'):
@@ -449,6 +450,21 @@ class StartTests(Fixture):
                                  (2, 'HSTACK_START status=refused exit=2 request=none\n'))
         self.assertFalse(self.record.exists())
         self.assertEqual(self.starts(), [])
+
+    def test_arena_fallback_preserves_the_original_unit(self):
+        os.environ['FAKE_START'] = 'failed'
+        self.assertEqual(self.start('--unit', 'candidate-c', index='2'), 1)
+        failed, = json.loads(self.record.read_text())['seats']
+        os.environ['FAKE_START'] = 'ready'
+        retry = ['--fallback', '--task', failed['task_id'], '--retry-of', failed['dispatch_id']]
+        self.assertEqual(self.start(*retry, index='2', spec=False), 2)
+        self.assertEqual(self.start(*retry, '--unit', 'other', index='2', spec=False), 2)
+        self.assertEqual(self.start(*retry, '--unit', 'candidate-c', index='2', spec=False), 0)
+        original, fallback = json.loads(self.record.read_text())['seats']
+        for field in ('work_unit_id', 'worktree_root', 'task_id', 'index'):
+            self.assertEqual(original[field], fallback[field])
+        self.assertNotEqual(original['attempt_id'], fallback['attempt_id'])
+        self.assertEqual(len(self.starts()), 2)
 
     def test_panel_paths_belong_to_role_and_index_across_retry_and_fallback(self):
         shared = self.home / 'candidate-c'
@@ -1344,6 +1360,34 @@ class AfterTheAnswerTests(Fixture):
 
 
 class RoutingTests(Fixture):
+    def test_verification_refuses_index_flags_that_hide_edits(self):
+        (self.root / 'bin/git').unlink()
+        repo, sibling = self.root / 'repo', self.root / 'verification'
+        git_repo(repo)
+        tracked = 'tracked.txt'
+        (repo / tracked).write_text('original')
+        subprocess.run(['git', '-C', str(repo), 'add', tracked], check=True)
+        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=Fixture', '-c',
+                        'user.email=fixture@example.test', 'commit', '-qm', 'tracked'], check=True)
+        sha = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+        subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-q', '--detach',
+                        str(sibling), sha], check=True)
+        git = ['git', '-C', str(sibling)]
+        args = ['native-reserve', '--role', 'bug-fix', '--record', str(self.record),
+                '--unit', 'check', '--path', str(sibling), '--read-only', '--verify-commit', sha]
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            with self.subTest(flag=flag):
+                subprocess.run([*git, 'update-index', '--' + flag, tracked], check=True)
+                (sibling / tracked).write_text('hidden change')
+                self.assertEqual(subprocess.check_output([*git, 'status', '--porcelain']), b'')
+                result = self.cli(*args, cwd=repo)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(flag, result.stderr)
+                self.assertFalse(self.record.exists())
+                (sibling / tracked).write_text('original')
+                subprocess.run([*git, 'update-index', '--no-' + flag, tracked], check=True)
+        self.assertEqual(self.cli(*args, cwd=repo).returncode, 0)
+
     def test_commit_checks_need_exclusive_clean_checkout_at_requested_head(self):
         (self.root / 'bin/git').unlink()
         repo, sibling = self.root / 'repo', self.root / 'sibling'
