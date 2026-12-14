@@ -1,15 +1,17 @@
-"""Build a disposable, explicit-only hstack marketplace for Codex installation checks."""
+"""Build the explicit-only hstack package for hm2 or an isolated test marketplace."""
 import argparse
 from pathlib import Path
 import json
 import re
 import shutil
+import subprocess
 import tempfile
 
 import yaml
 
 import import_upstream
 from check_release_notes import check_notes
+from codex_plugins import HSTACK_PATH
 
 SOURCE = Path(__file__).resolve().parents[1] / 'plugins/hstack'
 MARKET = 'hm2-hstack-preview'
@@ -74,7 +76,7 @@ def build(root, source=SOURCE):
         if import_upstream.SKILL_FILE.fullmatch(path):
             adapt_skill(target, lock)
     (plugin / 'README.md').write_text(
-        '# Hstack for Codex (local candidate)\n\n'
+        '# Hstack for Codex\n\n'
         'Select `$hstack:hstack` explicitly, then paste the brief. '
         'See [Codex in hstack](docs/harness/codex.md).\n', encoding='utf-8')
     problems = import_upstream.host_entry_problems(plugin, lock, 'codex')
@@ -93,7 +95,7 @@ def build(root, source=SOURCE):
     write_json(plugin / '.codex-plugin/plugin.json', {
         'name': 'hstack', 'version': version, 'description': description,
         'author': manifest['author'], 'license': manifest['license'], 'skills': './skills/',
-        'interface': {'displayName': 'Hstack Preview', 'shortDescription': description,
+        'interface': {'displayName': 'Hstack', 'shortDescription': description,
                       'longDescription': description, 'developerName': manifest['author']['name'],
                       'category': 'Productivity', 'capabilities': ['Read', 'Write', 'Interactive'],
                       'defaultPrompt': 'Use $hstack:hstack to complete and verify this task.'}})
@@ -109,11 +111,69 @@ def snapshot(root):
             for p in root.rglob('*') if p.is_file()}
 
 
+def publish(repo, *, check=False):
+    """Regenerate only the Codex copy and its entry in the shared catalog."""
+    target = repo / HSTACK_PATH
+    catalog = repo / '.agents/plugins/marketplace.json'
+    if target.is_symlink() or target.parent.is_symlink() or catalog.resolve() != repo.resolve() / '.agents/plugins/marketplace.json':
+        raise ValueError('refusing symlink in hm2 output path')
+    market = json.loads(catalog.read_text(encoding='utf-8'))
+    if market.get('name') != 'hm2':
+        raise ValueError('expected the hm2 marketplace')
+    entries = [item for item in market['plugins'] if item['name'] == 'hstack']
+    if len(entries) > 1:
+        raise ValueError('duplicate hstack entries in hm2')
+    with tempfile.TemporaryDirectory(dir=repo) as temp:
+        stage = Path(temp)
+        build(stage, repo / 'plugins/hstack')
+        package = stage / 'plugins/hstack'
+        entry = json.loads((stage / '.agents/plugins/marketplace.json').read_text())['plugins'][0]
+        entry['source']['path'] = './' + HSTACK_PATH
+        if any(p.is_symlink() for p in target.rglob('*')):
+            raise ValueError('unexpected symlink in generated hstack package')
+        changed = snapshot(package) != snapshot(target)
+        if check:
+            if changed or entries != [entry]:
+                raise ValueError('hm2 hstack is stale: run python3 scripts/hstack_codex_preview.py --hm2')
+            return
+        if changed:
+            target.parent.mkdir(exist_ok=True)
+            # Move the old tree aside on the same filesystem and restore it if the swap fails.
+            previous = stage / 'previous'
+            if target.exists():
+                dirty = subprocess.check_output(
+                    ['git', 'status', '--porcelain', '--untracked-files=all', '--ignored', '--', HSTACK_PATH],
+                    cwd=repo)
+                if dirty:
+                    raise ValueError(f'preserve local changes in {HSTACK_PATH} before regenerating')
+                target.rename(previous)
+            try:
+                package.rename(target)
+            except OSError:
+                if previous.exists():
+                    previous.rename(target)
+                raise
+        if entries != [entry]:
+            if entries:
+                market['plugins'][market['plugins'].index(entries[0])] = entry
+            else:
+                market['plugins'].append(entry)
+            write_json(catalog, market)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('output', type=Path, help='new marketplace directory outside the repository')
+    parser.add_argument('output', type=Path, nargs='?', help='new marketplace directory outside the repository')
+    parser.add_argument('--hm2', action='store_true', help='update the repository marketplace and Codex copy')
     parser.add_argument('--check', action='store_true', help='compare a previous build with fresh output')
     args = parser.parse_args()
+    if args.hm2:
+        if args.output:
+            parser.error('--hm2 takes no output directory')
+        publish(SOURCE.parents[1], check=args.check)
+        return
+    if not args.output:
+        parser.error('provide a preview directory or --hm2')
     output = args.output.resolve()
     if output.is_relative_to(SOURCE.parents[1]):
         parser.error('choose an output directory outside the source repository')

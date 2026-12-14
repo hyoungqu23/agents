@@ -1,9 +1,11 @@
 import json
 import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -12,6 +14,63 @@ import hstack_codex_preview as preview
 
 
 class CodexPreviewTests(unittest.TestCase):
+    def test_only_hm2_hstack_uses_the_generated_path(self):
+        import codex_plugins
+        entry = {'name': 'hstack', 'source': {'source': 'local', 'path': './codex/hstack'}}
+        market = {'name': 'hm2', 'plugins': [entry]}
+        self.assertEqual(codex_plugins.listed_plugins(market), ['hstack'])
+        entry['source']['path'] = './plugins/hstack'
+        with self.assertRaisesRegex(SystemExit, 'codex/hstack'):
+            codex_plugins.listed_plugins(market)
+        market['name'] = preview.MARKET
+        self.assertEqual(codex_plugins.listed_plugins(market), ['hstack'])
+
+    def test_hm2_release_refreshes_only_hstack_and_checks_drift(self):
+        import sync_upstream_pr as sync
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp).resolve()
+            source = repo / 'plugins/hstack'
+            shutil.copytree(preview.SOURCE, source)
+            preview.write_json(repo / '.claude-plugin/marketplace.json', json.loads(
+                (preview.SOURCE.parents[1] / '.claude-plugin/marketplace.json').read_text()))
+            catalog = repo / '.agents/plugins/marketplace.json'
+            other = {'name': 'other', 'source': {'source': 'local', 'path': './plugins/other'}}
+            preview.write_json(catalog, {'name': 'hm2', 'plugins': [other]})
+            preview.publish(repo)
+            target = repo / 'codex/hstack'
+            manifest = target / '.codex-plugin/plugin.json'
+            old = json.loads(manifest.read_text())['version']
+            self.assertFalse((source / '.codex-plugin').exists())
+            self.assertFalse((target / '.claude-plugin').exists())
+            subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+            subprocess.run(['git', 'add', '.'], cwd=repo, check=True)
+            subprocess.run(['git', '-c', 'user.email=test@example.org', '-c', 'user.name=Test',
+                            'commit', '-qm', 'fixture'], cwd=repo, check=True)
+            with patch.object(sync.import_upstream, 'upstream_changed', return_value=True), \
+                    patch.object(sync.import_upstream, 'sync', return_value={'conflicts': []}), \
+                    patch.object(sync, 'skill_decisions', return_value=([], set())), \
+                    patch.object(sync, 'body', return_value='sync'):
+                sync.prepare(repo, source, repo / 'upstream', '2026-12-14')
+            preview.publish(repo, check=True)
+            version = sync.bump_patch(old)
+            self.assertEqual(json.loads(manifest.read_text())['version'], version)
+            market = json.loads(catalog.read_text())
+            sibling, entry = market['plugins']
+            self.assertEqual(sibling, other)
+            self.assertEqual(entry['source']['path'], './codex/hstack')
+            self.assertEqual(entry['version'], version)
+            entry['version'] = old
+            preview.write_json(catalog, market)
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                preview.publish(repo, check=True)
+            preview.publish(repo)
+            manifest.write_text('local edit')
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                preview.publish(repo, check=True)
+            with self.assertRaisesRegex(ValueError, 'preserve local changes'):
+                preview.publish(repo)
+            self.assertEqual(manifest.read_text(), 'local edit')
+
     def test_new_skill_without_an_adapter_needs_a_decision(self):
         with tempfile.TemporaryDirectory() as temp:
             plugin = Path(temp)

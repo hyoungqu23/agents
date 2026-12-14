@@ -16,7 +16,7 @@ A cross-platform marketplace for reusable Claude Code and Codex plugins.
 | [`product`](plugins/product) | `problem-frame`, `prd-write`, `prd-gate`, `flow-spec`, `spec` | Problem framing, traceable requirements, readiness review, user flows and frontend implementation specifications. |
 | [`build`](plugins/build) | `implement`, `fix`, `dogfood` | Implement features, apply scoped corrections and dogfood real app journeys with current-source evidence. |
 | [`learn`](plugins/learn) | `think-through`, `study-loop` | Learn through questions in conversation, or continue structured study with a local learning record. Only `study-loop` needs Python 3.10+. |
-| [`hstack`](plugins/hstack) | `hstack` and 55 skills listed in the [pstack README](plugins/hstack/UPSTREAM-README.md) | pstack workflows and principles imported from `cursor/plugins` with their source text intact. Claude Code only. |
+| [`hstack`](plugins/hstack) | `hstack` and the imported [pstack skills](plugins/hstack/UPSTREAM-README.md) | Engineering workflows for Claude Code and Codex, with explicit skill selection in Codex. |
 
 ## Repository layout
 
@@ -24,7 +24,9 @@ A cross-platform marketplace for reusable Claude Code and Codex plugins.
 .
 ├── .claude-plugin/marketplace.json
 ├── .agents/plugins/marketplace.json
+├── codex/hstack/  (generated)
 └── plugins/
+    ├── hstack/
     ├── content/
     │   └── skills/un-ai/
     ├── review/
@@ -40,7 +42,7 @@ A cross-platform marketplace for reusable Claude Code and Codex plugins.
         └── skills/{design-brief,prototype-explore,prototype-promote}/
 ```
 
-The Claude Code and Codex manifests are platform-specific wrappers. Each skill is stored once under `plugins/<plugin>/skills/<skill>/` and shared by both.
+Both hosts share the skills under `plugins/<plugin>/skills/<skill>/`. For hstack, edit only `plugins/hstack`. Run `python3 scripts/hstack_codex_preview.py --hm2` with PyYAML installed to regenerate `codex/hstack` and its catalog entry. The upstream release workflow runs this conversion automatically.
 
 A plugin Codex cannot load is published for Claude Code only: leave it out of `.agents/plugins/marketplace.json` and give it no `.codex-plugin/`. `validate.sh` requires a plugin folder and a Codex manifest for every plugin that marketplace lists and rejects a manifest from a plugin it does not list, so a cross-platform plugin cannot lose its manifest unnoticed.
 
@@ -63,6 +65,7 @@ From the parent directory of this repository:
 /plugin install review@hm2
 /plugin install design@hm2
 /plugin install learn@hm2
+/plugin install hstack@hm2
 ```
 
 After publishing to GitHub, replace the local path with `<github-owner>/agents`.
@@ -73,7 +76,10 @@ Add this repository as an explicit local marketplace, then install the plugins f
 
 ```sh
 codex plugin marketplace add /absolute/path/to/agents
+codex plugin add hstack@hm2
 ```
+
+If hm2 is already registered from Git, run `codex plugin marketplace upgrade hm2` before installation. Select `$hstack:hstack` or an individual skill such as `$hstack:why` in a fresh Codex session.
 
 ## Validation
 

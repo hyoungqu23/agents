@@ -1,0 +1,23 @@
+{
+  "name": "hstack",
+  "version": "0.7.0",
+  "description": "Run hstack workflows and verify changes in Codex.",
+  "author": {
+    "name": "HM2"
+  },
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Hstack",
+    "shortDescription": "Run hstack workflows and verify changes in Codex.",
+    "longDescription": "Run hstack workflows and verify changes in Codex.",
+    "developerName": "HM2",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write",
+      "Interactive"
+    ],
+    "defaultPrompt": "Use $hstack:hstack to complete and verify this task."
+  }
+}

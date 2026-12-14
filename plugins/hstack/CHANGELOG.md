@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 - 2026-12-14
+
+- Install hstack on Codex from the hm2 marketplace and select skills explicitly.
+- Share execution and review policy across hosts. Use native workers for matching ordinary seats and Orca for panels and external vendors.
+- Regenerate the Codex package and marketplace version during upstream releases.
+
 ## 0.6.4 - 2026-12-07
 
 - Sync with `cursor/plugins` at `dc596cc` (upstream version 0.15.51).
