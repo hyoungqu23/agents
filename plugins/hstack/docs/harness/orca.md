@@ -55,7 +55,7 @@ Use the selected host for native workers. For Orca workers, use the CLI in the s
 
 ## Verification handoff
 
-When the [shared verification policy](common.md#fill-a-missing-step) requires a fresh handoff, use the `swarm workers` role. Give an Orca worker `--worktree new-child --name <slug>-handoff --base-branch <commit>`. Give a Claude Code `Agent` call `isolation: "worktree"` and name the same commit in its brief.
+When the [shared verification policy](common.md#fill-a-missing-step) requires a fresh handoff, use the `swarm workers` role. Give an Orca worker `--worktree new-child --name <slug>-handoff --base-branch <commit>`. For native verification, prepare and reserve the exact checkout with `--verify-commit SHA` as in [native delegation](common.md#native-delegation). Give Agent that path and commit without automatic worktree isolation.
 
 ## One open question
 

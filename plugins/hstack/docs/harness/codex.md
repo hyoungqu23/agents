@@ -14,7 +14,10 @@ levels above the selected SKILL.md. Resolve bundled references there.
 - For direct changes, reproduce and verify locally. Before delegating, inspect
   `python3 <hstack>/scripts/hstack_seats.py --host codex seats --role "<role>"`.
   Honor explicit choices and keep omitted Codex models on the host default.
-- Map Task or Agent to native Codex delegation only when the session offers it.
+- Follow [native delegation](common.md#native-delegation). Map Task or Agent to
+  `spawn_agent` and collect the returned agent ID and result with `wait_agent`
+  when those tools are exposed and permitted. Pass the exact prepared checkout
+  and verify the returned path. A shared working directory does not isolate writes.
   Give a standalone brief with the actual scope and verification criteria. Read the
   requested worker instructions, collect the result and inspect the resulting diff.
   No isolated write access means a single writer. Keep unavailable checks visible.

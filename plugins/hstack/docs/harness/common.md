@@ -19,6 +19,43 @@ For each unit, record the decision and reason, actual contributors and vendors, 
 
 For any cross-vendor review, exclude every contributing vendor for that unit. Count semantic integration edits and uncertain edits as contributions. Applying an unchanged patch preserves its authorship. For a design opinion, use the design authors. If authorship is unknown or no eligible reviewer remains, pause the required review. After any change to reviewed content, invalidate the affected review and repeat the required check. Keep Arena candidates anonymous until the pick. Its judge must be a separate agent who wrote none of the candidates. Ordinary verification has no vendor requirement. Never silently replace an unavailable vendor with the session model.
 
+## Native delegation
+
+Direct work needs no seat lookup, worker, Orca environment or agent startup. Reproduce,
+implement and rerun the same check in this session. For delegation use the host's
+actual tool list and permissions. A configuration flag alone proves no capability.
+In these commands replace SEATS with the absolute path of `scripts/hstack_seats.py`
+inside this plugin, and HOST with `claude` or `codex`.
+
+1. Call `python3 SEATS --host HOST route --role ROLE`. Add `--native-available` only if
+   the host can start an agent with this seat and retrieve its result. Add `--required`
+   for requested delegation. Use `--parallel` and either `--read-only` for readers or
+   `--isolated` for workers with confirmed independent writable checkouts. With
+   `parallel: false`, wait for the current writer before starting another. For direct
+   fallback do the work yourself. For `orca` follow the Orca adapter after checking
+   permission. If an explicit seat or required review cannot run, hold that step.
+2. For `native`, prepare the checkout before launch. Run
+   `python3 SEATS --host HOST native-reserve --record RECORD --unit UNIT --role ROLE --path CHECKOUT`.
+   Run from the coordinator checkout. For verification at a particular commit,
+   pass `--verify-commit SHA` (full ID) to both route and native-reserve, and
+   `--isolated` to route. Prepare a clean sibling with
+   `git worktree add --detach CHECKOUT SHA` before reservation. Never share it,
+   even for reads. Use a full checkout without assume-unchanged or skip-worktree
+   entries. If refused, prepare a fresh worktree without changing the user's index.
+   Recheck HEAD and cleanliness on arrival before verification.
+   Add `--read-only` only for a worker forbidden to write. On refusal stop. Save the
+   returned attempt_id and request_id and include them in the worker brief.
+3. Start a fresh host agent once. Require it to confirm its working directory and
+   starting commit before edits. Collect the host ID and run
+   `python3 SEATS --host HOST native-confirm --record RECORD --attempt ID --worker HOST_ID`.
+   Use `--failed` instead of `--worker` only for proven failure to start. A timeout
+   stays unknown. Resume by inspecting the original session and the checkout.
+4. Read the report, compare the actual diff and evidence, and run
+   `python3 SEATS finish --record RECORD --attempt ID --accepted N --rejected M --reason REASON --evidence PATH`.
+   Preserve the worker's checkout until its changes have been integrated and verified.
+   When all attempts and decisions in this workflow are settled, run
+   `python3 SEATS close-run --record RECORD` once after the final report.
+
 ## Execution record
 
 Use a single absolute record path per workflow, including across sessions. Give each

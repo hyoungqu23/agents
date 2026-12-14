@@ -357,7 +357,7 @@ def git_env():
     """The environment for a Git command run with -C: a coordinator in a Git hook can
     have GIT_DIR set, which overrides -C."""
     return {key: value for key, value in os.environ.items()
-            if key not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')}
+            if key not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE')}
 
 
 def base_commit(directory, ref='HEAD'):
@@ -751,6 +751,61 @@ def blocked_unit(data, unit):
             and not seat.get('finished')]
 
 
+def native_seat(seat, role, host):
+    return role in SINGLE and role != 'agy fallback' and seat['cli'] == host
+
+
+def verify_checkout(root, commit):
+    if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', commit):
+        raise ValueError('verification needs a full commit ID')
+    coordinator = worktree_root(Path.cwd())
+    if same_folder(root, coordinator) or coordinator in root.parents or root in coordinator.parents:
+        raise ValueError('verification needs a separate checkout')
+    if base_commit(root) != commit:
+        raise ValueError('verification checkout is not at the requested commit')
+    # status can hide tracked edits. With -v, lowercase means assume-unchanged
+    # and S (or s when both flags are set) means skip-worktree.
+    tags = subprocess.run(['git', '-C', str(root), 'ls-files', '-v', '-z'],
+                          capture_output=True, timeout=60, env=git_env())
+    if tags.returncode or any(row[:1] == b'S' or row[:1].islower()
+                              for row in tags.stdout.split(b'\0')):
+        raise ValueError('verification needs an inspectable index without assume-unchanged or skip-worktree')
+    result = run('git', '-C', str(root), 'status', '--porcelain', '--untracked-files=all',
+                 '--ignore-submodules=none', env=git_env())
+    if result.returncode or result.stdout:
+        raise ValueError('verification needs a clean checkout')
+
+
+def route(args):
+    """Choose an executor from capabilities confirmed by the calling session."""
+    if args.verify_commit is not None and (not args.isolated or not args.role):
+        return refuse(['commit verification requires an isolated checkout and a role'])
+    if args.role is None:
+        if args.required or args.index or args.parallel:
+            return refuse(['give a role for a required or parallel delegation'])
+        print(json.dumps({'executor': 'direct', 'host': args.host, 'parallel': False}))
+        return 0
+    roles, problems = read_seats(args.seats, {args.role}, args.host)
+    if problems:
+        return refuse(problems)
+    seats = roles[args.role]['seats']
+    if not 0 <= args.index < len(seats):
+        return refuse([f'{args.role}: unknown seat {args.index}'])
+    seat = seats[args.index]
+    if not native_seat(seat, args.role, args.host):
+        # No Orca probing here. Actual readiness and independence belong to preflight.
+        executor = 'orca'
+    elif args.native_available:
+        executor = 'native'
+    elif args.required or roles[args.role]['source'] == 'file':
+        return refuse(['required or explicitly selected native agent unavailable'])
+    else:
+        executor = 'direct'
+    parallel = args.parallel and executor != 'direct' and (args.read_only or args.isolated)
+    print(json.dumps({'executor': executor, 'host': args.host, 'parallel': parallel, 'seat': seat}))
+    return 0
+
+
 def native_request(args):
     """Persist an intent before calling the host tool. Confirm the observed response separately."""
     record = args.record.resolve()
@@ -780,7 +835,7 @@ def native_request(args):
         if problems:
             return refuse(problems)
         seat = roles[args.role]['seats'][0]
-        if seat['cli'] != args.host or args.role == 'agy fallback':
+        if not native_seat(seat, args.role, args.host):
             raise ValueError('external seats require Orca')
         path = args.path.resolve(strict=True)
         if not path.is_dir():
@@ -800,7 +855,11 @@ def native_request(args):
                 raise ValueError('recover the previous Orca start first')
             if shared_worktree(data, args.role, 0, False, root):
                 raise ValueError('a panel already owns this checkout')
-            check_native_overlap(data, root, args.read_only)
+            if args.verify_commit is not None:
+                verify_checkout(root, args.verify_commit)
+                entry['verify_commit'] = args.verify_commit
+                entry['worktree_head'] = args.verify_commit
+            check_native_overlap(data, root, args.read_only and args.verify_commit is None)
             identify(data, entry, args.unit, 'native', args.host)
             data['seats'].append(entry)
         update_record(record, reserve, native=True)
@@ -817,7 +876,7 @@ def check_native_overlap(data, root, read_only=False, *, orca=False):
         if orca and prior.get('executor') != 'native' and not (
                 prior.get('explicit_unit') and unconfirmed(prior)):
             continue
-        if read_only and prior.get('read_only'):
+        if read_only and prior.get('read_only') and not prior.get('verify_commit'):
             continue
         previous = prior.get('worktree_root')
         if previous and root and not same_folder(Path(previous), root):
@@ -873,7 +932,7 @@ def start_checked(args, attempt):
     blocking = in_the_way(data, same_seat, bound=False)
     if blocking:
         return recover(record, blocking, same_seat, attempt)
-    if seat['cli'] == args.host and args.role not in PANELS:
+    if native_seat(seat, args.role, args.host):
         return refuse([f'use a native {args.host} agent for {args.role}'])
     try:
         path = worktree_path(args.worktree)
@@ -1394,6 +1453,15 @@ def main(argv=None):
     begin.add_argument('--keep-open', action='store_true')
     begin.add_argument('--reads', nargs='*', default=[], help='paths an agy seat will read')
     begin.add_argument('--record', help='run record file; one is created when omitted')
+    routing = commands.add_parser('route', help='select direct, native or Orca without launching a worker')
+    routing.add_argument('--role', choices=ROLES)
+    routing.add_argument('--index', type=int, default=0)
+    routing.add_argument('--required', action='store_true')
+    routing.add_argument('--native-available', action='store_true', help='host permits spawn and result collection')
+    routing.add_argument('--parallel', action='store_true')
+    routing.add_argument('--read-only', action='store_true')
+    routing.add_argument('--isolated', action='store_true', help='a separate checkout is confirmed')
+    routing.add_argument('--verify-commit', metavar='SHA')
     status = commands.add_parser('review-status', help='list independent results covering this revision')
     status.add_argument('--record', required=True, type=Path)
     status.add_argument('--purpose', required=True, choices=CROSS_REVIEWS)
@@ -1406,6 +1474,7 @@ def main(argv=None):
     native.add_argument('--role', choices=SINGLE, required=True)
     native.add_argument('--path', type=Path, required=True)
     native.add_argument('--read-only', action='store_true')
+    native.add_argument('--verify-commit', metavar='SHA')
     confirm = commands.add_parser('native-confirm', help='confirm a native worker or a definite launch failure')
     confirm.add_argument('--record', type=Path, required=True)
     confirm.add_argument('--attempt', required=True)
@@ -1438,6 +1507,8 @@ def main(argv=None):
             print(start_line(2, None))
         raise
 
+    if args.command == 'route':
+        return route(args)
     if args.command == 'review-status':
         entries = peek(args.record.resolve()).get('seats', [])
         matches = [s for s in entries if s.get('purpose') == args.purpose and s.get('subject') == args.subject

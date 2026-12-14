@@ -1359,6 +1359,88 @@ class AfterTheAnswerTests(Fixture):
 
 
 
+class RoutingTests(Fixture):
+    def test_verification_refuses_index_flags_that_hide_edits(self):
+        (self.root / 'bin/git').unlink()
+        repo, sibling = self.root / 'repo', self.root / 'verification'
+        git_repo(repo)
+        tracked = 'tracked.txt'
+        (repo / tracked).write_text('original')
+        subprocess.run(['git', '-C', str(repo), 'add', tracked], check=True)
+        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=Fixture', '-c',
+                        'user.email=fixture@example.test', 'commit', '-qm', 'tracked'], check=True)
+        sha = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+        subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-q', '--detach',
+                        str(sibling), sha], check=True)
+        git = ['git', '-C', str(sibling)]
+        args = ['native-reserve', '--role', 'bug-fix', '--record', str(self.record),
+                '--unit', 'check', '--path', str(sibling), '--read-only', '--verify-commit', sha]
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            with self.subTest(flag=flag):
+                subprocess.run([*git, 'update-index', '--' + flag, tracked], check=True)
+                (sibling / tracked).write_text('hidden change')
+                self.assertEqual(subprocess.check_output([*git, 'status', '--porcelain']), b'')
+                result = self.cli(*args, cwd=repo)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(flag, result.stderr)
+                self.assertFalse(self.record.exists())
+                (sibling / tracked).write_text('original')
+                subprocess.run([*git, 'update-index', '--no-' + flag, tracked], check=True)
+        self.assertEqual(self.cli(*args, cwd=repo).returncode, 0)
+
+    def test_commit_checks_need_exclusive_clean_checkout_at_requested_head(self):
+        (self.root / 'bin/git').unlink()
+        repo, sibling = self.root / 'repo', self.root / 'sibling'
+        sha = git_repo(repo)
+        subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-q', '--detach',
+                        str(sibling), sha], check=True)
+        route = ['route', '--role', 'bug-fix', '--native-available', '--parallel',
+                 '--read-only', '--verify-commit', sha]
+        self.assertEqual(self.cli(*route).returncode, 2)
+        self.assertTrue(json.loads(self.cli(*route, '--isolated').stdout)['parallel'])
+
+        def reserve(path, unit, *flags):
+            return self.cli('native-reserve', '--role', 'bug-fix', '--record', str(self.record),
+                            '--unit', unit, '--path', str(path), '--read-only', *flags, cwd=repo)
+        verify = ['--verify-commit', sha]
+        self.assertEqual(reserve(repo, 'a', *verify).returncode, 2)
+        self.assertEqual(reserve(sibling, 'a', '--verify-commit', '0' * 40).returncode, 2)
+        dirty = sibling / 'extra'
+        dirty.touch()
+        self.assertEqual(reserve(sibling, 'a', *verify).returncode, 2)
+        dirty.unlink()
+        result = reserve(sibling, 'a', *verify)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['verify_commit'], sha)
+        self.assertEqual(reserve(sibling, 'b').returncode, 2)
+
+    def test_both_hosts_route_locally_without_orca(self):
+        del os.environ['ORCA_TERMINAL_HANDLE']
+        (self.root / 'bin/orca').unlink()
+        for host in ('claude', 'codex'):
+            def route(*args):
+                return self.cli('--host', host, 'route', *args)
+            direct = route()
+            self.assertEqual(json.loads(direct.stdout)['executor'], 'direct')
+            task = ['--role', 'bug-fix', '--parallel']
+            self.assertEqual(json.loads(route(*task).stdout)['executor'], 'direct')
+            self.assertEqual(route(*task, '--required').returncode, 2)
+            task.append('--native-available')
+            for flags, expected in [([], False), (['--read-only'], True), (['--isolated'], True)]:
+                selected = json.loads(route(*task, *flags).stdout)
+                self.assertEqual((selected['executor'], selected['parallel']), ('native', expected))
+            panel = route('--role', 'arena runners', '--index', '1', '--native-available')
+            self.assertEqual(json.loads(panel.stdout)['executor'], 'orca')
+        self.assertEqual(self.calls.read_text(), '')
+
+    def test_explicit_foreign_vendor_and_required_agents_never_fall_back(self):
+        self.write_seats('bug-fix: claude claude-opus-5-5 high\n')
+        result = self.cli('--host', 'codex', 'route', '--role', 'bug-fix', '--native-available')
+        self.assertEqual(json.loads(result.stdout)['executor'], 'orca')
+        self.assertEqual(self.cli('route', '--role', 'bug-fix').returncode, 2)
+        self.assertEqual(self.cli('route', '--required').returncode, 2)
+
+
 class WorkflowTests(Fixture):
     def reserve(self, unit, path=None, host='codex', *extra):
         return self.cli('--host', host, 'native-reserve', '--unit', unit, '--role', 'bug-fix',
