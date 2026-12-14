@@ -50,7 +50,7 @@ Then, for each seat:
 4. Start the seat in it with `--worktree path:<worktree>`. A panel seat takes no other selector. `start` refuses with exit 2, before it starts anything:
 
    - a panel seat whose path is in the Orca coordinator terminal's worktree or the Git worktree the shell runs in.
-   - a `path:` start in a Git worktree that another seat already uses in the same run record, when either of the two is a panel seat. A seat is its role, its index and whether it is a race arm. A retry or agy fallback of the same seat can reuse its worktree.
+   - a `path:` start in a Git worktree that another seat already uses in the same run record, when either of the two is a panel seat. A seat is its role, its index and whether it is a race arm. A retry or agy fallback of the same seat can reuse its worktree only for the same unit. Repeat the original `--unit`.
 
    `start` compares the tops of the Git worktrees, so a subfolder, a symbolic link or another spelling of a path counts as the same worktree. A path outside Git is compared as itself. For an ordinary seat, an existing-worktree selector such as `name:`, `branch:` or `active` is resolved with local Orca first. The start uses the exact path it checked. If the lookup fails, the start is refused. It checks the recorded root under the record's lock, including folders Orca assigned to earlier race arms. When an older selector has no saved root, the receipt must identify it before a panel can use the folder. Neither check looks at other run records.
 
