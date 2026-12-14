@@ -23,6 +23,7 @@ Header fields this script reads:
                    first line that contains the anchor text gets the line as
                    the next paragraph, with the file's own line ending. Lines
                    are compared without surrounding whitespace or a CR
+    host_neutral_skills  reviewed skills that can run without a host adapter
     command_namespaces  plugin names that may qualify its slash commands, including upstream aliases
                         (defaults to the plugin directory name)
     version_file   a JSON file under that folder whose `version` is copied to
@@ -676,12 +677,26 @@ def plugin_problems(plugin, lock, syncing=False):
 
 SKILL_FILE = re.compile(r'skills/([a-zA-Z0-9_-]+)/SKILL\.md')
 SLASH_COMMAND = re.compile(r'(?<![\w/.:-])/(?:(?P<namespace>[\w-]+):)?(?P<name>[\w-]+)(?![\w:/-])')
+CODEX_MENTION = re.compile(
+    r'(?<![\w$\\])\$(?:(?P<namespace>[\w-]+):)?(?P<name>[\w-]+)(?![\w:/-])')
 NAMED_SKILL = re.compile(r'\*\*([a-z][a-z0-9-]*)\*\* (skill|principle)\b')
 
 
 def named_skill(name, kind, known):
     principle = f'principle-{name}'
     return principle if kind == 'principle' and (principle in known or name not in known) else name
+
+
+def codex_mentions(line, namespaces):
+    """Qualified Codex commands, or an explicit skill mention in prose."""
+    for match in CODEX_MENTION.finditer(line):
+        namespace, name = match.groups()
+        before = line[:match.start()]
+        if namespace:
+            if namespace in namespaces:
+                yield name
+        elif re.search(r'(?:\b(?:use|invoke|run|skill|select|call)\s+|^\s*(?:(?:[-+*]|\d+[.)])\s+)?)\x60?$', before, re.I):
+            yield name
 
 
 def skill_references(plugin, lock, names):
@@ -701,9 +716,16 @@ def skill_references(plugin, lock, names):
         path = entry.get('path', '')
         if entry['status'] == 'skipped' or not path.lower().endswith('.md'):
             continue
+        shell_fence = None
         for number, line in enumerate((plugin / path).read_text(encoding='utf-8', errors='replace').splitlines(), 1):
+            if shell_fence and line.strip().startswith(shell_fence):
+                shell_fence = None
+            elif not shell_fence and (fence := re.match(r'^\s*(\x60{3,}|~{3,})(?:bash|sh|zsh|shell|console)\b', line)):
+                shell_fence = fence[1]
             found = {name for namespace, name in SLASH_COMMAND.findall(line)
                      if name in locations and (not namespace or namespace in namespaces)}
+            if not shell_fence:
+                found.update(name for name in codex_mentions(line, namespaces) if name in locations)
             for name, kind in NAMED_SKILL.findall(line):
                 skill = named_skill(name, kind, known)
                 if skill in locations:
@@ -725,10 +747,37 @@ def skill_references(plugin, lock, names):
     return locations
 
 
+def host_entry_problems(plugin, lock, host):
+    """The reviewed exemption list is explicit so an anchorless new skill needs a decision."""
+    neutral = lock.get('host_neutral_skills', [])
+    if not isinstance(neutral, list) or not all(isinstance(name, str) for name in neutral):
+        return ['host_neutral_skills must list skill names']
+    problems = []
+    for doc in ('common', host):
+        if not (plugin / 'docs/harness' / f'{doc}.md').is_file():
+            problems.append(f'missing {doc} adapter')
+    for path in sorted(plugin.glob('skills/*/SKILL.md')):
+        name = path.parent.name
+        body = path.read_text(encoding='utf-8')
+        if host == 'claude' and name in neutral:
+            continue
+        shared_only = host == 'claude' and name == 'correct'
+        common = re.search(r'\(\.\./\.\./docs/harness/common\.md(?:#[\w-]+)?\)', body)
+        host_link = body.find(f'(../../docs/harness/{host}.md)')
+        if host == 'codex' and '(../../docs/harness/claude.md)' in body:
+            problems.append(f'{path.relative_to(plugin)}: remove the Claude adapter from the Codex entry')
+        if not common or (not shared_only and host_link < common.end()):
+            problems.append(f'{path.relative_to(plugin)}: check the shared policy and {host} entry '
+                            'or explicitly classify a host-neutral skill')
+    return problems
+
+
 def check(plugin, source=None):
     """List what disagrees between the lock, the plugin folder and a checkout."""
     lock = read_lock(plugin)
     problems = plugin_problems(plugin, lock)
+    if not problems and 'host_neutral_skills' in lock:
+        problems += host_entry_problems(plugin, lock, 'claude')
     if not problems:
         shipped = {entry['path']: entry['status'] for entry in lock['files'] if entry.get('path')}
         installed = {match[1] for path in shipped if (match := SKILL_FILE.fullmatch(path))}

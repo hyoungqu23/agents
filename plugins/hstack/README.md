@@ -2,7 +2,7 @@
 
 Hstack is [pstack](https://github.com/cursor/plugins/tree/main/pstack) for Claude Code, imported with its source text intact. pstack is written by Lauren Tan and published under the MIT license; see [LICENSE](LICENSE) and the original [README](UPSTREAM-README.md).
 
-Hstack is for Claude Code only. Install it from this marketplace and call a skill with the plugin prefix:
+The published marketplace entry targets Claude Code. A local Codex candidate can be generated with the repository’s `scripts/hstack_codex_preview.py`. For Claude Code, install from this marketplace and call a skill with the plugin prefix:
 
 ```text
 /plugin install hstack@hm2
@@ -55,6 +55,16 @@ Keep run records for 30 days after the coordinator closes the run. For manual cl
 | `plugin.json`, `.claude-plugin/` | The upstream manifests name the plugin `pstack` |
 
 `poteto-help` still lists the four skipped skills. Invoking one reports that the skill does not exist.
+
+## Before accepting a new skill
+
+Check whether the skill depends on host tools, worker execution or verification policy.
+An existing Claude Code adapter link receives the shared policy and host mapping on sync.
+For an unanchored skill that needs host instructions, add the two links in that order
+and record the patch. Add a name to `host_neutral_skills` only after reviewing a
+host-independent skill. The Codex generator always inserts the two Codex entry links.
+The temporary Codex catalog derives its release version from this plugin after the
+Claude marketplace and changelog agree. It stays outside the published tree.
 
 ## Updating
 

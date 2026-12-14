@@ -62,6 +62,13 @@ jobs:
       - run: ./scripts/validate.sh
         env:
           CODEX_PLUGIN_VALIDATOR: ${{ github.workspace }}/.ci/codex/codex-rs/skills/src/assets/samples/plugin-creator/scripts/validate_plugin.py
+      - name: Verify isolated Codex candidate and its marketplace
+        run: |
+          candidate="$RUNNER_TEMP/hstack-codex"
+          python3 scripts/hstack_codex_preview.py "$candidate"
+          python3 scripts/hstack_codex_preview.py "$candidate" --check
+          python3 scripts/codex_plugins.py "$candidate/.agents/plugins/marketplace.json"
+          python3 .ci/codex/codex-rs/skills/src/assets/samples/plugin-creator/scripts/validate_plugin.py "$candidate/plugins/hstack"
       - run: ./scripts/load-check.sh
       # The tests can only compare the lock with this repository. Whether the
       # lock tells the truth about upstream needs the upstream commit itself.

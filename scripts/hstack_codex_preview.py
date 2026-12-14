@@ -9,6 +9,7 @@ import tempfile
 import yaml
 
 import import_upstream
+from check_release_notes import check_notes
 
 SOURCE = Path(__file__).resolve().parents[1] / 'plugins/hstack'
 MARKET = 'hm2-hstack-preview'
@@ -76,10 +77,18 @@ def build(root, source=SOURCE):
         '# Hstack for Codex (local candidate)\n\n'
         'Select `$hstack:hstack` explicitly, then paste the brief. '
         'See [Codex in hstack](docs/harness/codex.md).\n', encoding='utf-8')
-    for required in ('common.md', 'codex.md'):
-        if not (plugin / 'docs/harness' / required).is_file():
-            raise ValueError(f'missing adapter dependency: {required}')
+    problems = import_upstream.host_entry_problems(plugin, lock, 'codex')
+    if problems:
+        raise ValueError('\n'.join(problems))
     version = manifest['version']
+    catalog = json.loads((source.parents[1] / '.claude-plugin/marketplace.json').read_text())
+    versions = [p.get('version') for p in catalog['plugins'] if p['name'] == manifest['name']]
+    if versions != [version]:
+        raise ValueError('Claude marketplace version does not match hstack')
+    notes = (source / 'CHANGELOG.md').read_text(encoding='utf-8')
+    problem = check_notes(version, notes, allow_unreleased=True)
+    if problem:
+        raise ValueError(problem)
     description = 'Run hstack workflows and verify changes in Codex.'
     write_json(plugin / '.codex-plugin/plugin.json', {
         'name': 'hstack', 'version': version, 'description': description,
@@ -90,7 +99,7 @@ def build(root, source=SOURCE):
                       'defaultPrompt': 'Use $hstack:hstack to complete and verify this task.'}})
     write_json(root / '.agents/plugins/marketplace.json', {
         'name': MARKET, 'interface': {'displayName': 'HM2 Hstack Preview'},
-        'plugins': [{'name': 'hstack', 'source': {'source': 'local', 'path': './plugins/hstack'},
+        'plugins': [{'name': 'hstack', 'version': version, 'source': {'source': 'local', 'path': './plugins/hstack'},
                      'policy': {'installation': 'AVAILABLE', 'authentication': 'ON_INSTALL'},
                      'category': 'Productivity'}]})
 
