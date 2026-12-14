@@ -749,6 +749,35 @@ def blocked_unit(data, unit):
             and not seat.get('finished')]
 
 
+def route(args):
+    """Choose an executor from capabilities confirmed by the calling session."""
+    if args.role is None:
+        if args.required or args.index or args.parallel:
+            return refuse(['give a role for a required or parallel delegation'])
+        print(json.dumps({'executor': 'direct', 'host': args.host, 'parallel': False}))
+        return 0
+    roles, problems = read_seats(args.seats, {args.role}, args.host)
+    if problems:
+        return refuse(problems)
+    seats = roles[args.role]['seats']
+    if not 0 <= args.index < len(seats):
+        return refuse([f'{args.role}: unknown seat {args.index}'])
+    seat = seats[args.index]
+    external = seat['cli'] != args.host or args.role in PANELS
+    if external:
+        # No Orca probing here. Actual readiness and independence belong to preflight.
+        executor = 'orca'
+    elif args.native_available:
+        executor = 'native'
+    elif args.required or roles[args.role]['source'] == 'file':
+        return refuse(['required or explicitly selected native agent unavailable'])
+    else:
+        executor = 'direct'
+    parallel = args.parallel and executor != 'direct' and (args.read_only or args.isolated)
+    print(json.dumps({'executor': executor, 'host': args.host, 'parallel': parallel, 'seat': seat}))
+    return 0
+
+
 def native_request(args):
     """Persist an intent before calling the host tool. Confirm the observed response separately."""
     record = args.record.resolve()
@@ -1384,6 +1413,14 @@ def main(argv=None):
     begin.add_argument('--keep-open', action='store_true')
     begin.add_argument('--reads', nargs='*', default=[], help='paths an agy seat will read')
     begin.add_argument('--record', help='run record file; one is created when omitted')
+    routing = commands.add_parser('route', help='select direct, native or Orca without launching a worker')
+    routing.add_argument('--role', choices=ROLES)
+    routing.add_argument('--index', type=int, default=0)
+    routing.add_argument('--required', action='store_true')
+    routing.add_argument('--native-available', action='store_true', help='host permits spawn and result collection')
+    routing.add_argument('--parallel', action='store_true')
+    routing.add_argument('--read-only', action='store_true')
+    routing.add_argument('--isolated', action='store_true', help='a separate writable checkout is confirmed')
     status = commands.add_parser('review-status', help='list independent results covering this revision')
     status.add_argument('--record', required=True, type=Path)
     status.add_argument('--purpose', required=True, choices=CROSS_REVIEWS)
@@ -1427,6 +1464,8 @@ def main(argv=None):
             print(start_line(2, None))
         raise
 
+    if args.command == 'route':
+        return route(args)
     if args.command == 'review-status':
         entries = peek(args.record.resolve()).get('seats', [])
         matches = [s for s in entries if s.get('purpose') == args.purpose and s.get('subject') == args.subject

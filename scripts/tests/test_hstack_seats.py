@@ -1331,6 +1331,34 @@ class AfterTheAnswerTests(Fixture):
 
 
 
+class RoutingTests(Fixture):
+    def test_both_hosts_route_locally_without_orca(self):
+        del os.environ['ORCA_TERMINAL_HANDLE']
+        (self.root / 'bin/orca').unlink()
+        for host in ('claude', 'codex'):
+            def route(*args):
+                return self.cli('--host', host, 'route', *args)
+            direct = route()
+            self.assertEqual(json.loads(direct.stdout)['executor'], 'direct')
+            task = ['--role', 'bug-fix', '--parallel']
+            self.assertEqual(json.loads(route(*task).stdout)['executor'], 'direct')
+            self.assertEqual(route(*task, '--required').returncode, 2)
+            task.append('--native-available')
+            for flags, expected in [([], False), (['--read-only'], True), (['--isolated'], True)]:
+                selected = json.loads(route(*task, *flags).stdout)
+                self.assertEqual((selected['executor'], selected['parallel']), ('native', expected))
+            panel = route('--role', 'arena runners', '--index', '1', '--native-available')
+            self.assertEqual(json.loads(panel.stdout)['executor'], 'orca')
+        self.assertEqual(self.calls.read_text(), '')
+
+    def test_explicit_foreign_vendor_and_required_agents_never_fall_back(self):
+        self.write_seats('bug-fix: claude claude-opus-5-5 high\n')
+        result = self.cli('--host', 'codex', 'route', '--role', 'bug-fix', '--native-available')
+        self.assertEqual(json.loads(result.stdout)['executor'], 'orca')
+        self.assertEqual(self.cli('route', '--role', 'bug-fix').returncode, 2)
+        self.assertEqual(self.cli('route', '--required').returncode, 2)
+
+
 class WorkflowTests(Fixture):
     def reserve(self, unit, path=None, host='codex', *extra):
         return self.cli('--host', host, 'native-reserve', '--unit', unit, '--role', 'bug-fix',
