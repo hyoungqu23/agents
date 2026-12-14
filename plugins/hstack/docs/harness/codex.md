@@ -13,12 +13,18 @@ levels above the selected SKILL.md. Resolve bundled references there.
   or short checklist for steps. Ask the user through an available question tool or chat.
 - For direct changes, reproduce and verify locally. Before delegating, inspect
   `python3 <hstack>/scripts/hstack_seats.py --host codex seats --role "<role>"`.
-  Honor explicit choices and keep omitted Codex models on the host default.
+  For omitted roles, omit `model` and `reasoning_effort` to request the parent
+  session's current values. Check for agent definitions and [agents] overrides.
+  A bare `codex` explicitly selects the vendor but leaves both fields unspecified.
+  A model alone can select that model's default effort. If the spawn schema hides
+  a requested field, refuse the delegation instead of silently inheriting it.
 - Follow [native delegation](common.md#native-delegation). Map Task or Agent to
-  `spawn_agent` and collect the returned agent ID and result with `wait_agent`
+  `spawn_agent` with `fork_turns: "none"` and collect the ID and result with `wait_agent`
   when those tools are exposed and permitted. Pass the exact prepared checkout
   and verify the returned path. A shared working directory does not isolate writes.
-  Give a standalone brief with the actual scope and verification criteria. Read the
+  Verify non-fork execution from the actual call. A standalone brief alone does
+  not prove it. Use permitted child turn metadata linked to the parent as evidence
+  when available. Give a standalone brief with scope and verification criteria. Read the
   requested worker instructions, collect the result and inspect the resulting diff.
   No isolated write access means a single writer. Keep unavailable checks visible.
 - For another vendor, a model race, a judge or panel, read the [Orca adapter](orca.md).

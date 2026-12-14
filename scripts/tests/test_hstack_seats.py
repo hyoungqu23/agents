@@ -285,7 +285,7 @@ class SeatsFileTests(Fixture):
             self.assertEqual(seats.main(['seats', '--defaults']), 0)
         listed = json.loads(output.getvalue())
         self.assertEqual(listed['bug-fix']['seats'],
-                         [{'cli': 'claude', 'model': 'claude-opus-5-5', 'effort': 'xhigh'}])
+                         [{'cli': 'claude', 'model': None, 'effort': None}])
         self.assertEqual(set(listed), set(seats.ROLES))
 
     def test_validate_asks_agy_for_its_models(self):
@@ -1360,6 +1360,54 @@ class AfterTheAnswerTests(Fixture):
 
 
 class RoutingTests(Fixture):
+    def test_omitted_roles_follow_host_without_materializing_budget(self):
+        self.write_seats('# budget: large (xhigh)\n')
+        path = self.home / '.config/hstack/seats.md'
+        for host in ('claude', 'codex'):
+            defaults = json.loads(self.cli('--host', host, 'seats', '--defaults').stdout)
+            self.assertEqual(defaults, json.loads(self.cli('--host', host, 'seats').stdout))
+            for role in seats.SINGLE:
+                if role == 'agy fallback':
+                    self.assertEqual(defaults[role]['seats'][0]['cli'], 'agy')
+                    continue
+                seat = {'cli': host, 'model': None, 'effort': None}
+                self.assertEqual(defaults[role], {'source': 'default', 'seats': [seat]})
+                route = self.cli('--host', host, 'route', '--role', role, '--native-available')
+                self.assertEqual(json.loads(route.stdout), dict(executor='native', host=host,
+                                 parallel=False, source='default', seat=seat, selection='inherit'))
+                reservation = self.cli('--host', host, 'native-reserve', '--role', role,
+                                       '--record', str(self.record), '--path', str(self.root),
+                                       '--read-only', '--unit', host + role)
+                entry = json.loads(reservation.stdout)
+                self.assertEqual((entry['seat'], entry['source'], entry['selection']),
+                                 (seat, 'default', 'inherit'))
+        self.assertEqual(path.read_text(), '# budget: large (xhigh)\n')
+
+    def test_file_selection_requires_only_the_requested_overrides(self):
+        for host, model in [('claude', 'claude-opus-5-5'), ('codex', 'gpt-6.3-astra')]:
+            self.write_seats(f'swarm workers: {host} {model} xhigh\n')
+            route = ['--host', host, 'route', '--role', 'swarm workers', '--native-available']
+            reserve = ['--host', host, 'native-reserve', '--role', 'swarm workers', '--unit', host,
+                       '--path', str(self.root), '--read-only', '--record', str(self.record)]
+            for flags in ([], ['--native-model'], ['--native-effort']):
+                for command in (route, reserve):
+                    result = self.cli(*command, *flags)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn('cannot honor explicit', result.stderr)
+            for command in (route, reserve):
+                result = self.cli(*command, '--native-model', '--native-effort')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                entry = json.loads(result.stdout)
+                self.assertEqual((entry['source'], entry['selection']), ('file', 'explicit'))
+                self.assertEqual(entry['seat'], dict(cli=host, model=model, effort='xhigh'))
+            self.write_seats(f'swarm workers: {host} {model}\n')
+            self.assertEqual(self.cli(*route, '--native-model').returncode, 0)
+        self.write_seats('swarm workers: codex\n')
+        self.assertEqual(json.loads(self.cli(*route).stdout)['source'], 'file')
+        self.assertEqual(self.cli(*route[:-1]).returncode, 2)
+        self.write_seats('swarm workers: claude\n')
+        self.assertNotEqual(self.cli('validate', '--offline').returncode, 0)
+
     def test_verification_refuses_index_flags_that_hide_edits(self):
         (self.root / 'bin/git').unlink()
         repo, sibling = self.root / 'repo', self.root / 'verification'
@@ -1442,6 +1490,64 @@ class RoutingTests(Fixture):
 
 
 class WorkflowTests(Fixture):
+    def test_observations_can_arrive_after_finish_without_overwriting_evidence(self):
+        entry = json.loads(self.reserve('work').stdout)
+        key = ['--record', str(self.record), '--attempt', entry['attempt_id']]
+        confirm = ['--host', 'codex', 'native-confirm', *key, '--worker', 'child']
+        self.assertEqual(self.cli(*confirm).returncode, 0)
+        saved = json.loads(self.record.read_text())['seats'][0]
+        self.assertNotIn('observed', saved)
+        self.assertEqual(self.cli(*confirm, '--observed-model', 'gpt').returncode, 2)
+        self.assertEqual(self.cli(*confirm, '--observed-model', 'gpt',
+                                  '--observed-from', 'worker').returncode, 0)
+        self.assertEqual(self.cli('finish', *key, '--reason', 'checked',
+                                  '--accepted', '1', '--rejected', '0').returncode, 0)
+        args = ['--observed-effort', 'ultra', '--observed-from', 'turn_context']
+        self.assertEqual(self.cli(*confirm, *args).returncode, 0)
+        before = self.record.read_bytes()
+        updated = json.loads(before)['seats'][0]
+        self.assertEqual(updated['confirmed'], saved['confirmed'])
+        self.assertEqual(updated['observed']['effort']['value'], 'ultra')
+        self.assertEqual(updated['observed']['model']['from'], 'worker')
+        self.assertEqual(self.cli(*confirm, *args).returncode, 0)
+        self.assertEqual(self.cli(*confirm[:-1], 'other', *args).returncode, 2)
+        self.assertEqual(self.cli(*confirm, '--observed-effort', 'low',
+                                  '--observed-from', 'other').returncode, 2)
+        self.assertEqual(self.record.read_bytes(), before)
+
+    def test_explicit_mismatch_keeps_actual_worker_and_raw_effort(self):
+        self.write_seats('bug-fix: claude claude-opus-5-5 xhigh\n')
+        entry = json.loads(self.reserve('work', self.root, 'claude',
+                                        '--native-model', '--native-effort').stdout)
+        key = ['--record', str(self.record), '--attempt', entry['attempt_id']]
+        flags = ['--observed-model', 'claude-opus-5-4', '--observed-effort', 'max',
+                 '--observed-from', 'worker metadata']
+        self.assertEqual(self.cli('native-confirm', *key, '--failed', *flags).returncode, 2)
+        self.assertEqual(self.cli('native-confirm', *key, '--worker', 'child', '--observed-model',
+                                  'opus', '--observed-from', 'alias').returncode, 2)
+        result = self.cli('native-confirm', *key, '--worker', 'child', *flags)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('model mismatch', result.stderr)
+        self.assertIn('effort mismatch', result.stderr)
+        saved = json.loads(self.record.read_text())['seats'][0]
+        self.assertEqual(saved['status'], 'started')
+        self.assertEqual(saved['seat']['effort'], 'xhigh')
+        self.assertEqual(saved['observed']['effort']['value'], 'max')
+
+    def test_legacy_worker_evidence_can_be_completed_without_inventing_source(self):
+        entry = json.loads(self.reserve('old').stdout)
+        entry.pop('selection')
+        entry.pop('source')
+        entry.update(status='started', worker='child', confirmed='original')
+        self.record.write_text(json.dumps({'seats': [entry]}))
+        result = self.cli('--host', 'codex', 'native-confirm', '--record', str(self.record),
+                          '--attempt', entry['attempt_id'], '--worker', 'child',
+                          '--observed-effort', 'minimal', '--observed-from', 'turn_context')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.loads(self.record.read_text())['seats'][0]
+        self.assertEqual(saved.pop('observed')['effort']['value'], 'minimal')
+        self.assertEqual(saved, entry)
+
     def reserve(self, unit, path=None, host='codex', *extra):
         return self.cli('--host', host, 'native-reserve', '--unit', unit, '--role', 'bug-fix',
                         '--record', str(self.record), '--path', str(path or self.root), *extra)

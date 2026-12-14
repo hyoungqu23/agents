@@ -49,15 +49,9 @@ SINGLE = ('feature, refactoring', 'bug-fix', 'perf-issue', 'hillclimb',
           'judgment and prose', 'swarm workers', 'agy fallback')
 PANELS = ('arena runners', 'arena cross-judge pool', 'interrogate reviewers')
 ROLES = SINGLE[:-2] + PANELS[:2] + ('swarm workers',) + PANELS[2:] + ('agy fallback',)
-DEFAULTS = {
-    'feature, refactoring': 'claude claude-opus-5-5 xhigh',
-    'bug-fix': 'claude claude-opus-5-5 xhigh',
-    'perf-issue': 'claude claude-opus-5-5 xhigh',
-    'hillclimb': 'claude claude-opus-5-5 xhigh',
-    'judgment and prose': 'claude claude-opus-5-5 xhigh',
+FIXED_DEFAULTS = {
     'arena runners': 'claude claude-fable-5-2 high, codex, agy gemini-4-neon-xhigh',
-    'arena cross-judge pool': 'codex, agy gemini-4-neon-xhigh',
-    'swarm workers': 'claude claude-opus-5-5 high',
+    'arena cross-judge pool': 'codex, agy gemini-4-neon-xhigh, claude claude-opus-5-5 high',
     'interrogate reviewers': 'claude claude-fable-5-2 high, codex, agy gemini-4-neon-xhigh',
     'agy fallback': 'agy gemini-4-hydrogen-xhigh',
 }
@@ -65,14 +59,15 @@ JUDGE_POOL = 'arena cross-judge pool'
 CROSS_REVIEWS = ('implementation', 'design')
 
 
-def defaults_for(host):
-    values = DEFAULTS.copy()
-    if host == 'codex':
-        for role in SINGLE:
-            if role != 'agy fallback':
-                values[role] = 'codex'
-    values[JUDGE_POOL] += ', claude claude-opus-5-5 high'
-    return values
+def default_role(role, host):
+    if role in FIXED_DEFAULTS:
+        seats, problems = parse_role(role, FIXED_DEFAULTS[role])
+        if problems:
+            raise ValueError('; '.join(problems))
+    else:
+        # An internal inheritance request is not a user-written bare Claude seat.
+        seats = [{'cli': host, 'model': None, 'effort': None}]
+    return {'seats': seats, 'source': 'default'}
 
 
 def excluded_vendors(args):
@@ -203,14 +198,15 @@ def read_seats(path=None, selected=None, host='claude'):
             else:
                 lines[role] = value.strip()
     roles = {}
-    defaults = defaults_for(host)
     for role in ROLES:
         if selected is not None and role not in selected:
             continue
-        value = lines.get(role, defaults[role])
-        seats, found = parse_role(role, value)
+        if role not in lines:
+            roles[role] = default_role(role, host)
+            continue
+        seats, found = parse_role(role, lines[role])
         problems += found
-        roles[role] = {'seats': seats, 'source': 'file' if role in lines else 'default'}
+        roles[role] = {'seats': seats, 'source': 'file'}
     return roles, problems
 
 
@@ -776,6 +772,22 @@ def verify_checkout(root, commit):
         raise ValueError('verification needs a clean checkout')
 
 
+def native_options(parser):
+    for field in ('model', 'effort'):
+        parser.add_argument(f'--native-{field}', action='store_true',
+                            help=f'the current spawn tool can honor the requested {field}')
+
+
+def native_selection(args, seat, source):
+    missing = [field for field in ('model', 'effort')
+               if seat[field] is not None and not getattr(args, 'native_' + field)]
+    if missing:
+        raise ValueError(f"native worker cannot honor explicit {', '.join(missing)}; "
+                         "remove the role line to inherit or approve a supported external route")
+    return {'source': source, 'seat': seat,
+            'selection': 'inherit' if source == 'default' else 'explicit'}
+
+
 def route(args):
     """Choose an executor from capabilities confirmed by the calling session."""
     if args.verify_commit is not None and (not args.isolated or not args.role):
@@ -792,18 +804,48 @@ def route(args):
     if not 0 <= args.index < len(seats):
         return refuse([f'{args.role}: unknown seat {args.index}'])
     seat = seats[args.index]
+    selection = {'seat': seat, 'source': roles[args.role]['source']}
     if not native_seat(seat, args.role, args.host):
         # No Orca probing here. Actual readiness and independence belong to preflight.
         executor = 'orca'
     elif args.native_available:
+        try:
+            selection = native_selection(args, seat, roles[args.role]['source'])
+        except ValueError as error:
+            return refuse([str(error)])
         executor = 'native'
     elif args.required or roles[args.role]['source'] == 'file':
         return refuse(['required or explicitly selected native agent unavailable'])
     else:
         executor = 'direct'
     parallel = args.parallel and executor != 'direct' and (args.read_only or args.isolated)
-    print(json.dumps({'executor': executor, 'host': args.host, 'parallel': parallel, 'seat': seat}))
+    print(json.dumps({'executor': executor, 'host': args.host, 'parallel': parallel, **selection}))
     return 0
+
+
+def record_observations(entry, args):
+    """Only add evidence. A host may report the model and effort at different times."""
+    values = {'model': args.observed_model, 'effort': args.observed_effort}
+    supplied = {k: v for k, v in values.items() if v is not None}
+    if not supplied and args.observed_from is None:
+        return
+    if not args.worker or not supplied or not (args.observed_from or '').strip():
+        raise ValueError('observations need a worker, a value and --observed-from')
+    if entry['host'] == 'claude' and supplied.get('model') in ('opus', 'sonnet', 'haiku', 'fable'):
+        raise ValueError('a Claude family alias cannot verify the observed model ID')
+    observed = entry.setdefault('observed', {})
+    for field, value in supplied.items():
+        if not value.strip():
+            raise ValueError(f'empty observed {field}')
+        if field in observed:
+            if observed[field]['value'] != value:
+                raise ValueError(f'conflicting observed {field}; kept original evidence')
+            continue
+        requested = entry['seat'].get(field)
+        comparison = 'UNVERIFIED'
+        if requested is not None:
+            comparison = 'MATCH' if value == requested else 'MISMATCH'
+        observed[field] = {'value': value, 'from': args.observed_from, 'comparison': comparison}
 
 
 def native_request(args):
@@ -823,12 +865,18 @@ def native_request(args):
                 if entry['status'] != 'unknown':
                     if (entry['status'], entry.get('worker')) != (status, args.worker):
                         raise ValueError('conflicting native result')
+                    record_observations(entry, args)
                     return
                 if args.worker and any(s.get('executor') == 'native' and s.get('worker') == args.worker
                                        and s['host'] == args.host for s in data['seats']):
                     raise ValueError('this native worker already belongs to an attempt')
                 entry.update(status=status, worker=args.worker, confirmed=now())
-            update_record(record, confirm, native=True)
+                record_observations(entry, args)
+            saved = update_record(record, confirm, native=True)
+            observed = find_attempt(saved, args.attempt).get('observed', {})
+            for field, result in observed.items():
+                if result['comparison'] == 'MISMATCH':
+                    print(f"explicit {field} mismatch: observed {result['value']}", file=sys.stderr)
             return 0
 
         roles, problems = read_seats(args.seats, {args.role}, args.host)
@@ -837,11 +885,12 @@ def native_request(args):
         seat = roles[args.role]['seats'][0]
         if not native_seat(seat, args.role, args.host):
             raise ValueError('external seats require Orca')
+        selection = native_selection(args, seat, roles[args.role]['source'])
         path = args.path.resolve(strict=True)
         if not path.is_dir():
             raise ValueError('a checkout directory is required')
         root = worktree_root(path)
-        entry = dict(role=args.role, index=0, seat=seat, status='unknown', request_id=str(uuid.uuid4()),
+        entry = dict(role=args.role, index=0, **selection, status='unknown', request_id=str(uuid.uuid4()),
                      requested=now(), worktree=f'path:{path}', worktree_root=str(root),
                      worktree_head=base_commit(root), read_only=args.read_only)
 
@@ -866,6 +915,9 @@ def native_request(args):
         print(json.dumps(entry, ensure_ascii=False))
         return 0
     except (ValueError, TypeError, KeyError, OSError, RuntimeError) as error:
+        if args.command == 'native-confirm':
+            print(f'cannot confirm native attempt: {error}', file=sys.stderr)
+            return 2
         return refuse([str(error)])
 
 
@@ -1458,6 +1510,7 @@ def main(argv=None):
     routing.add_argument('--index', type=int, default=0)
     routing.add_argument('--required', action='store_true')
     routing.add_argument('--native-available', action='store_true', help='host permits spawn and result collection')
+    native_options(routing)
     routing.add_argument('--parallel', action='store_true')
     routing.add_argument('--read-only', action='store_true')
     routing.add_argument('--isolated', action='store_true', help='a separate checkout is confirmed')
@@ -1469,6 +1522,7 @@ def main(argv=None):
     status.add_argument('--subject', required=True)
     status.add_argument('--revision', required=True)
     native = commands.add_parser('native-reserve', help='record intent before native delegation')
+    native_options(native)
     native.add_argument('--record', type=Path, required=True)
     native.add_argument('--unit', required=True)
     native.add_argument('--role', choices=SINGLE, required=True)
@@ -1478,6 +1532,9 @@ def main(argv=None):
     confirm = commands.add_parser('native-confirm', help='confirm a native worker or a definite launch failure')
     confirm.add_argument('--record', type=Path, required=True)
     confirm.add_argument('--attempt', required=True)
+    confirm.add_argument('--observed-model')
+    confirm.add_argument('--observed-effort', help='raw worker effort, independent of the seat vocabulary')
+    confirm.add_argument('--observed-from', help='evidence for the supplied worker values')
     decision = confirm.add_mutually_exclusive_group(required=True)
     decision.add_argument('--worker')
     decision.add_argument('--failed', action='store_true')
@@ -1539,9 +1596,8 @@ def main(argv=None):
     if args.command == 'finish':
         return finish(args)
     if args.command == 'seats' and args.defaults:
-        # setup-pstack needs them again after its first run wrote every role.
-        print(json.dumps({role: {'seats': parse_role(role, defaults_for(args.host)[role])[0],
-                                 'source': 'default'} for role in ROLES if not args.role or role in args.role}, indent=2))
+        print(json.dumps({role: default_role(role, args.host)
+                          for role in ROLES if not args.role or role in args.role}, indent=2))
         return 0
     selected = getattr(args, 'role', None)
     roles, problems = read_seats(args.seats, selected, args.host)

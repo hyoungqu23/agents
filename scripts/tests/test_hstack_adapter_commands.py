@@ -249,6 +249,19 @@ def edit_as_candidate(seat):
     (seat / 'keep.txt').rename(seat / 'moved.txt')
 
 
+class NativeAdapterTests(unittest.TestCase):
+    def test_non_fork_and_budget_contract(self):
+        claude = CLAUDE_ADAPTER.read_text()
+        self.assertIn('non-fork `general-purpose`', claude)
+        self.assertIn('Do not infer inherited effort from `/tasks`', claude)
+        codex = ADAPTER.with_name('codex.md').read_text()
+        self.assertIn('fork_turns: "none"', codex)
+        self.assertIn('omit `model` and `reasoning_effort`', codex)
+        setup = ADAPTER.read_text().split('## setup-pstack', 1)[1]
+        self.assertIn('Keep omitted roles absent', setup)
+        self.assertIn('It cannot limit inherited effort', setup)
+
+
 class PanelCommandTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

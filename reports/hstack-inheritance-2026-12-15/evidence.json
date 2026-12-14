@@ -1,0 +1,186 @@
+[
+  {
+    "host": "claude",
+    "probe": 1,
+    "parent_sha256": "8c02f664b447025415951920600d89532f7c28141d4d61c861c8aab33c47ce8f",
+    "worker_sha256": "18882ab09aa724f680257c810c0b591211ed4e811d40d5170ad66dc2dce0137a",
+    "mode": "general-purpose",
+    "parent": {
+      "model": "claude-opus-5-5",
+      "effort": "low"
+    },
+    "selection": "inherit",
+    "seat": {
+      "cli": "claude",
+      "model": null,
+      "effort": null
+    },
+    "actual": {
+      "model": "claude-opus-5-5",
+      "effort": "low"
+    },
+    "evidence": "Agent resolvedModel and child assistant effort",
+    "matched": "parent"
+  },
+  {
+    "host": "claude",
+    "probe": 2,
+    "parent_sha256": "8c02f664b447025415951920600d89532f7c28141d4d61c861c8aab33c47ce8f",
+    "worker_sha256": "15196f5149e6c7f78efb345559f3f02433f7dc88057081faa974c1495385cc7a",
+    "mode": "general-purpose",
+    "parent": {
+      "model": "claude-opus-5-5",
+      "effort": "high"
+    },
+    "selection": "inherit",
+    "seat": {
+      "cli": "claude",
+      "model": null,
+      "effort": null
+    },
+    "actual": {
+      "model": "claude-opus-5-5",
+      "effort": "high"
+    },
+    "evidence": "Agent resolvedModel and child assistant effort",
+    "matched": "parent"
+  },
+  {
+    "host": "claude",
+    "probe": 3,
+    "parent_sha256": "8c02f664b447025415951920600d89532f7c28141d4d61c861c8aab33c47ce8f",
+    "worker_sha256": "34f263925884fdf6446662dbc33d252a19aa67c16801b6367e89701c0166ef84",
+    "mode": "general-purpose",
+    "parent": {
+      "model": "claude-sonnet-5-5",
+      "effort": "high"
+    },
+    "selection": "inherit",
+    "seat": {
+      "cli": "claude",
+      "model": null,
+      "effort": null
+    },
+    "actual": {
+      "model": "claude-sonnet-5-5",
+      "effort": "high"
+    },
+    "evidence": "Agent resolvedModel and child assistant effort",
+    "matched": "parent"
+  },
+  {
+    "host": "claude",
+    "probe": 4,
+    "parent_sha256": "8c02f664b447025415951920600d89532f7c28141d4d61c861c8aab33c47ce8f",
+    "worker_sha256": "d4dcc0a14f0670b1fe6f4c982d973f2d4886d311a3873f04777cbfb5820a10ab",
+    "mode": "general-purpose",
+    "parent": {
+      "model": "claude-sonnet-5-5",
+      "effort": "high"
+    },
+    "selection": "explicit",
+    "seat": {
+      "cli": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "xhigh"
+    },
+    "actual": {
+      "model": "claude-opus-5-5",
+      "effort": "xhigh"
+    },
+    "evidence": "Agent resolvedModel and child assistant effort",
+    "matched": "explicit seat"
+  },
+  {
+    "host": "codex",
+    "probe": 1,
+    "parent_sha256": "ad58314259a9278069bc6a33b68df3c79851dc37e038be839f28d4136fce9178",
+    "worker_sha256": "5b7af4cb993c742648d245a846f80a667a6b43b21582f044a440093cc432bb1b",
+    "mode": "fork_turns=none",
+    "parent": {
+      "model": "gpt-6.3-astra",
+      "effort": "low"
+    },
+    "selection": "inherit",
+    "seat": {
+      "cli": "codex",
+      "model": null,
+      "effort": null
+    },
+    "actual": {
+      "model": "gpt-6.3-astra",
+      "effort": "low"
+    },
+    "evidence": "thread_spawn and child turn_context",
+    "matched": "parent"
+  },
+  {
+    "host": "codex",
+    "probe": 2,
+    "parent_sha256": "ad58314259a9278069bc6a33b68df3c79851dc37e038be839f28d4136fce9178",
+    "worker_sha256": "b764b72cc3b6175b2dc2628992918906969a7cdef21db5988520ef3125760ab6",
+    "mode": "fork_turns=none",
+    "parent": {
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+    },
+    "selection": "inherit",
+    "seat": {
+      "cli": "codex",
+      "model": null,
+      "effort": null
+    },
+    "actual": {
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+    },
+    "evidence": "thread_spawn and child turn_context",
+    "matched": "parent"
+  },
+  {
+    "host": "codex",
+    "probe": 3,
+    "parent_sha256": "ad58314259a9278069bc6a33b68df3c79851dc37e038be839f28d4136fce9178",
+    "worker_sha256": "b0f45cfffbee4453a70173195570257c1e6f6a9b4fef1684876fed1731565d7d",
+    "mode": "fork_turns=none",
+    "parent": {
+      "model": "gpt-6.2-astra",
+      "effort": "high"
+    },
+    "selection": "inherit",
+    "seat": {
+      "cli": "codex",
+      "model": null,
+      "effort": null
+    },
+    "actual": {
+      "model": "gpt-6.2-astra",
+      "effort": "high"
+    },
+    "evidence": "thread_spawn and child turn_context",
+    "matched": "parent"
+  },
+  {
+    "host": "codex",
+    "probe": 4,
+    "parent_sha256": "ad58314259a9278069bc6a33b68df3c79851dc37e038be839f28d4136fce9178",
+    "worker_sha256": "354aecfa328abcd400c1506bc0fa09cf2684e093c9656d9d5e7c8d13a220130e",
+    "mode": "fork_turns=none",
+    "parent": {
+      "model": "gpt-6.2-astra",
+      "effort": "low"
+    },
+    "selection": "explicit",
+    "seat": {
+      "cli": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+    },
+    "actual": {
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+    },
+    "evidence": "thread_spawn and child turn_context",
+    "matched": "explicit seat"
+  }
+]
