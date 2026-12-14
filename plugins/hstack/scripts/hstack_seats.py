@@ -430,16 +430,18 @@ def coordinator_root():
         raise ValueError(f'cannot resolve the coordinator worktree: {error}') from error
 
 
-def shared_worktree(data, role, index, race, root):
+def shared_worktree(data, role, index, race, root, unit=None):
     """An earlier seat in the worktree at root, when either of the two
     is a panel seat. A seat is its role, its index and whether it is a race arm, and keeps
-    its worktree across retries and fallback. Race arms and seats outside a panel may share."""
+    its worktree across retries and fallback of the same logical unit. Race arms and seats outside a panel may share."""
     for seen in data['seats']:
         # Before the race flag, an arena runner could be either a panel seat or a race arm.
         seen_role = seen.get('role')
         seen_race = seen.get('race', None if seen_role == 'arena runners' else False)
-        if (seen_role, seen.get('index'), seen_race) == (role, index, race) or \
-                not (panel_seat(role, race) or panel_seat(seen_role, seen_race)):
+        if not (panel_seat(role, race) or panel_seat(seen_role, seen_race)):
+            continue
+        same_unit = (unit == seen.get('work_unit_id') if seen.get('explicit_unit') else unit is None)
+        if same_unit and (seen_role, seen.get('index'), seen_race) == (role, index, race):
             continue
         previous = seen.get('worktree_root')
         if not previous:
@@ -760,7 +762,7 @@ def native_request(args):
                 entry = find_attempt(data, args.attempt)
                 if entry.get('executor') != 'native' or entry['host'] != args.host:
                     raise ValueError('confirm on the originating native host')
-                if args.worker and not args.worker.strip():
+                if args.worker is not None and not args.worker.strip():
                     raise ValueError('empty native worker id')
                 status = 'started' if args.worker else 'failed'
                 if entry['status'] != 'unknown':
@@ -889,6 +891,8 @@ def start_checked(args, attempt):
     elif args.worktree == 'current':
         root = coordinator
     refused = checked_arguments(args)
+    if args.read_only and args.worktree != 'current':
+        refused.append('--read-only requires --worktree current')
     if is_panel and root is not None and (same_folder(root, coordinator)
                                           or same_folder(root, worktree_root(Path.cwd()))):
         refused.append(f'{args.worktree} is in {root}, the coordinator or the checkout start runs in; '
@@ -967,6 +971,7 @@ def start_worker(args, seat, index, binding, attempt, request, record, same_seat
              'name': args.name,
              'run_id': args.run, 'status': 'starting', 'pid': os.getpid()}
     entry['host'] = args.host
+    entry['read_only'] = args.read_only
     if args.purpose:
         entry['purpose'] = args.purpose
         entry['authors'] = sorted(set(args.author))
@@ -1011,11 +1016,11 @@ def start_worker(args, seat, index, binding, attempt, request, record, same_seat
         if pending:
             raise ValueError(f'{args.unit} already has an unsettled attempt')
         if args.worktree not in ('new-child', 'new-top-level'):
-            check_native_overlap(data, root, orca=True)
+            check_native_overlap(data, root, args.read_only, orca=True)
         blocking = in_the_way(data, same_seat, bound=True)
         if blocking:
             raise Unconfirmed(blocking)
-        shared = (shared_worktree(data, args.role, index, args.race, root)
+        shared = (shared_worktree(data, args.role, index, args.race, root, args.unit)
                   if root is not None else None)
         if shared:
             kind = 'race arm' if shared.get('race') else 'seat'
@@ -1181,6 +1186,8 @@ def refuse(problems):
 def finish(args):
     counts = (args.accepted, args.rejected)
     outcome = {'accepted': args.accepted, 'rejected': args.rejected, 'reason': args.reason.strip()}
+    if args.dropout:
+        outcome['dropout'] = True
     # A start that failed before Orca named a Dispatch has only its request id.
     key, label, value = (('dispatch_id', 'Dispatch', args.dispatch) if args.dispatch is not None
                          else ('request_id', 'request', args.request))
@@ -1195,7 +1202,7 @@ def finish(args):
         entry = entries[0]
         if key == 'request_id' and (entry.get('status') != 'failed' or entry.get('dispatch_id')):
             raise ValueError('--request requires a confirmed failed start without a Dispatch')
-        if key == 'attempt_id' and entry.get('status') not in ('started', 'failed'):
+        if key in ('dispatch_id', 'attempt_id') and entry.get('status') not in ('started', 'failed'):
             raise ValueError('confirm the execution before finishing it')
         if entry.get('purpose') and entry.get('status') == 'started':
             if args.actual_vendor != entry['vendor'] or args.actual_vendor in entry.get('authors', []):
@@ -1228,6 +1235,8 @@ def finish(args):
             raise ValueError(f'no run record at {args.record}')
         if not value:
             raise ValueError(f'--{label.lower()} needs an id')
+        if args.dropout and counts != (0, 0):
+            raise ValueError('--dropout requires zero accepted and rejected counts')
         if counts.count(None) == 1 or any(count < 0 for count in counts if count is not None):
             raise ValueError('give --accepted and --rejected together as nonnegative counts')
         if not outcome['reason']:
@@ -1363,6 +1372,7 @@ def main(argv=None):
     begin.add_argument('--index', type=int,
                        help="the seat's place in the role's list; the judge pool skips ineligible seats")
     begin.add_argument('--fallback', action='store_true', help='use the agy fallback seat')
+    begin.add_argument('--read-only', action='store_true', help='ordinary shared reads on current only')
     begin.add_argument('--race', action='store_true',
                        help="an arm of swarm's model race on an arena runners seat, not a panel seat")
     begin.add_argument('--unit', help='stable logical request across host changes and retries')
@@ -1414,6 +1424,7 @@ def main(argv=None):
     named.add_argument('--attempt')
     end.add_argument('--revision')
     end.add_argument('--actual-vendor', choices=CLIS)
+    end.add_argument('--dropout', action='store_true', help='worker settled without a result')
     end.add_argument('--evidence')
     end.add_argument('--usage', type=json.loads, help='JSON object of measured usage, if available')
     end.add_argument('--accepted', type=int, help='number of accepted findings or contributions')
@@ -1432,6 +1443,7 @@ def main(argv=None):
         matches = [s for s in entries if s.get('purpose') == args.purpose and s.get('subject') == args.subject
                    and s.get('revision') == args.revision and s.get('status') == 'started'
                    and s.get('finished') and s.get('outcome', {}).get('accepted') is not None
+                   and not s['outcome'].get('dropout')
                    and set(s.get('authors', [])) == set(args.author)
                    and s.get('actual_vendor') in CLIS and s['actual_vendor'] not in args.author]
         print(json.dumps([s['attempt_id'] for s in matches]))

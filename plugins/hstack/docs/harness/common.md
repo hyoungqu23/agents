@@ -34,6 +34,12 @@ and only positive proof of nonexecution permits a failed-start confirmation. Nev
 restart an unresolved writer. Keep unrelated writes in distinct worktrees. Preserve
 old records without unit IDs under the original seat recovery rules.
 
+Use one revision format per review scope on both hosts. For a full commit use
+`git rev-parse '<commit>^{tree}'` (substitute the commit). For a frozen working
+tree use its saved tree ID. For a document or ordered candidate bundle use
+`python3 -c "import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())" < file`
+on the exact bytes reviewed. Recompute on the same scope before accepting coverage.
+
 For reviews record the subject (the behavior ID), digest of the reviewed content,
 purpose and every author vendor. After integration compare the digest and author set
 again. Retain obsolete results as history and repeat any missing required review.
@@ -145,9 +151,10 @@ Each run ends with the verification records that the Verification section asks f
 | `question` | What the review was asked |
 | `outcome` | What came back and what it changed: `no change`, `changed <files>, re-verified <verdict>`, `pending <owner>` or `unreviewed: <reason>` |
 
-The final reply gives each behavior's verification path and verdict, then the count and one line per entry. `Extra reviews: 0` is a valid count.
+The final reply records each unit’s execution, then gives each behavior's verification path and verdict, then the count and one line per entry. `Extra reviews: 0` is a valid count.
 
 ```text
+Execution of <unit>: <direct|delegated>, <reason>, by <contributors and vendors>
 Verification of <behavior>: <path>, <verdict>
 Extra reviews: <n>
 - <kind>, <seat>. Reason: <reason>. Question: <question>. Outcome: <outcome>.

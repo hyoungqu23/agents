@@ -6,6 +6,9 @@ levels above the selected SKILL.md. Resolve bundled references there.
 
 - For a bundled skill, read its `skills/<name>/SKILL.md`. For a project skill use
   the project's `.agents/skills`. Follow the repository's instructions and permissions.
+- For `poteto-agent` and `comment-sicko`, prepend the body of the plugin's
+  `upstream-agents/<name>.md` to the worker brief verbatim. Skip YAML front matter
+  including `model:`. Use the selected seat and stop if the file is missing.
 - Use the shell for inspection and execution, the patch tool for edits, and a plan
   or short checklist for steps. Ask the user through an available question tool or chat.
 - For direct changes, reproduce and verify locally. Before delegating, inspect
