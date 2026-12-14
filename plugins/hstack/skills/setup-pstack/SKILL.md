@@ -7,7 +7,7 @@ description: Configure which models pstack uses per role and at what reasoning b
 
 In Claude Code, read [the Claude Code adapter](../../docs/harness/claude-code.md) once per session before you follow this skill. It maps the Cursor names in pstack skills to Claude Code.
 
-Then read [the Orca adapter](../../docs/harness/orca.md) once per session before you follow this skill. It overrides the Claude Code adapter where the two disagree.
+Read the [shared policy](../../docs/harness/common.md), then [Claude Code in hstack](../../docs/harness/claude.md). They override the playbook’s execution rules.
 
 Write `~/.cursor/rules/pstack-models.mdc`, an always-applied rule that sets pstack's model per role.
 

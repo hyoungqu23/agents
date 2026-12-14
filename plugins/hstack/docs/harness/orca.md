@@ -1,47 +1,10 @@
 # Orca adapter
 
-Read the [shared policy](common.md) before following any playbook. Its implementation and review decisions take precedence. For Claude Code tools, this adapter overrides the [Claude Code adapter](claude-code.md).
-
-hstack runs other vendors' models as Orca workers. It never runs a Codex or agy seat on the session model, so a review that should come from another vendor never comes from Claude.
-
-Before starting `arena` or `interrogate`, whether invoked directly or from another playbook, read the [Orca panel adapter](orca-panels.md).
-
-## Names
-
-This plugin is installed as `hstack`, not `pstack`.
-
-| Claude Code adapter | Here |
-| --- | --- |
-| `/pstack:<name>` when you tell the user what to type | `/hstack:<name>` |
-| `<pstack>`, the plugin folder | The hstack plugin folder, two levels above a skill's `SKILL.md`. `<hstack>` below is the same folder |
-| Install with `/plugin marketplace add cursor/plugins` and `/plugin install pstack@cursor-plugins` | Never suggest it. hstack is already installed, and pstack would run without this file. |
-| `pstack:poteto-agent`, `pstack:comment-sicko` as `subagent_type` | Neither is registered. `Read` `<pstack>/upstream-agents/<name>.md`, start a `general-purpose` agent, and put that file's body at the top of its brief. Ignore the file's `model:` line. |
-
-When handing the user a slash command with a multiline brief, put the command in ordinary text and only the brief in the copyable code block. Ask them to type the command and a space before pasting the brief.
-
-## Project skills
-
-Codex and agy read a project's skills from `.agents/skills/`, and Claude Code reads them from `.claude/skills/`. A project skill that a skill writes, such as the `verify-<app>` skill from `create-verification-skill`, lives in `.agents/skills/` and is linked into `.claude/skills/`, so every seat finds the same file. Claude Code follows the link.
-
-| Claude Code adapter | Here |
-| --- | --- |
-| `.cursor/skills/<path>/` in a project, which the Claude Code adapter maps to `.claude/skills/<path>/`. `<path>` is the skill's folder under `skills/`, such as `verify-app` or `sam/sam-mode` | Write `.agents/skills/<path>/`, link it into `.claude/skills/<path>` as below, and commit both |
-| Finding a project skill, such as `maintain-verification-skill`'s `.cursor/skills/verify-*/` | Look in `.agents/skills/` first, then `.claude/skills/`. A skill found only in `.claude/skills/` is still the target; offer to move it and link it |
-| `~/.cursor/skills/`, the user's own skills | `~/.claude/skills/`, as the Claude Code adapter says |
-
-Link from the top of the project. The link is relative to its own folder, so it works for a skill in a category folder, and running it again for a skill that is already linked changes nothing. When `.claude/skills/<path>` exists and is not that link, it stops; tell the user instead of replacing it:
-
-```sh
-src=.agents/skills/<path> dst=.claude/skills/<path>
-if [ -L "$dst" ] && [ "$(cd "$dst" && pwd -P)" = "$(cd "$src" && pwd -P)" ]; then
-  echo "already linked"
-elif [ -e "$dst" ] || [ -L "$dst" ]; then
-  echo "$dst exists and is not the link" >&2; false
-else
-  mkdir -p "$(dirname "$dst")" &&
-  ln -s "$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], os.path.dirname(sys.argv[2])))' "$src" "$dst")" "$dst"
-fi
-```
+Use this after the [shared policy](common.md) and your host adapter.
+For every command in this file and the panel guide, put `--host codex` or `--host claude`
+between `hstack_seats.py` and the subcommand. Use Orca for another vendor, panel seats,
+judges and model races. A direct implementation needs no Orca session.
+Before Arena or Interrogate, read the [panel adapter](orca-panels.md).
 
 ## Seats
 
@@ -78,13 +41,13 @@ Add `--index` when the role has more than one agy seat.
 
 ## Models
 
-These rows replace the Claude Code adapter's Models table and every skill's rules for picking a slug.
+Use the selected host for native workers. For Orca workers, use the CLI in the seat file.
 
 | pstack | Here |
 | --- | --- |
 | The role lines in `pstack-models.mdc` or `pstack-models.md`, and the skill's default slug for a role | The role's seats from `hstack_seats.py seats`. There is no `# defaults` line, so never tell the user to rerun `setup-pstack` for one |
-| A subagent for a role whose seat is `claude <model> <effort>`, outside a panel | An `Agent` call with `model` set to the id's family (`claude-opus-5-5` is `opus`, `claude-fable-5-2` is `fable`, and likewise `sonnet` and `haiku`) and `effort` set to the seat's effort. Raise or lower the effort for the job as the skill says. `start` refuses to launch this seat with exit 2 |
-| A subagent for a role whose seat is `codex` or `agy` | One Orca worker on that seat. See Workers |
+| An ordinary seat on the current host | Use native delegation as the host adapter describes |
+| An ordinary seat on a different vendor | Use an Orca worker on that seat |
 | A panel seat of `arena runners` or `interrogate reviewers`, whatever its CLI | One Orca worker on that seat. See [Panels](orca-panels.md#panels) |
 | A second opinion "on another vendor's model", and the cross-model review in `show-me-your-work` | One Orca worker from the `arena cross-judge pool` role. `start` without `--index` picks the first eligible reviewer |
 | `-fast`, and "use the nearest valid slug of the same family" when a slug is rejected | Do not apply. When `start` refuses a seat, report the refusal. Never fall back to the session model |
@@ -114,7 +77,7 @@ Follow Orca's own guide for everything after a worker starts: ending your turn, 
 
 ### Before the first step
 
-After deciding which work to delegate, check every role that has a `codex` or `agy` seat and that the playbook is certain to start as a worker. Check implementation seats only for delegated units. Check required reviewers when their gate is reached:
+After deciding which work to delegate, check every role that the playbook will run through Orca. Check implementation seats only for delegated units. Check required reviewers when their gate is reached:
 
 ```sh
 python3 <hstack>/scripts/hstack_seats.py preflight --role <role> [--role <role> ...] [--reads <path> ...]
@@ -207,11 +170,11 @@ When you come back to a run:
 
 ## swarm
 
-- Phase A step 3. The worker seat is the `swarm workers` line from `hstack_seats.py seats`. A `claude` seat runs as `Agent` calls, as Models says. A `codex` or `agy` seat runs each worker as an Orca worker through `start --role "swarm workers"`. A model race takes its arms from the seats of `arena runners`, one arm per seat with `start --role "arena runners" --index <n> --race`, and names each arm's seat up front. Without `--race`, `start` reads the arm as an arena panel seat and refuses `current` and `new-child`. A retry or agy fallback of an arm keeps `--race`. Before the first Orca worker, run `preflight` for its role as [Before the first step](#before-the-first-step) describes.
+- Phase A step 3. The worker seat is the `swarm workers` line from `hstack_seats.py seats`. A matching seat runs natively. For other seats use `start --role "swarm workers"`. A model race takes its arms from the seats of `arena runners`, one arm per seat with `start --role "arena runners" --index <n> --race`, and names each arm's seat up front. Without `--race`, `start` reads the arm as an arena panel seat and refuses `current` and `new-child`. A retry or agy fallback of an arm keeps `--race`. Before the first Orca worker, run `preflight` for its role as [Before the first step](#before-the-first-step) describes.
 - Phase B. With Orca workers, start at most four at a time. When a batch has reported, read the results, record each worker's result and release it as Workers' Finishing says, then start the next. Their worktrees stay.
   - A worker that writes gets `--worktree new-child --name <slug>-<n>`, plus `--base-branch <ref>` when the brief names a branch or commit, which is what `environment: "cloud"` and `cloud_base_branch` map to.
   - A worker that verifies or measures named SHAs, or must read another branch, gets its own worktree at that ref with `--worktree new-child --name <slug>-<n> --base-branch <ref>`, so your uncommitted changes never reach a result that names a commit. Any other worker that only reads gets `--worktree current`, and its brief forbids `git checkout` and `git switch`, so it never moves your checkout. This replaces the Claude Code adapter's "Tell the worker to check out `<b>` first" for Orca workers.
-- Phase C. A worker that reported but left out its SHAs or method finished its Task, so it is not retried. Ask again once the way it first ran. An Orca worker, a `claude` arm of a model race included, gets a new Task on the same seat: `start` with the same `--role` and `--index`, and `--race` for an arm, a spec that names what was missing, and the same worktree (`path:<worktree>`, or `current`). A worker that first ran as an `Agent` call gets a new `Agent` call. `--task` with `--retry-of` is only for a Dispatch that failed or was lost.
+- Phase C. A worker that reported but left out its SHAs or method finished its Task, so it is not retried. Ask again once the way it first ran. An Orca worker, a `claude` arm of a model race included, gets a new Task on the same seat: `start` with the same `--role` and `--index`, and `--race` for an arm, a spec that names what was missing, and the same worktree (`path:<worktree>`, or `current`). A worker that first ran as a native agent gets a new native call. `--task` with `--retry-of` is only for a Dispatch that failed or was lost.
 - Every worker that started has its result recorded and is released before the report, as Workers' Finishing says. The report lists them and the kept worktrees.
 
 ## setup-pstack

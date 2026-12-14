@@ -30,7 +30,7 @@ Files come from `harness/pstack/claude-code/` in `cursor/plugins`, the Claude Co
 | Status | Meaning |
 | --- | --- |
 | `verbatim` | Byte-for-byte the upstream file |
-| `injected` | The upstream file plus one generated line that points at [the Orca adapter](docs/harness/orca.md), below the first line that links the Claude Code adapter |
+| `injected` | The upstream file plus one generated line that links the [shared policy](docs/harness/common.md) and [Claude host adapter](docs/harness/claude.md), below the first line that links the Claude Code adapter |
 | `patched` | Imported file edited here. Record its contents with the `patch` command below so later syncs merge the edit |
 | `skipped` | Not imported |
 | `local` | Written in this repository |

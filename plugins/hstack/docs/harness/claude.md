@@ -1,0 +1,47 @@
+# Claude Code in hstack
+
+Read the [shared policy](common.md) first. Use [Claude Code tool mappings](claude-code.md) with the overrides below.
+Follow the selected playbook. For direct work, use local tools and verify the result.
+For delegated work, inspect the role with `python3 <hstack>/scripts/hstack_seats.py --host claude seats --role "<role>"`.
+Use a fresh native Agent for a Claude seat outside a panel, following the role’s model and effort.
+For a verification handoff, request worktree isolation and name the verified commit in the brief.
+Before running another vendor, a model race, a judge or a panel, read the [Orca adapter](orca.md).
+Read [panel instructions](orca-panels.md) only for Arena or Interrogate.
+Use the [seat configuration](orca.md#setup-pstack) when configuring roles.
+
+## Names
+
+This plugin is installed as `hstack`, not `pstack`.
+
+| Claude Code adapter | Here |
+| --- | --- |
+| `/pstack:<name>` when you tell the user what to type | `/hstack:<name>` |
+| `<pstack>`, the plugin folder | The hstack plugin folder, two levels above a skill's `SKILL.md`. `<hstack>` below is the same folder |
+| Install with `/plugin marketplace add cursor/plugins` and `/plugin install pstack@cursor-plugins` | Never suggest it. hstack is already installed, and pstack would run without this file. |
+| `pstack:poteto-agent`, `pstack:comment-sicko` as `subagent_type` | Neither is registered. `Read` `<pstack>/upstream-agents/<name>.md`, start a `general-purpose` agent, and put that file's body at the top of its brief. Ignore the file's `model:` line. |
+
+When handing the user a slash command with a multiline brief, put the command in ordinary text and only the brief in the copyable code block. Ask them to type the command and a space before pasting the brief.
+
+## Project skills
+
+Codex and agy read a project's skills from `.agents/skills/`, and Claude Code reads them from `.claude/skills/`. A project skill that a skill writes, such as the `verify-<app>` skill from `create-verification-skill`, lives in `.agents/skills/` and is linked into `.claude/skills/`, so every seat finds the same file. Claude Code follows the link.
+
+| Claude Code adapter | Here |
+| --- | --- |
+| `.cursor/skills/<path>/` in a project, which the Claude Code adapter maps to `.claude/skills/<path>/`. `<path>` is the skill's folder under `skills/`, such as `verify-app` or `sam/sam-mode` | Write `.agents/skills/<path>/`, link it into `.claude/skills/<path>` as below, and commit both |
+| Finding a project skill, such as `maintain-verification-skill`'s `.cursor/skills/verify-*/` | Look in `.agents/skills/` first, then `.claude/skills/`. A skill found only in `.claude/skills/` is still the target; offer to move it and link it |
+| `~/.cursor/skills/`, the user's own skills | `~/.claude/skills/`, as the Claude Code adapter says |
+
+Link from the top of the project. The link is relative to its own folder, so it works for a skill in a category folder, and running it again for a skill that is already linked changes nothing. When `.claude/skills/<path>` exists and is not that link, it stops; tell the user instead of replacing it:
+
+```sh
+src=.agents/skills/<path> dst=.claude/skills/<path>
+if [ -L "$dst" ] && [ "$(cd "$dst" && pwd -P)" = "$(cd "$src" && pwd -P)" ]; then
+  echo "already linked"
+elif [ -e "$dst" ] || [ -L "$dst" ]; then
+  echo "$dst exists and is not the link" >&2; false
+else
+  mkdir -p "$(dirname "$dst")" &&
+  ln -s "$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], os.path.dirname(sys.argv[2])))' "$src" "$dst")" "$dst"
+fi
+```

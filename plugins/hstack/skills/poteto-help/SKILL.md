@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 In Claude Code, read [the Claude Code adapter](../../docs/harness/claude-code.md) once per session before you follow this skill. It maps the Cursor names in pstack skills to Claude Code.
 
-Then read [the Orca adapter](../../docs/harness/orca.md) once per session before you follow this skill. It overrides the Claude Code adapter where the two disagree.
+Read the [shared policy](../../docs/harness/common.md), then [Claude Code in hstack](../../docs/harness/claude.md). They override the playbook’s execution rules.
 
 Answer the user's question about pstack, hand them a prompt they can send, and link the file the answer came from. For a help question, don't start the work. The user asked how, and a pstack run spends real tokens, so let them send the prompt.
 

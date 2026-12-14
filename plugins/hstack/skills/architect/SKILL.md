@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 In Claude Code, read [the Claude Code adapter](../../docs/harness/claude-code.md) once per session before you follow this skill. It maps the Cursor names in pstack skills to Claude Code.
 
-Then read [the Orca adapter](../../docs/harness/orca.md) once per session before you follow this skill. It overrides the Claude Code adapter where the two disagree.
+Read the [shared policy](../../docs/harness/common.md), then [Claude Code in hstack](../../docs/harness/claude.md). They override the playbook’s execution rules.
 
 Before writing code, trace every system the change touches, then sketch two different shapes for it (types, signatures, module boundaries) and pick the one where each piece of state has one owner, each task has one way to do it, and callers need to know least. Redesign instead of patching if workarounds repeat.
 
