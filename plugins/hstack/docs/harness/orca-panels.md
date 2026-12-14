@@ -94,11 +94,11 @@ Follow the skill with Panels, `arena runners` as the role and `candidate` as the
 - Phase C. Start the judge after every candidate has reported and been released, so it fits under four open workers:
 
   ```sh
-  python3 <hstack>/scripts/hstack_seats.py start --role "arena cross-judge pool" --purpose judge --worktree current \
+  python3 <hstack>/scripts/hstack_seats.py start --role "arena cross-judge pool" --purpose judge --index <n> --worktree current \
     --spec-file <judge spec> --task-title <title> --record <record> --reads <each candidate worktree>
   ```
 
-  `start` picks the pool's first seat. When a playbook checked the judge before its first step and that seat failed, check the next seat with `preflight --purpose judge --role "arena cross-judge pool" --judge-index <n>` instead of stopping, and pass the `--index` that passed to `start`. The judge spec gives the rubric, and for each candidate its worktree path and the files it changed, so the judge reads those files there. It names candidates only by their worktree, never by seat, and tells the judge not to edit anything. When `start` refuses or the judge drops out, start the next seat of the pool with `--index`. When none is left, skip the judge and say so.
+  Check judges separately from runners with `preflight --purpose judge --role "arena cross-judge pool" --judge-index <n>`, including before the first step. Try indices in pool order and pass the first passing index to `start`. The judge spec gives the rubric, and for each candidate its worktree path and the files it changed, so the judge reads those files there. It names candidates only by their worktree, never by seat, and tells the judge not to edit anything. When `start` refuses or the judge drops out, preflight the next seat before starting it with `--index`. When none is left, skip the judge and say so.
 - Phase D. Read each candidate's change with `python3 "<hstack>/scripts/hstack_panel.py" changed "<letter>" --snapshot "<snapshot>" --worktree "<worktree>" --diff` and read the rationales from the reports.
 - Phase E. From your checkout, apply the selected candidate after its successful comparison. The command verifies that the patch reproduces the candidate's tree in a scratch index before applying it. If the candidate moved a submodule, the patch differs from the verified tree, or it no longer applies to your checkout, report the error and stop. Fold grafts in by hand as the skill says.
 
