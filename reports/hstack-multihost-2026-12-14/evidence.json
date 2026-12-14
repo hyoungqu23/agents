@@ -663,8 +663,8 @@
       "mode": "native",
       "run": null,
       "workflow": "5deee9ab-a062-4ca5-a679-ce5213645c25",
-      "closed": null,
-      "report": false,
+      "closed": "2026-12-14T03:57:58+00:00",
+      "report": true,
       "brief_sha256": "a4da5aea9672f099ef49471c67c3a039d9a7f46855fc9dc5e4331fe7aaade989",
       "seats": [
         {
@@ -680,12 +680,12 @@
           "worker": "a1a49926a25013356",
           "work_unit_id": "left",
           "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
-          "finished": null,
+          "finished": "2026-12-14T03:57:02+00:00",
           "revision": null,
           "authors": null,
           "counts": {
-            "accepted": null,
-            "rejected": null
+            "accepted": 1,
+            "rejected": 0
           },
           "checkout": "trial-eight",
           "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e"
@@ -703,12 +703,12 @@
           "worker": "af432b33dcf6003e5",
           "work_unit_id": "right",
           "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
-          "finished": null,
+          "finished": "2026-12-14T03:57:02+00:00",
           "revision": null,
           "authors": null,
           "counts": {
-            "accepted": null,
-            "rejected": null
+            "accepted": 1,
+            "rejected": 0
           },
           "checkout": "trial-eight",
           "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e"
@@ -718,7 +718,8 @@
       "checks": "[(5, 7, 10), (-3, -1, -6)]",
       "trial": "trial-eight",
       "seats_sha256": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305",
-      "invocation": "skills/swarm/SKILL.md"
+      "invocation": "skills/swarm/SKILL.md",
+      "report_sha256": "085e9e561cc4d2b387a952fb5d35b68886c1b8fec6aa900a0aff1d1a3503480b"
     }
   ],
   "fixture_files": {

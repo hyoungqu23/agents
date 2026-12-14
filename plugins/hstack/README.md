@@ -22,9 +22,9 @@ On 2026-12-14, fresh Claude Code and Codex sessions ran the local 0.6.4 candidat
 | Arena | Selected A and passed all four checks | Selected B and passed all four checks |
 | Interrogate | Reproduced the whitespace defect | Reproduced the whitespace defect |
 | Swarm via Orca | Integrated two Codex patches and passed the pair test | Integrated two Claude patches and passed the pair test |
-| Native Swarm | Two agents started. Result access and run closure are pending. | Collected both findings and closed the run |
+| Native Swarm | Collected both findings and closed the run | Collected both findings and closed the run |
 
-Keep the Codex release on hold until the Claude Code native run has a final report and closure record.
+All eight runs closed. Claude Code required permission to read the native worker results before recording completion.
 
 ## What is imported
 
