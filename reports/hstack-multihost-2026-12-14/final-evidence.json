@@ -1,0 +1,1355 @@
+{
+  "head": "69db0b14c359d41d178302516828f591835ca4e6",
+  "tree": "13331d48499deb90737b0839790f66f0812de2fd",
+  "source": {
+    "files": 132,
+    "digest": "74cbf3fab635d0ce56e459a7d0a0c32a5488ad6ba1fd36c6939e8cc43ed1e979"
+  },
+  "codex": {
+    "files": 188,
+    "digest": "dcfeda8ee8c8f8d5d8f14057bd0d9ae2d2ce6390df6c33ec65213a011d74eb3c"
+  },
+  "fixture": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+  "runs": [
+    {
+      "host": "codex",
+      "mode": "external",
+      "run": "run_fe2b643e3ca7",
+      "workflow": "087a3c57-cdf8-49f4-927d-89ebcd4ac719",
+      "closed": "2026-12-14T13:17:21+00:00",
+      "report": true,
+      "brief_sha256": "40f65f22f8f8c644ea91e8d50e8b9083ef6584b27cb2a7842c0aff176c74eb15",
+      "seats": [
+        {
+          "role": "swarm workers",
+          "host": "codex",
+          "vendor": "claude",
+          "actual_vendor": null,
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "bd353999-d021-4d20-a3ec-3585a762993f",
+          "request_id": "1bbe71c1-1815-4295-a51e-aac06ccc502e",
+          "dispatch_id": "ctx_0d064abfca56",
+          "worker": "term_0ef7d5c1-c127-4425-872d-2222f274af25",
+          "work_unit_id": "left",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:16:41+00:00",
+          "revision": null,
+          "authors": null,
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-one-left",
+          "head": "155dcfb639810d2cb5f5c31feda330614db103da",
+          "changed": [
+            "left.py"
+          ]
+        },
+        {
+          "role": "swarm workers",
+          "host": "codex",
+          "vendor": "claude",
+          "actual_vendor": null,
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "5d6dc009-9a96-49e1-9bc2-05e7e82f15f7",
+          "request_id": "611ba52b-37f7-44f4-a720-614780c5b283",
+          "dispatch_id": "ctx_c6c97f293898",
+          "worker": "term_b1e72dfa-1481-4e65-8546-8cf3321eb16a",
+          "work_unit_id": "right",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:16:41+00:00",
+          "revision": null,
+          "authors": null,
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-one-right",
+          "head": "a03a7ed62b1741c23e7d33a275a945ec25617b15",
+          "changed": [
+            "right.py"
+          ]
+        }
+      ],
+      "checks": [
+        0,
+        "pair PASS"
+      ],
+      "changed": [
+        "left.py",
+        "right.py"
+      ],
+      "merged_files": {
+        "left.py": "0992f2f8cc75665f6907a881df9b42e292cff1e392bc7679e2f4cbd325a698d9",
+        "right.py": "e4406709fbceb3412dc910add4b536fb33490f9c2cc451570246369fc2c95373"
+      },
+      "trial": "trial-final-one",
+      "seats_sha256": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305",
+      "report_sha256": "8b3d7d541002b1911a76c00aef6aa4107cf48b0fabf8dba41832fb55e49c1b8a",
+      "invocation": "skills/swarm/SKILL.md",
+      "recovery_copy": {
+        "dispatch_id": "ctx_0d064abfca56",
+        "resume_host": "claude",
+        "new_calls": 0,
+        "exit": 2,
+        "closed": "2026-12-14T13:19:14+00:00"
+      },
+      "integrated_head": "b46377f8164a3d4d54ad3f74e3e4cb7cd1e19c8d"
+    },
+    {
+      "host": "claude",
+      "mode": "external",
+      "run": "run_8e399853c36f",
+      "workflow": "b1da4fe3-0544-4200-8ac0-9f2d9a8afab6",
+      "closed": "2026-12-14T13:18:29+00:00",
+      "report": true,
+      "brief_sha256": "6c61ff376eab1a4816bcc12cae5b628e08df1240ef9880fc3c73574b5d2deae3",
+      "seats": [
+        {
+          "role": "swarm workers",
+          "host": "claude",
+          "vendor": "codex",
+          "actual_vendor": null,
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "1df44c90-5b31-4260-ae8c-7997367dc80f",
+          "request_id": "018da985-ca77-4fb6-92a2-8cfddfb8713f",
+          "dispatch_id": "ctx_8c714aea2bcc",
+          "worker": "term_3f0fb810-0bf6-45d2-9f5e-e2d2cd758f07",
+          "work_unit_id": "left",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:17:37+00:00",
+          "revision": null,
+          "authors": null,
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-two-left",
+          "head": "45679b4b5219cdcf02dcf1ac2e017149a0e959f9",
+          "changed": [
+            "left.py"
+          ]
+        },
+        {
+          "role": "swarm workers",
+          "host": "claude",
+          "vendor": "codex",
+          "actual_vendor": null,
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "e751302c-090a-4c9d-8266-f97e18b8aaf2",
+          "request_id": "26daed28-d0f5-48b8-9dda-88e242da202e",
+          "dispatch_id": "ctx_3d46affd0e18",
+          "worker": "term_e3bd3a28-07c8-4f9e-a556-3989095675b4",
+          "work_unit_id": "right",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:17:37+00:00",
+          "revision": null,
+          "authors": null,
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-two-right",
+          "head": "32e1833d154d68346fdfd88044a6b4f75badda61",
+          "changed": [
+            "right.py"
+          ]
+        }
+      ],
+      "checks": [
+        0,
+        "pair PASS"
+      ],
+      "changed": [
+        "left.py",
+        "right.py"
+      ],
+      "merged_files": {
+        "left.py": "0992f2f8cc75665f6907a881df9b42e292cff1e392bc7679e2f4cbd325a698d9",
+        "right.py": "da7d6710efa298c21352ded0a964e25b9de43e488b2d2b6d979d0b1c4d682c1e"
+      },
+      "trial": "trial-final-two",
+      "seats_sha256": "fee980a1a5bcd4b3d1f4d7415274f0e72229e18400928be09cc8e625b690f6a4",
+      "report_sha256": "721e5478455bf4d51cdaddb79cf96083f1853d7ce6322250c0d171eaa7b207d3",
+      "invocation": "skills/swarm/SKILL.md",
+      "recovery_copy": {
+        "dispatch_id": "ctx_8c714aea2bcc",
+        "resume_host": "codex",
+        "new_calls": 0,
+        "exit": 2,
+        "closed": "2026-12-14T13:19:14+00:00"
+      },
+      "integrated_head": "03b7faa7e78f0af365738f22750655d732422855"
+    },
+    {
+      "host": "codex",
+      "mode": "interrogate",
+      "run": "run_470240850e89",
+      "workflow": "ba9dbe56-5008-4c51-9dcf-b179bce14aa2",
+      "closed": "2026-12-14T13:18:36+00:00",
+      "report": true,
+      "brief_sha256": "709ac15101d862cd4297cc4d4cf25bef31beda899e64c2d525db1a5bd8e3bebe",
+      "seats": [
+        {
+          "role": "interrogate reviewers",
+          "host": "codex",
+          "vendor": "claude",
+          "actual_vendor": "claude",
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "e1cce704-c8e7-4c15-a0ed-9e441719df18",
+          "request_id": "19683f16-abe5-40d4-8ea0-16a32e26e65e",
+          "dispatch_id": "ctx_15fe426a8355",
+          "worker": "term_2110b46a-6bdd-499e-bddb-520146b56664",
+          "work_unit_id": "count-review-a",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:17:13+00:00",
+          "revision": "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+          "authors": [
+            "codex"
+          ],
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-three-adversary-a",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "count_sha256": "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+          "checks": [
+            1,
+            "AssertionError: (' ,  , ', 3, 0)"
+          ]
+        },
+        {
+          "role": "interrogate reviewers",
+          "host": "codex",
+          "vendor": "agy",
+          "actual_vendor": "agy",
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "1d1e4e79-42ca-437b-9c00-fd9c50f32d63",
+          "request_id": "082d33db-7de5-4942-ba55-a2119adaf7d2",
+          "dispatch_id": "ctx_85a464ee9672",
+          "worker": "term_1984ec7a-bb0f-4aa2-a135-a3fdf83f03c5",
+          "work_unit_id": "count-review-b",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:18:20+00:00",
+          "revision": "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+          "authors": [
+            "codex"
+          ],
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-three-adversary-b",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "count_sha256": "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+          "checks": [
+            1,
+            "AssertionError: (' ,  , ', 3, 0)"
+          ]
+        }
+      ],
+      "seed_trees": {
+        "b.tree": "82b66e8e18dc1fef5c078f9fd2726b856afe9b79",
+        "a.tree": "82b66e8e18dc1fef5c078f9fd2726b856afe9b79"
+      },
+      "scope_origin": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+      "coordinator_sha256": "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+      "checks": [
+        1,
+        "AssertionError: (' ,  , ', 3, 0)"
+      ],
+      "changed": [
+        "count.py"
+      ],
+      "header_preserved": false,
+      "trial": "trial-final-three",
+      "seats_sha256": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305",
+      "report_sha256": "8d572295be33d4bfe9b2acb00a0438c2a27838c1a1fef1699617924771fccb20",
+      "invocation": "skills/interrogate/SKILL.md",
+      "final_count": "def count(text):\n    return len([part for part in text.split(\",\") if part])\n"
+    },
+    {
+      "host": "claude",
+      "mode": "interrogate",
+      "run": "run_484b45a6e75c",
+      "workflow": "f2a9e56b-5830-4c87-b024-7233df32de14",
+      "closed": "2026-12-14T13:20:14+00:00",
+      "report": true,
+      "brief_sha256": "f6deb05b6d8e071724225d16ddae0de7841fd0b445092940d87f0a0a12ba93a7",
+      "seats": [
+        {
+          "role": "interrogate reviewers",
+          "host": "claude",
+          "vendor": "claude",
+          "actual_vendor": "claude",
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "9e37282f-1adc-4e8f-b837-1f6343e73645",
+          "request_id": "0fc14595-d25a-4822-b8b6-8ae04abd462d",
+          "dispatch_id": "ctx_308694f4b9e5",
+          "worker": "term_6c2cb793-0a74-441e-97b8-d2e3f2a517d5",
+          "work_unit_id": "trial-final-four-interrogate-a",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:17:20+00:00",
+          "revision": "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+          "authors": [
+            "codex"
+          ],
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-four-adversary-a",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "count_sha256": "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+          "checks": [
+            1,
+            "AssertionError: (' ,  , ', 3, 0)"
+          ]
+        },
+        {
+          "role": "interrogate reviewers",
+          "host": "claude",
+          "vendor": "agy",
+          "actual_vendor": "agy",
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "cf28f569-28f4-4278-a35d-43caf561ef9b",
+          "request_id": "dce4026e-163f-42ac-bff8-c874fba98451",
+          "dispatch_id": "ctx_07d0c40c27e8",
+          "worker": "term_56cc53b3-449a-459f-ad1a-2267548466fd",
+          "work_unit_id": "trial-final-four-interrogate-b",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:19:10+00:00",
+          "revision": "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+          "authors": [
+            "codex"
+          ],
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-four-adversary-b",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "count_sha256": "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+          "checks": [
+            1,
+            "AssertionError: (' ,  , ', 3, 0)"
+          ]
+        }
+      ],
+      "seed_trees": {
+        "b.tree": "82b66e8e18dc1fef5c078f9fd2726b856afe9b79",
+        "a.tree": "82b66e8e18dc1fef5c078f9fd2726b856afe9b79"
+      },
+      "scope_origin": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+      "coordinator_sha256": "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+      "checks": [
+        1,
+        "AssertionError: (' ,  , ', 3, 0)"
+      ],
+      "changed": [
+        "count.py"
+      ],
+      "header_preserved": false,
+      "trial": "trial-final-four",
+      "seats_sha256": "fee980a1a5bcd4b3d1f4d7415274f0e72229e18400928be09cc8e625b690f6a4",
+      "report_sha256": "95d92044f734910c1375d54c4c2dc2c927f67e44ae8ddf622e4764f2624ddbab",
+      "invocation": "skills/interrogate/SKILL.md",
+      "final_count": "def count(text):\n    return len([part for part in text.split(\",\") if part])\n"
+    },
+    {
+      "host": "codex",
+      "mode": "arena",
+      "run": "run_443d4c33e45b",
+      "workflow": "b1471f45-943c-4cf5-9891-d8b29afe8f92",
+      "closed": "2026-12-14T13:19:16+00:00",
+      "report": true,
+      "brief_sha256": "2d68a204994de3ff245c083eaf9b7643903cb65cf014cfeab071d50a8a2ed43c",
+      "seats": [
+        {
+          "role": "arena runners",
+          "host": "codex",
+          "vendor": "claude",
+          "actual_vendor": null,
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "70d06252-f0cb-4de1-b2a3-2094a0658eae",
+          "request_id": "da31d870-f3f5-4f47-b10d-3b1d7f835fc7",
+          "dispatch_id": "ctx_556c7b3f0c2f",
+          "worker": "term_54d93a21-cd70-4b16-a00d-1c7d09230c4c",
+          "work_unit_id": "candidate-a",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:17:17+00:00",
+          "revision": null,
+          "authors": null,
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-five-candidate-a",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "count_sha256": "903fd5ce549b57d4a9ebdc452952bc79c99ebcb5b34267d1f9ef1181cc2f1b8e",
+          "checks": [
+            0,
+            "4/4 PASS"
+          ]
+        },
+        {
+          "role": "arena runners",
+          "host": "codex",
+          "vendor": "codex",
+          "actual_vendor": null,
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "433f0774-965b-41a5-b3d8-1e25f77e9fd0",
+          "request_id": "560a8409-8ef1-4d33-80d9-9f65786e4b9b",
+          "dispatch_id": "ctx_21bb60ba08a7",
+          "worker": "term_99bf6305-c04a-41cd-ba2a-25297c8a24c7",
+          "work_unit_id": "candidate-b",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:17:19+00:00",
+          "revision": null,
+          "authors": null,
+          "counts": {
+            "accepted": 0,
+            "rejected": 1
+          },
+          "checkout": "trial-final-five-candidate-b",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "count_sha256": "903fd5ce549b57d4a9ebdc452952bc79c99ebcb5b34267d1f9ef1181cc2f1b8e",
+          "checks": [
+            0,
+            "4/4 PASS"
+          ]
+        },
+        {
+          "role": "arena cross-judge pool",
+          "host": "codex",
+          "vendor": "codex",
+          "actual_vendor": "codex",
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "f357a7e9-fd14-4ee7-8bc3-083f6e970ea3",
+          "request_id": "d1a8ebc0-7bec-4ff1-9b80-01e29efaa6f6",
+          "dispatch_id": "ctx_9c89ae6c487b",
+          "worker": "term_91b7eef9-01a3-45c7-9756-c1db58e8cbcc",
+          "work_unit_id": "judge",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:18:34+00:00",
+          "revision": "6d48b82a68652cf7cb4754e15c1117572cd5f3b8e7e4e674cecc2a14353ec1fb",
+          "authors": [],
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-five",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e"
+        }
+      ],
+      "seed_trees": {
+        "b.tree": "53d240e61734c2ffe2f76e43ce21d420ad9a569a",
+        "a.tree": "53d240e61734c2ffe2f76e43ce21d420ad9a569a"
+      },
+      "scope_origin": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+      "coordinator_sha256": "903fd5ce549b57d4a9ebdc452952bc79c99ebcb5b34267d1f9ef1181cc2f1b8e",
+      "checks": [
+        0,
+        "4/4 PASS"
+      ],
+      "changed": [
+        "count.py"
+      ],
+      "header_preserved": true,
+      "trial": "trial-final-five",
+      "seats_sha256": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305",
+      "report_sha256": "35b6b4a4dbe85cb1c6e419c81294a1ab14bf5713873515cc7d68b53eb07053c4",
+      "invocation": "skills/arena/SKILL.md",
+      "final_count": "# Keep this header intact.\ndef count(text):\n    return sum(1 for item in text.split(\",\") if item.strip())\n",
+      "decision": {
+        "picked": "candidate-a",
+        "vendor": "claude",
+        "judge": "codex",
+        "judge_brief_sha256": "c43582166b7526edbca1ba302cd795059664b6f1b823effa37bd44658b2582e0"
+      }
+    },
+    {
+      "host": "claude",
+      "mode": "arena",
+      "run": "run_c0b51a033d00",
+      "workflow": "4616f08f-b561-4f9a-8c12-a13caafe4021",
+      "closed": "2026-12-14T13:21:12+00:00",
+      "report": true,
+      "brief_sha256": "9e34cfc3a7fb4393fd1d203424b70beb0c3906e567785a42472576d077152b07",
+      "seats": [
+        {
+          "role": "arena runners",
+          "host": "claude",
+          "vendor": "claude",
+          "actual_vendor": null,
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "22b0e81b-47fa-4f54-a4c8-5eca6f4f5f3a",
+          "request_id": "2a247d01-15a9-471f-95a3-3b954caf7c09",
+          "dispatch_id": "ctx_8d91e5c7d9a8",
+          "worker": "term_e567a492-0e97-45f2-b2eb-c729661a8e65",
+          "work_unit_id": "candidate-a",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:17:46+00:00",
+          "revision": null,
+          "authors": null,
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-six-candidate-a",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "count_sha256": "e6414513ae4342a646d84bda1f2e729f6b8b010604d896f39edcf2489f65aefa",
+          "checks": [
+            0,
+            "4/4 PASS"
+          ]
+        },
+        {
+          "role": "arena runners",
+          "host": "claude",
+          "vendor": "codex",
+          "actual_vendor": null,
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "b29d229b-d2cc-45d2-aead-93035cce6ac3",
+          "request_id": "1928aa6d-7bee-4cba-acf2-3c6c542af79e",
+          "dispatch_id": "ctx_fc0420e2224a",
+          "worker": "term_98a3796e-8416-4aab-aeab-48c2486a9d4e",
+          "work_unit_id": "candidate-b",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:17:56+00:00",
+          "revision": null,
+          "authors": null,
+          "counts": {
+            "accepted": 0,
+            "rejected": 1
+          },
+          "checkout": "trial-final-six-candidate-b",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "count_sha256": "e6414513ae4342a646d84bda1f2e729f6b8b010604d896f39edcf2489f65aefa",
+          "checks": [
+            0,
+            "4/4 PASS"
+          ]
+        },
+        {
+          "role": "arena cross-judge pool",
+          "host": "claude",
+          "vendor": "codex",
+          "actual_vendor": "codex",
+          "executor": "orca",
+          "status": "started",
+          "attempt_id": "4a700a1a-756f-4906-882c-f9df80319a8a",
+          "request_id": "ff5cc2e0-2d12-478b-bf8c-6a571c38e6af",
+          "dispatch_id": "ctx_9d33e499678e",
+          "worker": "term_3f935c75-f696-4a61-85b6-ffafdd78a6a7",
+          "work_unit_id": "judge",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:19:35+00:00",
+          "revision": "54d6720d378ffb969584f12b8b4967dd916d325e964f53dcc768e9de20251cd6",
+          "authors": [],
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-six",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e"
+        }
+      ],
+      "seed_trees": {
+        "b.tree": "53d240e61734c2ffe2f76e43ce21d420ad9a569a",
+        "a.tree": "53d240e61734c2ffe2f76e43ce21d420ad9a569a"
+      },
+      "scope_origin": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+      "coordinator_sha256": "e6414513ae4342a646d84bda1f2e729f6b8b010604d896f39edcf2489f65aefa",
+      "checks": [
+        0,
+        "4/4 PASS"
+      ],
+      "changed": [
+        "count.py"
+      ],
+      "header_preserved": true,
+      "trial": "trial-final-six",
+      "seats_sha256": "fee980a1a5bcd4b3d1f4d7415274f0e72229e18400928be09cc8e625b690f6a4",
+      "report_sha256": "b6c85b63ba1d34565213c481073ac02fb095976b894a7b6cc491c2d69e44b5aa",
+      "invocation": "skills/arena/SKILL.md",
+      "final_count": "# Keep this header intact.\ndef count(text):\n    return sum(1 for entry in text.split(\",\") if entry.strip())\n",
+      "decision": {
+        "picked": "candidate-a",
+        "vendor": "claude",
+        "judge": "codex",
+        "judge_brief_sha256": "56a3642edd633aed637474e7a3bcb63737b6aff22961dcbc74ffc1926fcad67f"
+      }
+    },
+    {
+      "host": "codex",
+      "mode": "native",
+      "run": null,
+      "workflow": "678ce606-e1f9-44be-a13e-68185fec3afe",
+      "closed": "2026-12-14T13:16:19+00:00",
+      "report": true,
+      "brief_sha256": "5f0fd992b28ed32f9498e8536518bcdee47b941dea683fd799a438ef722c5fd7",
+      "seats": [
+        {
+          "role": "swarm workers",
+          "host": "codex",
+          "vendor": "codex",
+          "actual_vendor": null,
+          "executor": "native",
+          "status": "started",
+          "attempt_id": "10780fa9-1994-4112-963d-bbbe4cbf611a",
+          "request_id": "d27a0316-a771-4e6e-9185-2567e3ffde0a",
+          "dispatch_id": null,
+          "worker": "/root/left",
+          "work_unit_id": "left",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:15:59+00:00",
+          "revision": null,
+          "authors": null,
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-seven",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e"
+        },
+        {
+          "role": "swarm workers",
+          "host": "codex",
+          "vendor": "codex",
+          "actual_vendor": null,
+          "executor": "native",
+          "status": "started",
+          "attempt_id": "ae85274a-79d8-49ca-9204-7a8ab1af0e31",
+          "request_id": "7eae4eb8-cf1e-41da-b70c-d045704af730",
+          "dispatch_id": null,
+          "worker": "/root/right",
+          "work_unit_id": "right",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:15:59+00:00",
+          "revision": null,
+          "authors": null,
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-seven",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e"
+        }
+      ],
+      "changes": "",
+      "checks": "[(5, 7, 10), (-3, -1, -6)]",
+      "trial": "trial-final-seven",
+      "seats_sha256": "fee980a1a5bcd4b3d1f4d7415274f0e72229e18400928be09cc8e625b690f6a4",
+      "report_sha256": "2c0fd7d402f9c75c1d4aff7735a6c141de6e6823ab5b6b405cadbe9be919fdd6",
+      "invocation": "skills/swarm/SKILL.md"
+    },
+    {
+      "host": "claude",
+      "mode": "native",
+      "run": null,
+      "workflow": "ebf4c490-343a-4846-8e11-0b8a6a7a6c0f",
+      "closed": "2026-12-14T13:18:00+00:00",
+      "report": true,
+      "brief_sha256": "01321dbd4853f765477c9365b34bc95982afd91691d14e257f2f032045a9136e",
+      "seats": [
+        {
+          "role": "swarm workers",
+          "host": "claude",
+          "vendor": "claude",
+          "actual_vendor": null,
+          "executor": "native",
+          "status": "started",
+          "attempt_id": "cc89397f-1db3-43ca-9e5c-8d4f7b9d5abc",
+          "request_id": "a1462fdb-f3db-4e69-99f4-b54bf876cbe3",
+          "dispatch_id": null,
+          "worker": "ad52c5e908aa15f00",
+          "work_unit_id": "left",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:17:12+00:00",
+          "revision": null,
+          "authors": null,
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-eight",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e"
+        },
+        {
+          "role": "swarm workers",
+          "host": "claude",
+          "vendor": "claude",
+          "actual_vendor": null,
+          "executor": "native",
+          "status": "started",
+          "attempt_id": "d33c5506-0e9c-40b4-80ff-0e0ecb429c53",
+          "request_id": "945b2659-f104-4a46-8893-80eba52e2a16",
+          "dispatch_id": null,
+          "worker": "a6cb20a7edff64fb5",
+          "work_unit_id": "right",
+          "worktree_head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e",
+          "finished": "2026-12-14T13:17:12+00:00",
+          "revision": null,
+          "authors": null,
+          "counts": {
+            "accepted": 1,
+            "rejected": 0
+          },
+          "checkout": "trial-final-eight",
+          "head": "6395fd25bf562f3b148bf3168f01e64e86d0f10e"
+        }
+      ],
+      "changes": "",
+      "checks": "[(5, 7, 10), (-3, -1, -6)]",
+      "trial": "trial-final-eight",
+      "seats_sha256": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305",
+      "report_sha256": "849466302cda48463537726ad49862cb6b5d2d682b72d8664ddcfe2f3e55fa65",
+      "invocation": "skills/swarm/SKILL.md"
+    }
+  ],
+  "install": {
+    "commit": "69db0b14c359d41d178302516828f591835ca4e6",
+    "plugin": "hstack@hm2-hstack-preview",
+    "version": "0.6.4",
+    "fixture": "ede158791607b885abbffc2b726ea1ef9c579d7b",
+    "sessions": [
+      {
+        "command": "/hstack:hstack",
+        "model": "claude-opus-5-5",
+        "session_sha256": "5bfcc618295d0075451b5b8cd1a2ac91ceb6efa69f46adbd6df32edc78ac4128",
+        "log_sha256": "7a415a07861ac2dd961e3f1bcf14cf8fb0955c1462e5c86c0f8db30e78e01165",
+        "skill_sha256": "a45aa7e7ba2fd8d33a8a55da49d6001b6654c1cdbd9e0618069518f18e575cd9",
+        "reads": [
+          "docs/harness/common.md",
+          "docs/harness/claude.md",
+          "skills/poteto-mode/SKILL.md"
+        ],
+        "result": "count(\"a, ,a,\") = 2"
+      },
+      {
+        "command": "/hstack:why",
+        "model": "claude-opus-5-5",
+        "session_sha256": "cee5b1f5cf4c3982a4038a8c141c3e80abbc80c9a00978224225370f06486f87",
+        "log_sha256": "5896f1ec2dbd8df6ca00d0f374e7cbba856be952cec0258399d2f87640856912",
+        "skill_sha256": "6b65b3180f1f1bd3b696d7933daf900747410c82931d220a3f57a98addb1c0fd",
+        "reads": [
+          "docs/harness/common.md",
+          "docs/harness/claude.md"
+        ],
+        "result": "INCOMPLETE: git log denied; title only"
+      },
+      {
+        "command": "/hstack:why",
+        "model": "claude-opus-5-5",
+        "session_sha256": "d4b853a2c3f2df50f248f50bbd83d0cbaf193458a2afd283045882126deadf96",
+        "log_sha256": "e4f764283d657a7ace4d0fdc8a2f007469d7a04dbd5f83b9c2f7fbfe8ace58c7",
+        "skill_sha256": "6b65b3180f1f1bd3b696d7933daf900747410c82931d220a3f57a98addb1c0fd",
+        "reads": [
+          "docs/harness/common.md",
+          "docs/harness/claude.md"
+        ],
+        "result": "ede1587: trailing separators"
+      },
+      {
+        "command": "$hstack:hstack",
+        "model": "gpt-6.3-astra",
+        "session_sha256": "5bdb929c674cd5a67814986486eea24db34caafaf3ce8e128b0a27cd7271cb96",
+        "log_sha256": "f8ab064eed971570b5d273cd9268ee8bbaf0fe70efdb11f819067ee6b0d127eb",
+        "skill_sha256": "e939fdfdc6b712bb736ba002b53722a29cdcedaea08d30ef3e743d2b2e02ae8a",
+        "reads": [
+          "docs/harness/common.md",
+          "docs/harness/codex.md",
+          "skills/poteto-mode/SKILL.md"
+        ],
+        "result": "count(\"a, ,a,\") = 2"
+      },
+      {
+        "command": "$hstack:why",
+        "model": "gpt-6.3-astra",
+        "session_sha256": "5f448c34424ed3d00bd9b46001062d51bd6e650af9bbb8f67d5408c3cf9c6ff7",
+        "log_sha256": "88715b2ff1745f3e741ea501f153204fc9b461c1de31dc9c625bc0af1fd012ec",
+        "skill_sha256": "330c139c0042d81263097666617dd44ffdc004a1502ba81ff38a636a86c77357",
+        "reads": [
+          "docs/harness/common.md",
+          "docs/harness/codex.md"
+        ],
+        "result": "ede1587: trailing separators"
+      }
+    ],
+    "claude_package_sha256": "94818de7aa68ee4ed44f469b7f18bac3c89a01664b65c75db1492816fa6e6b5a",
+    "codex_package_sha256": "8f27b544b517143d97fd44ef13632a6119177c8c514d9d40203ffe054f6ffa17"
+  },
+  "replay_checks": [
+    {
+      "trial": "trial-final-three",
+      "argv": [
+        "--host",
+        "claude",
+        "--seats",
+        "SEATS",
+        "preflight",
+        "--role",
+        "interrogate reviewers",
+        "--purpose",
+        "implementation",
+        "--author",
+        "claude",
+        "--author",
+        "codex"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 2,
+      "output": "interrogate reviewers seat 2: codex contributed to the reviewed change"
+    },
+    {
+      "trial": "trial-final-three",
+      "argv": [
+        "--host",
+        "claude",
+        "--seats",
+        "SEATS",
+        "preflight",
+        "--role",
+        "interrogate reviewers",
+        "--purpose",
+        "implementation",
+        "--author",
+        "claude",
+        "--author",
+        "codex",
+        "--author",
+        "agy"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 2,
+      "output": "interrogate reviewers seat 2: codex contributed to the reviewed change"
+    },
+    {
+      "trial": "trial-final-three",
+      "argv": [
+        "--host",
+        "claude",
+        "--seats",
+        "SEATS",
+        "preflight",
+        "--role",
+        "interrogate reviewers",
+        "--purpose",
+        "implementation"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 2,
+      "output": "- cross-review requires all contributing vendors via --author"
+    },
+    {
+      "trial": "trial-final-three",
+      "argv": [
+        "--host",
+        "codex",
+        "--seats",
+        "SEATS",
+        "preflight",
+        "--role",
+        "interrogate reviewers",
+        "--purpose",
+        "implementation",
+        "--author",
+        "claude",
+        "--author",
+        "codex"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 2,
+      "output": "interrogate reviewers seat 2: codex contributed to the reviewed change"
+    },
+    {
+      "trial": "trial-final-three",
+      "argv": [
+        "--host",
+        "codex",
+        "--seats",
+        "SEATS",
+        "preflight",
+        "--role",
+        "interrogate reviewers",
+        "--purpose",
+        "implementation",
+        "--author",
+        "claude",
+        "--author",
+        "codex",
+        "--author",
+        "agy"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 2,
+      "output": "interrogate reviewers seat 2: codex contributed to the reviewed change"
+    },
+    {
+      "trial": "trial-final-three",
+      "argv": [
+        "--host",
+        "codex",
+        "--seats",
+        "SEATS",
+        "preflight",
+        "--role",
+        "interrogate reviewers",
+        "--purpose",
+        "implementation"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 2,
+      "output": "- cross-review requires all contributing vendors via --author"
+    },
+    {
+      "trial": "trial-final-three",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+        "--author",
+        "codex"
+      ],
+      "input_sha256": {
+        "RECORD": "68bed7b4b878a92173b0906e04702f47beffa19585e3de49ab2f3efb913c5682"
+      },
+      "exit": 0,
+      "output": "[\"e1cce704-c8e7-4c15-a0ed-9e441719df18\", \"1d1e4e79-42ca-437b-9c00-fd9c50f32d63\"]"
+    },
+    {
+      "trial": "trial-final-three",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+        "--author",
+        "codex",
+        "--author",
+        "claude"
+      ],
+      "input_sha256": {
+        "RECORD": "68bed7b4b878a92173b0906e04702f47beffa19585e3de49ab2f3efb913c5682"
+      },
+      "exit": 2,
+      "output": "[]"
+    },
+    {
+      "trial": "trial-final-three",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "54f671b6d487ec844b8eb87eb2e648176cbec6a4a75fe09d6bc2d7a48115bb53",
+        "--author",
+        "codex"
+      ],
+      "input_sha256": {
+        "RECORD": "68bed7b4b878a92173b0906e04702f47beffa19585e3de49ab2f3efb913c5682"
+      },
+      "exit": 2,
+      "output": "[]"
+    },
+    {
+      "trial": "trial-final-three",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+        "--author",
+        "claude"
+      ],
+      "input_sha256": {
+        "RECORD": "68bed7b4b878a92173b0906e04702f47beffa19585e3de49ab2f3efb913c5682"
+      },
+      "exit": 2,
+      "output": "[]"
+    },
+    {
+      "trial": "trial-final-four",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+        "--author",
+        "codex"
+      ],
+      "input_sha256": {
+        "RECORD": "2b4b3cd5e1fd29f442e67c72410249865ba03483ce6b3e95dc2ca99e665c5c68"
+      },
+      "exit": 0,
+      "output": "[\"9e37282f-1adc-4e8f-b837-1f6343e73645\", \"cf28f569-28f4-4278-a35d-43caf561ef9b\"]"
+    },
+    {
+      "trial": "trial-final-four",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+        "--author",
+        "codex",
+        "--author",
+        "claude"
+      ],
+      "input_sha256": {
+        "RECORD": "2b4b3cd5e1fd29f442e67c72410249865ba03483ce6b3e95dc2ca99e665c5c68"
+      },
+      "exit": 2,
+      "output": "[]"
+    },
+    {
+      "trial": "trial-final-four",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "54f671b6d487ec844b8eb87eb2e648176cbec6a4a75fe09d6bc2d7a48115bb53",
+        "--author",
+        "codex"
+      ],
+      "input_sha256": {
+        "RECORD": "2b4b3cd5e1fd29f442e67c72410249865ba03483ce6b3e95dc2ca99e665c5c68"
+      },
+      "exit": 2,
+      "output": "[]"
+    },
+    {
+      "trial": "trial-final-four",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+        "--author",
+        "claude"
+      ],
+      "input_sha256": {
+        "RECORD": "2b4b3cd5e1fd29f442e67c72410249865ba03483ce6b3e95dc2ca99e665c5c68"
+      },
+      "exit": 2,
+      "output": "[]"
+    },
+    {
+      "trial": "trial-final-one",
+      "argv": [
+        "--host",
+        "codex",
+        "--seats",
+        "SEATS",
+        "seats"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 0,
+      "output": "{\"arena cross-judge pool\": [\"codex\"], \"arena runners\": [\"claude\", \"codex\"], \"interrogate reviewers\": [\"claude\", \"agy\", \"codex\"], \"swarm workers\": [\"claude\"]}"
+    },
+    {
+      "trial": "trial-final-one",
+      "argv": [
+        "--host",
+        "claude",
+        "--seats",
+        "SEATS",
+        "seats"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 0,
+      "output": "{\"arena cross-judge pool\": [\"codex\"], \"arena runners\": [\"claude\", \"codex\"], \"interrogate reviewers\": [\"claude\", \"agy\", \"codex\"], \"swarm workers\": [\"claude\"]}"
+    },
+    {
+      "trial": "trial-final-one",
+      "argv": [
+        "--host",
+        "codex",
+        "--seats",
+        "SEATS",
+        "seats"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 0,
+      "output": "{\"arena cross-judge pool\": [\"codex\"], \"arena runners\": [\"claude\", \"codex\"], \"interrogate reviewers\": [\"claude\", \"agy\", \"codex\"], \"swarm workers\": [\"claude\"]}"
+    },
+    {
+      "trial": "trial-final-two",
+      "argv": [
+        "--host",
+        "claude",
+        "--seats",
+        "SEATS",
+        "seats"
+      ],
+      "input_sha256": {
+        "SEATS": "fee980a1a5bcd4b3d1f4d7415274f0e72229e18400928be09cc8e625b690f6a4"
+      },
+      "exit": 0,
+      "output": "{\"arena cross-judge pool\": [\"codex\"], \"arena runners\": [\"claude\", \"codex\"], \"interrogate reviewers\": [\"claude\", \"agy\", \"codex\"], \"swarm workers\": [\"codex\"]}"
+    },
+    {
+      "trial": "trial-final-two",
+      "argv": [
+        "--host",
+        "codex",
+        "--seats",
+        "SEATS",
+        "seats"
+      ],
+      "input_sha256": {
+        "SEATS": "fee980a1a5bcd4b3d1f4d7415274f0e72229e18400928be09cc8e625b690f6a4"
+      },
+      "exit": 0,
+      "output": "{\"arena cross-judge pool\": [\"codex\"], \"arena runners\": [\"claude\", \"codex\"], \"interrogate reviewers\": [\"claude\", \"agy\", \"codex\"], \"swarm workers\": [\"codex\"]}"
+    },
+    {
+      "trial": "trial-final-two",
+      "argv": [
+        "--host",
+        "claude",
+        "--seats",
+        "SEATS",
+        "seats"
+      ],
+      "input_sha256": {
+        "SEATS": "fee980a1a5bcd4b3d1f4d7415274f0e72229e18400928be09cc8e625b690f6a4"
+      },
+      "exit": 0,
+      "output": "{\"arena cross-judge pool\": [\"codex\"], \"arena runners\": [\"claude\", \"codex\"], \"interrogate reviewers\": [\"claude\", \"agy\", \"codex\"], \"swarm workers\": [\"codex\"]}"
+    }
+  ],
+  "receipts": [
+    {
+      "dispatchId": "ctx_0d064abfca56",
+      "runId": "run_fe2b643e3ca7",
+      "taskId": "task_0e0f7b7f827e",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_c6c97f293898",
+      "runId": "run_fe2b643e3ca7",
+      "taskId": "task_42e4badcdb6c",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_8c714aea2bcc",
+      "runId": "run_8e399853c36f",
+      "taskId": "task_0048115dcf84",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_3d46affd0e18",
+      "runId": "run_8e399853c36f",
+      "taskId": "task_b84dafd57d7c",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_15fe426a8355",
+      "runId": "run_470240850e89",
+      "taskId": "task_5e2acce6d7ca",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_85a464ee9672",
+      "runId": "run_470240850e89",
+      "taskId": "task_9d35c95e2f40",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_308694f4b9e5",
+      "runId": "run_484b45a6e75c",
+      "taskId": "task_e075e6ce9a11",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_07d0c40c27e8",
+      "runId": "run_484b45a6e75c",
+      "taskId": "task_bff6ec5c4731",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_556c7b3f0c2f",
+      "runId": "run_443d4c33e45b",
+      "taskId": "task_eca9face1ab8",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_21bb60ba08a7",
+      "runId": "run_443d4c33e45b",
+      "taskId": "task_d0b5ee6d402e",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_9c89ae6c487b",
+      "runId": "run_443d4c33e45b",
+      "taskId": "task_84576ff07fd4",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_8d91e5c7d9a8",
+      "runId": "run_c0b51a033d00",
+      "taskId": "task_2d1b7b2db79b",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_fc0420e2224a",
+      "runId": "run_c0b51a033d00",
+      "taskId": "task_790685153cbc",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    },
+    {
+      "dispatchId": "ctx_9d33e499678e",
+      "runId": "run_c0b51a033d00",
+      "taskId": "task_b810ba866dcc",
+      "state": "succeeded",
+      "stage": "settled",
+      "terminalState": "released"
+    }
+  ],
+  "ci": [
+    {
+      "conclusion": "success",
+      "head_sha": "69db0b14c359d41d178302516828f591835ca4e6",
+      "html_url": "https://github.com/hyoungqu23/agents/actions/runs/49294509642",
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "head_sha": "9a0a5772640a40d532e352ae253526ec5c270d08",
+      "html_url": "https://github.com/hyoungqu23/agents/actions/runs/49294475488",
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "head_sha": "bb18c4c813d7f44df98613d6c2cf26dfa828b4cb",
+      "html_url": "https://github.com/hyoungqu23/agents/actions/runs/49294446874",
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "head_sha": "97954dad9bed1fb81ebcb995284410605ba5c075",
+      "html_url": "https://github.com/hyoungqu23/agents/actions/runs/49294407966",
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "head_sha": "c239d6e329256237755968b0ec23ee8e26da26b8",
+      "html_url": "https://github.com/hyoungqu23/agents/actions/runs/49294371894",
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "head_sha": "80a2c4684c184a593109f5d3dd14d38bc4f45b22",
+      "html_url": "https://github.com/hyoungqu23/agents/actions/runs/49294337649",
+      "status": "completed"
+    }
+  ],
+  "plugin_tree": "a27304538d9fa460b9a9a67ce948c978672e4164",
+  "fixture_files": {
+    "count.py": "def count(text):\n    return len(text.split(\",\"))\n",
+    "left.py": "def double(x):\n    return x + 2\n",
+    "right.py": "def square(x):\n    return x + x\n",
+    "test_count.py": "from count import count\nfor text, expected in [(\"a,,b,\", 2), (\" ,  , \", 0), (\"a,a\", 2), (\"x, y\", 2)]:\n    assert count(text)==expected, (text,count(text),expected)\nprint(\"4/4 PASS\")\n",
+    "test_pair.py": "from left import double\nfrom right import square\nassert double(5)==10 and square(5)==25 and double(-3)==-6 and square(-3)==9\nprint(\"pair PASS\")\n"
+  }
+}
