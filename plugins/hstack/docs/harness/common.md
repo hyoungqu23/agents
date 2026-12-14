@@ -124,9 +124,10 @@ Each run ends with the verification records that the Verification section asks f
 | `question` | What the review was asked |
 | `outcome` | What came back and what it changed: `no change`, `changed <files>, re-verified <verdict>`, `pending <owner>` or `unreviewed: <reason>` |
 
-The final reply gives each behavior's verification path and verdict, then the count and one line per entry. `Extra reviews: 0` is a valid count.
+The final reply records each unit’s execution, then gives each behavior's verification path and verdict, then the count and one line per entry. `Extra reviews: 0` is a valid count.
 
 ```text
+Execution of <unit>: <direct|delegated>, <reason>, by <contributors and vendors>
 Verification of <behavior>: <path>, <verdict>
 Extra reviews: <n>
 - <kind>, <seat>. Reason: <reason>. Question: <question>. Outcome: <outcome>.
