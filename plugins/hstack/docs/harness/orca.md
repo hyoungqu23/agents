@@ -83,9 +83,11 @@ After deciding which work to delegate, check every role that the playbook will r
 python3 <hstack>/scripts/hstack_seats.py preflight --role <role> [--role <role> ...] [--reads <path> ...]
 ```
 
+Check Arena judges separately from runners, even before the first step. Use `preflight --purpose judge --role "arena cross-judge pool" --judge-index <n>` in pool order. Use the passing index and purpose at start.
+
 For an arena or interrogate panel, use preflight's exit status. Exit 0 means the shared Orca checks passed and at least two seats can start, including a seat outside the excluded vendor set. A `dropout:` line on success identifies a seat to omit from panel setup and launch. Show the dropout in the report and keep the other seats' original indices. A nonzero exit is a problem: show it and stop before starting the panel.
 
-For an explicit second opinion, use the indexed pool selection in One open question here. When no required seat can run, show the problem and stop before the first step. A playbook that starts no worker needs no preflight, and the [default review](common.md#default-no-extra-review) starts none.
+For an explicit second opinion, use the indexed pool selection in One open question here. If a required seat is unavailable, report the blocker and pause only the step requiring that seat. A playbook that starts no worker needs no preflight, and the [default review](common.md#default-no-extra-review) starts none.
 
 For a review discovered during the run, check its seats when the branch is reached. For a panel, follow the panel adapter’s [Seats](orca-panels.md#seats) step 1. If an explicit user request or repo gate cannot run, report the blocker and pause the step that requires it. A hard-to-reverse change waits for its design review before proceeding and for its pre-PR review before opening the PR. For an optional technical question with no available reviewer, record `unreviewed: <the problem>` and report the open question with the evidence.
 
@@ -181,7 +183,7 @@ Follow the skill with these changes. They replace the Claude Code adapter's sect
 
 - Detect. Claude seats take full model ids that this Claude Code can run, such as `claude-opus-5-5` and `claude-fable-5-2`. agy seats take the ids `agy models` lists, and only `gemini-*` ids without `orchestrator`. Leave Codex seats without a model unless the user names one. The aliases `inherit-parent` and `auto` are not seats: do not offer or write them.
 - Load. Read `~/.config/hstack/seats.md` if it exists. There are no old defaults to replace and no `# defaults` line. Report unknown roles and keep the file intact until the user resolves them.
-- Defaults. Use `seats --defaults` for this host only on missing roles. Preserve every explicit line. A panel requires at least two seats. Check reviewer eligibility at execution time.
+- Defaults. Use `seats --defaults` for this host only on missing roles. Preserve every explicit line, including defaults written by older setup versions. To follow each host’s default for a role, the user can remove just that role’s line. A panel requires at least two seats. Check reviewer eligibility at execution time.
 - Budget. Move the effort of each `claude` and `codex` seat that names one, and the effort suffix of each `agy` id to an id `agy models` lists. Families are CLIs.
 - Validate. Write the file, then run `python3 <hstack>/scripts/hstack_seats.py validate`. Fix every line it reports and run it again until it passes.
 - Write. Save only changes the user confirms. Preserve untouched lines and comments. Changing host does not rewrite seats.md. Leave unspecified roles absent.

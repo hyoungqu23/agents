@@ -430,6 +430,17 @@ class StartTests(Fixture):
                          ['claude-fable-5-2', 'high'])
         self.assertEqual(call[call.index('--agent') + 1], 'claude')
 
+    def test_codex_host_starts_only_foreign_bug_fix_seats(self):
+        args = ['--host', 'codex', 'start', '--role', 'bug-fix', '--worktree', 'current',
+                '--record', str(self.record), '--task-title', 'Fix', '--spec-file', str(self.spec)]
+        self.assertEqual(self.cli(*args).returncode, 2)
+        self.assertEqual(self.starts(), [])
+        self.write_seats('bug-fix: claude claude-opus-5-5 high\n')
+        result = self.cli(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        call, = self.starts()
+        self.assertEqual(call[call.index('--agent') + 1], 'claude')
+
     def test_non_panel_claude_seats_use_agent_without_a_worker_start(self):
         for role in ('feature, refactoring', 'bug-fix', 'swarm workers'):
             with self.subTest(role=role):

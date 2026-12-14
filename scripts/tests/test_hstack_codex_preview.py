@@ -24,6 +24,11 @@ class CodexPreviewTests(unittest.TestCase):
             self.assertFalse((root / '.claude-plugin').exists())
             self.assertTrue((root / 'docs/harness/codex.md').is_file())
             self.assertTrue((root / 'scripts/hstack_seats.py').is_file())
+            entry = (root / 'skills/hstack/SKILL.md').read_text()
+            for text in ('$hstack:hstack', '$hstack:setup-pstack', 'Autopilot-stack', 'Babysit'):
+                self.assertIn(text, entry)
+            for name in ('poteto-agent', 'comment-sicko'):
+                self.assertTrue((root / 'upstream-agents' / f'{name}.md').is_file())
             for p in skills:
                 with self.subTest(skill=p.parent.name):
                     content = p.read_text()
@@ -32,7 +37,7 @@ class CodexPreviewTests(unittest.TestCase):
                     self.assertTrue(body.startswith('Read the [shared policy](../../docs/harness/common.md), '))
                     self.assertIn('(../../docs/harness/codex.md)', body.splitlines()[0])
                     self.assertNotIn('In Claude Code, read [the Claude Code adapter]', body)
-                    self.assertNotIn('Then read [the Orca adapter]', body)
+                    self.assertNotIn('(../../docs/harness/claude.md)', body)
                     agent = yaml.safe_load((p.parent / 'agents/openai.yaml').read_text())
                     self.assertIs(agent['policy']['allow_implicit_invocation'], False)
                     self.assertTrue(agent['interface']['short_description'])
