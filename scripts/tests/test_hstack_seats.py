@@ -248,8 +248,6 @@ class SeatsFileTests(Fixture):
             'bug-fix: claude': 'claude-* model id',
             'bug-fix: cursor composer': 'starts with one of',
             'bug-fix: codex, agy gemini-4-neon-xhigh': 'takes one seat',
-            'arena runners: claude claude-opus-5-5 high, claude claude-fable-5-2 high':
-                'needs a codex or agy seat',
             'interrogate reviewers: codex': 'takes at least two seats',
             'arena runners: agy gemini-4-neon-xhigh': 'takes at least two seats',
             'agy fallback: codex': 'takes an agy seat',
@@ -317,6 +315,48 @@ class PreflightTests(Fixture):
             code = seats.main(['preflight', '--role', 'arena runners', '--role', 'arena runners'])
         self.assertEqual(code, 2, errors.getvalue())
         self.assertIn('arena runners seat 0:', errors.getvalue())
+
+    def test_review_selection_is_independent_of_host_and_checks_every_author(self):
+        pool = 'arena cross-judge pool'
+        self.write_seats(f'{pool}: claude claude-opus-5-5 high, codex, agy gemini-4-neon-xhigh\n')
+        for host, authors, expected in [('codex', ['claude'], 1), ('claude', ['codex'], 0),
+                                        ('codex', ['claude', 'codex'], 2)]:
+            base = ['--host', host, 'preflight', '--role', pool, '--purpose', 'implementation']
+            for author in authors:
+                base += ['--author', author]
+            for i in range(3):
+                code = self.cli(*base, '--judge-index', str(i)).returncode
+                self.assertEqual(code, 2 if ['claude', 'codex', 'agy'][i] in authors else 0)
+            self.assertEqual(self.cli(*base).returncode, 0)
+            with unittest.mock.patch.dict(os.environ, {'FAKE_AGENTS': ['claude', 'codex', 'antigravity'][expected]}):
+                self.assertEqual(self.cli(*base).returncode, 0)
+        self.assertEqual(self.cli(*base, '--author', 'agy').returncode, 2)
+        self.assertEqual(self.cli('preflight', '--role', pool, '--purpose', 'design').returncode, 2)
+        self.assertEqual(self.cli('preflight', '--role', pool, '--purpose', 'judge',
+                                  '--judge-index', '0').returncode, 0)
+
+    def test_contributors_cannot_count_as_independent_panelists(self):
+        args = ['preflight', '--role', 'interrogate reviewers', '--purpose', 'implementation',
+                '--author', 'claude']
+        result = self.cli(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('dropout: interrogate reviewers seat 0', result.stderr)
+        self.assertEqual(self.cli(*args, '--author', 'codex').returncode, 2)
+        self.assertEqual(self.start('--purpose', 'implementation', '--author', 'claude',
+                                    role='interrogate reviewers', index='0'), 2)
+        self.assertEqual(self.starts(), [])
+
+    def test_syntax_does_not_decide_independence_or_overwrite_config(self):
+        self.write_seats('arena runners: claude claude-opus-5-5 high, claude claude-fable-5-2 high\n')
+        before = seats.seats_file().read_bytes()
+        self.assertEqual(self.cli('validate', '--offline').returncode, 0)
+        self.assertEqual(self.cli('preflight', '--role', 'arena runners').returncode, 2)
+        self.assertEqual(self.cli('--host', 'codex', 'preflight', '--role', 'arena runners').returncode, 0)
+        roles, errors = seats.read_seats(host='codex')
+        self.assertFalse(errors)
+        self.assertEqual(roles['bug-fix']['seats'][0]['cli'], 'codex')
+        self.assertEqual(roles['arena runners']['seats'][0]['cli'], 'claude')
+        self.assertEqual(seats.seats_file().read_bytes(), before)
 
     def test_ready_machine_passes(self):
         self.assertEqual(self.problems('arena runners', reads=[self.workspaces / 'a/b']), [])

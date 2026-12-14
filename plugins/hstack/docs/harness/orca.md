@@ -45,6 +45,15 @@ fi
 
 ## Seats
 
+Pass `--host claude` or `--host codex` before each subcommand (legacy default: Claude).
+For implementation or design reviews, pass `--purpose implementation` or `--purpose design`
+and repeat `--author <cli>` for every contributing vendor on preflight and start.
+If the authors are unknown, hold the review. Skip contributor indices entirely in
+Interrogate. Require two remaining reviewers. For ordinary work, use the host's
+native agent on a matching seat. External seats, panels and judges use Orca.
+An explicit seat always wins over a host default.
+
+
 hstack keeps pstack's role names and gives each role seats instead of model slugs. A seat is a CLI and, for most CLIs, a model:
 
 | Seat | Runs on |
@@ -77,7 +86,7 @@ These rows replace the Claude Code adapter's Models table and every skill's rule
 | A subagent for a role whose seat is `claude <model> <effort>`, outside a panel | An `Agent` call with `model` set to the id's family (`claude-opus-5-5` is `opus`, `claude-fable-5-2` is `fable`, and likewise `sonnet` and `haiku`) and `effort` set to the seat's effort. Raise or lower the effort for the job as the skill says. `start` refuses to launch this seat with exit 2 |
 | A subagent for a role whose seat is `codex` or `agy` | One Orca worker on that seat. See Workers |
 | A panel seat of `arena runners` or `interrogate reviewers`, whatever its CLI | One Orca worker on that seat. See [Panels](orca-panels.md#panels) |
-| A second opinion "on another vendor's model", and the cross-model review in `show-me-your-work` | One Orca worker from the `arena cross-judge pool` role. `start` without `--index` picks the pool's first seat that is not `claude` |
+| A second opinion "on another vendor's model", and the cross-model review in `show-me-your-work` | One Orca worker from the `arena cross-judge pool` role. `start` without `--index` picks the first eligible reviewer |
 | `-fast`, and "use the nearest valid slug of the same family" when a slug is rejected | Do not apply. When `start` refuses a seat, report the refusal. Never fall back to the session model |
 | `reviewed by <model>` | The seat as the seats file writes it, such as `reviewed by codex` or `reviewed by agy gemini-4-neon-xhigh` |
 
@@ -89,10 +98,10 @@ When the [shared verification policy](common.md#fill-a-missing-step) requires a 
 
 For a single reviewer under the [shared review policy](common.md#one-open-question), use these steps only with an eligible seat. Exclude all contributors’ vendors before choosing an index.
 
-1. List the pool with `seats --role "arena cross-judge pool"`. In file order, preflight each eligible non-Claude seat until one passes. Keep its index for the start:
+1. List the pool with `seats --role "arena cross-judge pool"`. In file order, preflight each eligible seat until one passes. Keep its index for the start:
 
    ```sh
-   python3 <hstack>/scripts/hstack_seats.py preflight --role "arena cross-judge pool" --judge-index <n>
+   python3 <hstack>/scripts/hstack_seats.py preflight --role "arena cross-judge pool" --judge-index <n> --purpose <purpose> --author <vendor>
    ```
 
 2. Write a spec that holds only the existing evidence (the commands, their output and the paths), the expected behavior and the question. Tell the reviewer to edit nothing.
@@ -111,7 +120,7 @@ After deciding which work to delegate, check every role that has a `codex` or `a
 python3 <hstack>/scripts/hstack_seats.py preflight --role <role> [--role <role> ...] [--reads <path> ...]
 ```
 
-For an arena or interrogate panel, use preflight's exit status. Exit 0 means the shared Orca checks passed and at least two seats can start, including a Codex or agy seat. A `dropout:` line on success identifies a seat to omit from panel setup and launch. Show the dropout in the report and keep the other seats' original indices. A nonzero exit is a problem: show it and stop before starting the panel.
+For an arena or interrogate panel, use preflight's exit status. Exit 0 means the shared Orca checks passed and at least two seats can start, including a seat outside the excluded vendor set. A `dropout:` line on success identifies a seat to omit from panel setup and launch. Show the dropout in the report and keep the other seats' original indices. A nonzero exit is a problem: show it and stop before starting the panel.
 
 For an explicit second opinion, use the indexed pool selection in One open question here. When no required seat can run, show the problem and stop before the first step. A playbook that starts no worker needs no preflight, and the [default review](common.md#default-no-extra-review) starts none.
 
@@ -208,9 +217,9 @@ When you come back to a run:
 Follow the skill with these changes. They replace the Claude Code adapter's section on it.
 
 - Detect. Claude seats take full model ids that this Claude Code can run, such as `claude-opus-5-5` and `claude-fable-5-2`. agy seats take the ids `agy models` lists, and only `gemini-*` ids without `orchestrator`. Leave Codex seats without a model unless the user names one. The aliases `inherit-parent` and `auto` are not seats: do not offer or write them.
-- Load. Read `~/.config/hstack/seats.md` if it exists. There are no old defaults to replace and no `# defaults` line. A line whose role `hstack_seats.py` does not know is dropped; tell the user.
-- Defaults. The defaults are what `python3 <hstack>/scripts/hstack_seats.py seats --defaults` prints. On a later run, compare each role in the file with them to tell which roles the user changed. Every panel role (`arena runners`, `arena cross-judge pool`, `interrogate reviewers`) keeps at least one `codex` or `agy` seat, because the coordinator is a Claude session and its judge or reviewers must be another vendor. `arena runners` and `interrogate reviewers` keep at least two seats.
+- Load. Read `~/.config/hstack/seats.md` if it exists. There are no old defaults to replace and no `# defaults` line. Report unknown roles and keep the file intact until the user resolves them.
+- Defaults. Use `seats --defaults` for this host only on missing roles. Preserve every explicit line. A panel requires at least two seats. Check reviewer eligibility at execution time.
 - Budget. Move the effort of each `claude` and `codex` seat that names one, and the effort suffix of each `agy` id to an id `agy models` lists. Families are CLIs.
 - Validate. Write the file, then run `python3 <hstack>/scripts/hstack_seats.py validate`. Fix every line it reports and run it again until it passes.
-- Write. No frontmatter. Comment lines first, then the `# budget` line, then one line per role in the order `seats` prints them. Leave out the `agy fallback` line when no other role has an `agy` seat, so a machine without agy can pass `validate`. Overwrite the whole file.
+- Write. Save only changes the user confirms. Preserve untouched lines and comments. Changing host does not rewrite seats.md. Leave unspecified roles absent.
 - Steps 7 and 8. Offer step 7. Skip step 8: hstack does not include `create-formal-verification-skill`.
