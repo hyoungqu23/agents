@@ -15,13 +15,17 @@ Installing the `skills/` folder by itself is not supported. The skills link `doc
 
 ## Fresh-session verification
 
-| Command | Last completed session | Evidence still needed |
-| --- | --- | --- |
-| `/hstack:arena` | No session recorded | Candidate comparison, judge decision and selected patch |
-| `/hstack:interrogate` | No session recorded | Adversaries' findings checked against the frozen scope |
-| `/hstack:swarm` | No session recorded | Worker results collected in the final report |
+On 2026-12-14, the integrated 0.6.4 candidate at `69db0b1` passed all eight workflow sessions.
+Both hosts also selected hstack and why by name from a temporary marketplace.
+Claude Code needed one retry to read the fixture commit body with an allowed Git command.
+See `reports/hstack-multihost-2026-12-14/` in the source repository for the evidence and earlier trials.
 
-After running a command from a fresh Claude Code session, record its date, hstack version and transcript or report here. Record any steps that did not finish.
+| Workflow | Claude Code | Codex |
+| --- | --- | --- |
+| Arena | Selected A and passed all four checks | Selected A and passed all four checks |
+| Interrogate | Reproduced the whitespace defect | Reproduced the whitespace defect |
+| Swarm via Orca | Integrated two Codex patches and passed the pair test | Integrated two Claude patches and passed the pair test |
+| Native Swarm | Collected both findings and closed the run | Collected both findings and closed the run |
 
 ## What is imported
 
