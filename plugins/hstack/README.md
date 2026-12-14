@@ -1,8 +1,10 @@
 # Hstack
 
-Hstack is [pstack](https://github.com/cursor/plugins/tree/main/pstack) for Claude Code, imported with its source text intact. pstack is written by Lauren Tan and published under the MIT license; see [LICENSE](LICENSE) and the original [README](UPSTREAM-README.md).
+Hstack adapts [pstack](https://github.com/cursor/plugins/tree/main/pstack) for Claude Code and Codex. Lauren Tan wrote pstack and published it under the MIT license. See [LICENSE](LICENSE) and the original [README](UPSTREAM-README.md).
 
-The published marketplace entry targets Claude Code. A local Codex candidate can be generated with the repository’s `scripts/hstack_codex_preview.py`. For Claude Code, install from this marketplace and call a skill with the plugin prefix:
+With the hm2 marketplace registered, run `codex plugin add hstack@hm2` and start a fresh Codex session. Select `$hstack:hstack` before the brief or choose a specific skill such as `$hstack:why`. All Codex entries require explicit selection.
+
+For Claude Code, install from this marketplace and call a skill with the plugin prefix:
 
 ```text
 /plugin install hstack@hm2
@@ -67,8 +69,8 @@ An existing Claude Code adapter link receives the shared policy and host mapping
 For an unanchored skill that needs host instructions, add the two links in that order
 and record the patch. Add a name to `host_neutral_skills` only after reviewing a
 host-independent skill. The Codex generator always inserts the two Codex entry links.
-The temporary Codex catalog derives its release version from this plugin after the
-Claude marketplace and changelog agree. It stays outside the published tree.
+The Codex package in `codex/hstack` derives its version from this plugin after the
+Claude marketplace and changelog agree. Edit the source here and regenerate the Codex copy.
 
 ## Updating
 
@@ -87,6 +89,7 @@ The command updates the lock, increments the patch version in both manifests and
 
 ```sh
 python3 scripts/import_upstream.py check --plugin plugins/hstack --source "$UPSTREAM_CHECKOUT"
+python3 scripts/hstack_codex_preview.py --hm2
 ./scripts/validate.sh
 ```
 

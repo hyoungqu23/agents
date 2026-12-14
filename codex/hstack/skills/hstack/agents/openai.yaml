@@ -1,0 +1,5 @@
+interface:
+  display_name: hstack
+  short_description: Select a playbook for an explicit hstack request in Codex.
+policy:
+  allow_implicit_invocation: false

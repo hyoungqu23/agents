@@ -25,26 +25,25 @@ python3 -m json.tool "${repo_root}/.agents/plugins/marketplace.json" >/dev/null
 # Only plugins the Codex marketplace lists owe a Codex manifest. Deciding from
 # the manifest's presence instead would let a cross-platform plugin lose its
 # manifest without any check noticing.
-codex_listed="$(python3 "${repo_root}/scripts/codex_plugins.py" "${repo_root}/.agents/plugins/marketplace.json")"
+codex_listed="$(python3 "${repo_root}/scripts/codex_plugins.py" --paths "${repo_root}/.agents/plugins/marketplace.json")"
+codex_roots=()
 while IFS= read -r listed; do
-  if [[ -n "${listed}" && ! -d "${repo_root}/plugins/${listed}" ]]; then
-    echo "${listed} is listed in .agents/plugins/marketplace.json but plugins/${listed} does not exist" >&2
+  [[ -n "${listed}" ]] || continue
+  if [[ ! -d "${repo_root}/${listed}" ]]; then
+    echo "${listed} does not exist but is listed in .agents/plugins/marketplace.json" >&2
     exit 1
   fi
+  if [[ ! -f "${repo_root}/${listed}/.codex-plugin/plugin.json" ]]; then
+    echo "Missing .codex-plugin/plugin.json in ${listed}" >&2
+    exit 1
+  fi
+  python3 -m json.tool "${repo_root}/${listed}/.codex-plugin/plugin.json" >/dev/null
+  codex_roots+=("${repo_root}/${listed}")
 done <<<"${codex_listed}"
-codex_roots=()
 for plugin_root in ${plugin_roots[@]+"${plugin_roots[@]}"}; do
   python3 -m json.tool "${plugin_root}/.claude-plugin/plugin.json" >/dev/null
   plugin_name="$(basename "${plugin_root}")"
-  codex_manifest="${plugin_root}/.codex-plugin/plugin.json"
-  if grep -qxF -- "${plugin_name}" <<<"${codex_listed}"; then
-    if [[ ! -f "${codex_manifest}" ]]; then
-      echo "Missing .codex-plugin/plugin.json in ${plugin_root}: ${plugin_name} is listed in .agents/plugins/marketplace.json" >&2
-      exit 1
-    fi
-    python3 -m json.tool "${codex_manifest}" >/dev/null
-    codex_roots+=("${plugin_root}")
-  elif [[ -e "${plugin_root}/.codex-plugin" ]]; then
+  if [[ -e "${plugin_root}/.codex-plugin" ]] && ! grep -qxF -- "plugins/${plugin_name}" <<<"${codex_listed}"; then
     echo "${plugin_name} has .codex-plugin but is not listed in .agents/plugins/marketplace.json; list it or remove the manifest" >&2
     exit 1
   fi
@@ -67,6 +66,9 @@ if [[ -f "${codex_validator}" ]]; then
   else
     echo "Codex validation requires PyYAML or uv." >&2
     exit 1
+  fi
+  if [[ -d "${repo_root}/plugins/hstack" ]]; then
+    "${codex_python[@]}" "${repo_root}/scripts/hstack_codex_preview.py" --hm2 --check
   fi
   for plugin_root in ${codex_roots[@]+"${codex_roots[@]}"}; do
     "${codex_python[@]}" "${codex_validator}" "${plugin_root}"

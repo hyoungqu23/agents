@@ -1,0 +1,7 @@
+interface:
+  display_name: principle-prove-it-works
+  short_description: Apply after completing a task, before declaring done. Verify
+    against the real artifact (run the feature, read the actual value, inspect the
+    diff), not a proxy, self-report, or 'it compiles.'
+policy:
+  allow_implicit_invocation: false

@@ -229,7 +229,16 @@ def prepare(repo, plugin, source, date):
     note = (f"Sync with `{new['repository'].removeprefix('https://github.com/')}` at "
             f"`{new['commit'][:7]}` (upstream version {new.get('version', 'unknown')}).")
     release(repo, plugin, name, version, with_release(notes, version, date, note))
-    return body(old, new, report, version, *skill_decisions(plugin, new, report))
+    text = body(old, new, report, version, *skill_decisions(plugin, new, report))
+    if name == 'hstack':
+        from hstack_codex_preview import publish
+        # Keep the review PR available when an import needs a manual decision.
+        if report['conflicts'] or import_upstream.check(plugin):
+            text += ('\n\nCodex 배포본 갱신 보류. 원문 충돌과 검사 오류를 해결한 뒤 '
+                     '`python3 scripts/hstack_codex_preview.py --hm2`를 실행하세요.\n')
+        else:
+            publish(repo)
+    return text
 
 
 def write_pr_body(path, report, lock, *, run_url=None):

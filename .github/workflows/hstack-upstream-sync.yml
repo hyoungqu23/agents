@@ -135,6 +135,9 @@ jobs:
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           [[ "$changed" == true ]] || echo "No imported or unclassified path changed since the lock's commit; no pull request."
 
+      - name: Prepare Codex package checks
+        if: steps.changed.outputs.changed == 'true'
+        run: python3 -m pip install PyYAML==6.0.2
       - name: Sync and release
         if: steps.changed.outputs.changed == 'true'
         env:
@@ -143,7 +146,7 @@ jobs:
           git switch -q -C "$HEAD_BRANCH"
           python3 scripts/sync_upstream_pr.py --plugin "$PLUGIN" --source "$SOURCE" \
             --date "$(TZ=Asia/Seoul date +%F)" --report-file "$RUNNER_TEMP/full-report.md"
-          git add -A -- "$PLUGIN" .claude-plugin/marketplace.json
+          git add -A -- "$PLUGIN" .claude-plugin/marketplace.json codex/hstack .agents/plugins/marketplace.json
           git -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               commit -q -m "hstack: 원문 ${{ steps.upstream.outputs.latest }} 반영"
@@ -151,9 +154,6 @@ jobs:
       # validate.sh and load-check.sh need the Codex validator and the Claude
       # CLI, so they stay in validate.yml. Record these checks against the
       # imported files before anyone approves that run.
-      - name: Prepare Codex package checks
-        if: steps.changed.outputs.changed == 'true'
-        run: python3 -m pip install PyYAML==6.0.2
       - name: Run the light checks and record them in the body
         if: steps.changed.outputs.changed == 'true'
         env:
@@ -183,8 +183,8 @@ jobs:
           }
           record '잠금 파일과 원문·폴더 대조 (`import_upstream.py check --source`)' \
             python3 scripts/import_upstream.py check --plugin "$PLUGIN" --source "$SOURCE"
-          record 'Codex 임시 패키지 및 두 호스트의 버전 대조' \
-            python3 scripts/hstack_codex_preview.py "$RUNNER_TEMP/hstack-codex"
+          record 'hm2 Codex 배포본과 두 호스트의 버전 대조' \
+            python3 scripts/hstack_codex_preview.py --hm2 --check
           record '공통 정책 표의 인용과 원문 단계 대조' \
             python3 -m unittest scripts/tests/test_hstack_step_quotes.py
           record '잠금 파일, 원문 형식 참조, 설명, 설치 후 링크 테스트' \

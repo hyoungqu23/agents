@@ -75,6 +75,19 @@
         "authentication": "ON_INSTALL"
       },
       "category": "Productivity"
+    },
+    {
+      "name": "hstack",
+      "version": "0.7.0",
+      "source": {
+        "source": "local",
+        "path": "./codex/hstack"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
     }
   ]
 }

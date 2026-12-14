@@ -1,5 +1,11 @@
 # Test the Codex package locally
 
+The hm2 marketplace serves the generated package in `codex/hstack`. Install PyYAML 6.0.2
+and run `python3 scripts/hstack_codex_preview.py --hm2` from the repository root after
+editing the source under `plugins/hstack`. Commit the generated folder and
+`.agents/plugins/marketplace.json` with the source. Use `--hm2 --check` to check for drift.
+The following separate marketplace is for testing without changing hm2.
+
 This builds an explicit-only release candidate outside the repository. Use a disposable
 Codex home for installation and a fresh session for invocation. Only the installation
 and discovery checks are automatic. Real workers need the permissions in the shared

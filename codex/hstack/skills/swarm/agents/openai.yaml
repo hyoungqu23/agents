@@ -1,0 +1,6 @@
+interface:
+  display_name: swarm
+  short_description: Fan out N parallel workers, drain them, and return one report.
+    Use for /swarm, 'swarm this', or parallel coverage, races, gauntlets, and exploration.
+policy:
+  allow_implicit_invocation: false
