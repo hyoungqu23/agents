@@ -55,7 +55,7 @@ Use the selected host for native workers. For Orca workers, use the CLI in the s
 
 ## Verification handoff
 
-When the [shared verification policy](common.md#fill-a-missing-step) requires a fresh handoff, use the `swarm workers` role. Give an Orca worker `--worktree new-child --name <slug>-handoff --base-branch <commit>`. Give a Claude Code `Agent` call `isolation: "worktree"` and name the same commit in its brief.
+When the [shared verification policy](common.md#fill-a-missing-step) requires a fresh handoff, use the `swarm workers` role. Give an Orca worker `--worktree new-child --name <slug>-handoff --base-branch <commit>`. For native verification, prepare and reserve the exact checkout with `--verify-commit SHA` as in [native delegation](common.md#native-delegation). Give Agent that path and commit without automatic worktree isolation.
 
 ## One open question
 
@@ -68,7 +68,7 @@ For a single reviewer under the [shared review policy](common.md#one-open-questi
    ```
 
 2. Write a spec that holds only the existing evidence (the commands, their output and the paths), the expected behavior and the question. Tell the reviewer to edit nothing.
-3. Start one worker as Workers says, with `--role "arena cross-judge pool"`, `--worktree current` and the same `--index <n>`. If all eligible seats fail preflight, follow Before the first step for an unavailable review.
+3. Start one worker as Workers says, with `--role "arena cross-judge pool"`, `--worktree current --read-only` and the same `--index <n>`. If all eligible seats fail preflight, follow Before the first step for an unavailable review.
 4. When the answer changes code, re-verify each affected behavior on the path that verified it before. Put the new verdict in the entry's outcome.
 
 ## Workers
@@ -83,9 +83,11 @@ After deciding which work to delegate, check every role that the playbook will r
 python3 <hstack>/scripts/hstack_seats.py preflight --role <role> [--role <role> ...] [--reads <path> ...]
 ```
 
+Check Arena judges separately from runners, even before the first step. Use `preflight --purpose judge --role "arena cross-judge pool" --judge-index <n>` in pool order. Use the passing index and purpose at start.
+
 For an arena or interrogate panel, use preflight's exit status. Exit 0 means the shared Orca checks passed and at least two seats can start, including a seat outside the excluded vendor set. A `dropout:` line on success identifies a seat to omit from panel setup and launch. Show the dropout in the report and keep the other seats' original indices. A nonzero exit is a problem: show it and stop before starting the panel.
 
-For an explicit second opinion, use the indexed pool selection in One open question here. When no required seat can run, show the problem and stop before the first step. A playbook that starts no worker needs no preflight, and the [default review](common.md#default-no-extra-review) starts none.
+For an explicit second opinion, use the indexed pool selection in One open question here. If a required seat is unavailable, report the blocker and pause only the step requiring that seat. A playbook that starts no worker needs no preflight, and the [default review](common.md#default-no-extra-review) starts none.
 
 For a review discovered during the run, check its seats when the branch is reached. For a panel, follow the panel adapter’s [Seats](orca-panels.md#seats) step 1. If an explicit user request or repo gate cannot run, report the blocker and pause the step that requires it. A hard-to-reverse change waits for its design review before proceeding and for its pre-PR review before opening the PR. For an optional technical question with no available reviewer, record `unreviewed: <the problem>` and report the open question with the evidence.
 
@@ -109,7 +111,7 @@ python3 <hstack>/scripts/hstack_seats.py start --role <role> --worktree <selecto
 
 - Write the spec to a file first, under the run record's folder, not the repository. Make it stand alone: the goal, the scope, what the worker may edit, and the evidence that proves it is done.
 - `--instructions` replaces the kickoff line `Read <path>/worker.md before anything else.` that `poteto-mode` asks for. Do not also write that line into the spec.
-- `--worktree current` for a worker that only reads. A worker that writes gets its own: `--worktree new-child --name <short-name>`. Its spec tells it to commit there and to report the worktree path, branch and commits. Its changes are not in your checkout, so before a later step reproduces, checks, stages or commits them, bring the commits in with `git cherry-pick`, or run that step in the worker's worktree.
+- `--worktree current --read-only` for ordinary reads shared with other readers. Omit the sharing flag for any write or commit-specific check. A worker that writes gets its own: `--worktree new-child --name <short-name>`. Its spec tells it to commit there and to report the worktree path, branch and commits. Its changes are not in your checkout, so before a later step reproduces, checks, stages or commits them, bring the commits in with `git cherry-pick`, or run that step in the worker's worktree.
 - Use one `--record` file for the whole run. A new run gets a path that does not exist yet, such as `~/.local/state/hm2/hstack/runs/<date>-<HHMMSS>-<slug>.json`. `start` joins the Run an existing record names, so reuse a path only to resume that run. Add `--run <run id>` only when this session is bound to another Run.
 - The run's `base_commit` records the coordinator's HEAD when the record was created. Each existing-worktree seat's `worktree_head` records its HEAD before dispatch, using the coordinator terminal's checkout for `current` even after a shell directory change. For a new worktree, pass a full Git object ID with `--base-branch` to record its commit once Orca identifies the worktree. An unpinned or unreadable starting commit is `null`. The record keeps the resolved `worktree_root` for collision checks. Direct and recovered starts both use the receipt's workspace path to resolve the pinned object. The worker may have committed by the time either answer arrives. A `path:` seat's `worktree` names the resolved directory. When an older record contains relative `path:` selectors, resume it from the original coordinator directory.
 - An agy worker reads nothing outside its own workspace without asking. Pass every other path it must read with `--reads`. When `start` refuses those reads, start another seat of the role with `--index` or report that the step did not run.
@@ -147,7 +149,7 @@ python3 <hstack>/scripts/hstack_seats.py finish --record <record> --dispatch <di
   --accepted <count> --rejected <count> --reason "<which findings or contributions were used or dropped, and why>"
 ```
 
-Add `--usage '{"input_tokens":1800,"output_tokens":320,"cost_usd":0.03}'` with the figures the CLI or transcript reports for that Dispatch. Omit unreported metrics. If none are available, omit `--usage` and the record stores `null`. A dropout with no contributions gets counts of zero and the cause in `--reason`.
+Add `--usage '{"input_tokens":1800,"output_tokens":320,"cost_usd":0.03}'` with the figures the CLI or transcript reports for that Dispatch. Omit unreported metrics. If none are available, omit `--usage` and the record stores `null`. For a settled worker without a result, pass `--dropout --accepted 0 --rejected 0` and the cause in `--reason`. A completed review with no findings uses the same counts without `--dropout`.
 
 A start that failed before Orca gave it a Dispatch has no Dispatch id. Name it with `--request <request id>` instead of `--dispatch`, taking the id from its `HSTACK_START` line or the record. A seat that `start` refused has no entry in the record, so name it only in the report.
 
@@ -193,7 +195,7 @@ Follow the skill with these changes. They replace the Claude Code adapter's sect
 
 - Detect. Claude seats take full model ids that this Claude Code can run, such as `claude-opus-5-5` and `claude-fable-5-2`. agy seats take the ids `agy models` lists, and only `gemini-*` ids without `orchestrator`. Leave Codex seats without a model unless the user names one. The aliases `inherit-parent` and `auto` are not seats: do not offer or write them.
 - Load. Read `~/.config/hstack/seats.md` if it exists. There are no old defaults to replace and no `# defaults` line. Report unknown roles and keep the file intact until the user resolves them.
-- Defaults. Use `seats --defaults` for this host only on missing roles. Preserve every explicit line. A panel requires at least two seats. Check reviewer eligibility at execution time.
+- Defaults. Use `seats --defaults` for this host only on missing roles. Preserve every explicit line, including defaults written by older setup versions. To follow each host’s default for a role, the user can remove just that role’s line. A panel requires at least two seats. Check reviewer eligibility at execution time.
 - Budget. Move the effort of each `claude` and `codex` seat that names one, and the effort suffix of each `agy` id to an id `agy models` lists. Families are CLIs.
 - Validate. Write the file, then run `python3 <hstack>/scripts/hstack_seats.py validate`. Fix every line it reports and run it again until it passes.
 - Write. Save only changes the user confirms. Preserve untouched lines and comments. Changing host does not rewrite seats.md. Leave unspecified roles absent.

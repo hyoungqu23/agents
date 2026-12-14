@@ -9,11 +9,11 @@ def git(*args):
     return subprocess.check_output(['git', *args], text=True).strip()
 
 
-def check_notes(version, notes):
+def check_notes(version, notes, *, allow_unreleased=False):
     sections = re.split(r'^##[ \t]+(.+?)[ \t]*$', notes, flags=re.M)
     latest = None
     for title, body in zip(sections[1::2], sections[2::2]):
-        if title.strip().lower() in ('unreleased', '[unreleased]') and body.strip():
+        if not allow_unreleased and title.strip().lower() in ('unreleased', '[unreleased]') and body.strip():
             return 'move remaining Unreleased entries into the new release'
         release = re.match(r'^\[?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\]?(?=\s|$)', title)
         if release and latest is None:

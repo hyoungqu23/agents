@@ -1039,9 +1039,10 @@ class SyncPullRequestTests(ImportFixture):
         import_upstream.write_lock(self.plugin, lock)
         self.write(self.plugin / 'README.md',
                    'Use $demo:fix here.\nInvoke \x60$fix\x60\n$build:fix\n'
-                   'echo "$fix"\n\x60\x60\x60sh\n$fix\n\x60\x60\x60\n')
+                   'echo "$fix"\n\x60\x60\x60sh\n$fix\n\x60\x60\x60\n'
+                   '- $fix\n  * `$fix`\n1. $fix\n+ $build:fix\n- echo "$fix"\n')
         problems = self.problems()
-        self.assertEqual([p.split(':')[1] for p in problems], ['1', '2'])
+        self.assertEqual([p.split(':')[1] for p in problems], ['1', '2', '8', '9', '10'])
 
     def test_skill_links_and_command_namespaces(self):
         self.write(self.pack / 'skills/fix/SKILL.md', '# Fix\n')

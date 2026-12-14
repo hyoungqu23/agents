@@ -24,3 +24,10 @@ and the installed directory contains the skills, adapters and scripts. In a fres
 session using the same temporary Codex home, inspect the discovered skills and
 select `hstack:hstack` explicitly. Verify the selected playbook separately from
 installation. Never register this preview in the production marketplace.
+
+## Installation evidence for #150
+
+The previous CLI trials used Claude Code's `--plugin-dir` and a Codex cache path.
+Before closing #150, install through both temporary marketplaces. In fresh sessions,
+invoke the installed hstack entry and why by name without supplying a file path.
+Record the selected package, version, host, invocation and outcome for all four calls.
