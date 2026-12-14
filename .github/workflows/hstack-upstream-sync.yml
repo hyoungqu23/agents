@@ -151,6 +151,9 @@ jobs:
       # validate.sh and load-check.sh need the Codex validator and the Claude
       # CLI, so they stay in validate.yml. Record these checks against the
       # imported files before anyone approves that run.
+      - name: Prepare Codex package checks
+        if: steps.changed.outputs.changed == 'true'
+        run: python3 -m pip install PyYAML==6.0.2
       - name: Run the light checks and record them in the body
         if: steps.changed.outputs.changed == 'true'
         env:
@@ -180,7 +183,9 @@ jobs:
           }
           record '잠금 파일과 원문·폴더 대조 (`import_upstream.py check --source`)' \
             python3 scripts/import_upstream.py check --plugin "$PLUGIN" --source "$SOURCE"
-          record 'Orca 어댑터 표의 인용과 원문 단계 대조' \
+          record 'Codex 임시 패키지 및 두 호스트의 버전 대조' \
+            python3 scripts/hstack_codex_preview.py "$RUNNER_TEMP/hstack-codex"
+          record '공통 정책 표의 인용과 원문 단계 대조' \
             python3 -m unittest scripts/tests/test_hstack_step_quotes.py
           record '잠금 파일, 원문 형식 참조, 설명, 설치 후 링크 테스트' \
             python3 -m unittest scripts/tests/test_upstream_import.py \

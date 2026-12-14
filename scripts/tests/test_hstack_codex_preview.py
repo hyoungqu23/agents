@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 import sys
 import tempfile
@@ -11,6 +12,45 @@ import hstack_codex_preview as preview
 
 
 class CodexPreviewTests(unittest.TestCase):
+    def test_new_skill_without_an_adapter_needs_a_decision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            plugin = Path(temp)
+            docs = plugin / 'docs/harness'
+            docs.mkdir(parents=True)
+            for name in ('common', 'claude', 'codex'):
+                (docs / f'{name}.md').write_text('# Adapter\n')
+            skill = plugin / 'skills/new/SKILL.md'
+            skill.parent.mkdir(parents=True)
+            skill.write_text('# New skill\n')
+            check = preview.import_upstream.host_entry_problems
+            self.assertTrue(check(plugin, {}, 'claude'))
+            lock = {'host_neutral_skills': ['new']}
+            self.assertFalse(check(plugin, lock, 'claude'))
+            self.assertTrue(check(plugin, lock, 'codex'))
+            skill.write_text('[Common](../../docs/harness/common.md) [Codex](../../docs/harness/codex.md)')
+            self.assertFalse(check(plugin, lock, 'codex'))
+
+    def test_staged_release_regenerates_both_versions_and_rejects_drift(self):
+        import sync_upstream_pr as sync
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'plugins/hstack'
+            shutil.copytree(preview.SOURCE, source)
+            market = root / '.claude-plugin/marketplace.json'
+            market.parent.mkdir()
+            shutil.copyfile(preview.SOURCE.parents[1] / '.claude-plugin/marketplace.json', market)
+            name, version, notes = sync.planned_release(root, source)
+            sync.release(root, source, name, version, sync.with_release(notes, version, '2026-12-14', 'Sync'))
+            candidate = root / 'candidate'
+            preview.build(candidate, source)
+            generated = candidate / 'plugins/hstack/.codex-plugin/plugin.json'
+            self.assertEqual(json.loads(generated.read_text())['version'], version)
+            catalog = json.loads((candidate / '.agents/plugins/marketplace.json').read_text())
+            self.assertEqual(catalog['plugins'][0]['version'], version)
+            shutil.copyfile(preview.SOURCE.parents[1] / '.claude-plugin/marketplace.json', market)
+            with self.assertRaisesRegex(ValueError, 'marketplace version'):
+                preview.build(root / 'drift', source)
+
     def test_deterministic_self_contained_explicit_skills(self):
         with tempfile.TemporaryDirectory() as temp:
             first, second = Path(temp) / 'a', Path(temp) / 'b'
@@ -39,5 +79,7 @@ class CodexPreviewTests(unittest.TestCase):
             manifest = json.loads((root / '.codex-plugin/plugin.json').read_text())
             original = json.loads((preview.SOURCE / '.claude-plugin/plugin.json').read_text())
             self.assertEqual(manifest['version'], original['version'])
+            catalog = json.loads((first / '.agents/plugins/marketplace.json').read_text())
+            self.assertEqual(catalog['plugins'][0]['version'], original['version'])
             skills[0].write_text('manually edited')
             self.assertNotEqual(preview.snapshot(first), preview.snapshot(second))
