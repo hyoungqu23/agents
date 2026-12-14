@@ -95,7 +95,8 @@ elif args[:2] == ['orchestration', 'worker-start']:
     if mode == 'null':
         print('null')
         sys.exit(1)
-    answer = {'dispatchId': 'ctx_1', 'taskId': 'task_1',
+    task = args[args.index('--task') + 1] if '--task' in args else 'task_1'
+    answer = {'dispatchId': 'ctx_1', 'taskId': task,
               'runId': args[args.index('--run') + 1] if '--run' in args else 'run_1',
               'state': 'ready', 'terminal': 'term_1'}
     if os.environ.get('FAKE_WORKSPACE'):
@@ -449,6 +450,21 @@ class StartTests(Fixture):
                                  (2, 'HSTACK_START status=refused exit=2 request=none\n'))
         self.assertFalse(self.record.exists())
         self.assertEqual(self.starts(), [])
+
+    def test_arena_fallback_preserves_the_original_unit(self):
+        os.environ['FAKE_START'] = 'failed'
+        self.assertEqual(self.start('--unit', 'candidate-c', index='2'), 1)
+        failed, = json.loads(self.record.read_text())['seats']
+        os.environ['FAKE_START'] = 'ready'
+        retry = ['--fallback', '--task', failed['task_id'], '--retry-of', failed['dispatch_id']]
+        self.assertEqual(self.start(*retry, index='2', spec=False), 2)
+        self.assertEqual(self.start(*retry, '--unit', 'other', index='2', spec=False), 2)
+        self.assertEqual(self.start(*retry, '--unit', 'candidate-c', index='2', spec=False), 0)
+        original, fallback = json.loads(self.record.read_text())['seats']
+        for field in ('work_unit_id', 'worktree_root', 'task_id', 'index'):
+            self.assertEqual(original[field], fallback[field])
+        self.assertNotEqual(original['attempt_id'], fallback['attempt_id'])
+        self.assertEqual(len(self.starts()), 2)
 
     def test_panel_paths_belong_to_role_and_index_across_retry_and_fallback(self):
         shared = self.home / 'candidate-c'

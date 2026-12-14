@@ -34,10 +34,10 @@ python3 <hstack>/scripts/hstack_seats.py seats
 `agy fallback` is hstack's own role: the agy seat to use when an agy seat stopped on its usage limit. It starts as another attempt at the same Task, in the same run record:
 
 ```sh
-python3 <hstack>/scripts/hstack_seats.py start --role <role> --worktree <selector> --fallback --task <task> --retry-of <failed dispatch> --record <record>
+python3 <hstack>/scripts/hstack_seats.py start --role <role> --worktree <selector> --fallback --task <task> --retry-of <failed dispatch> --record <record> --unit <original-unit>
 ```
 
-Add `--index` when the role has more than one agy seat.
+Reuse the original `--unit` and seat index, including on Arena retries. Omit `--unit` only for a legacy attempt that had none. Add `--index` when the role has more than one agy seat.
 
 ## Models
 
