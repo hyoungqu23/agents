@@ -34,10 +34,10 @@ python3 <hstack>/scripts/hstack_seats.py seats
 `agy fallback` is hstack's own role: the agy seat to use when an agy seat stopped on its usage limit. It starts as another attempt at the same Task, in the same run record:
 
 ```sh
-python3 <hstack>/scripts/hstack_seats.py start --role <role> --worktree <selector> --fallback --task <task> --retry-of <failed dispatch> --record <record>
+python3 <hstack>/scripts/hstack_seats.py start --role <role> --worktree <selector> --fallback --task <task> --retry-of <failed dispatch> --record <record> --unit <original-unit>
 ```
 
-Add `--index` when the role has more than one agy seat.
+Reuse the original `--unit` and seat index, including on Arena retries. Omit `--unit` only for a legacy attempt that had none. Add `--index` when the role has more than one agy seat.
 
 ## Models
 
@@ -68,7 +68,7 @@ For a single reviewer under the [shared review policy](common.md#one-open-questi
    ```
 
 2. Write a spec that holds only the existing evidence (the commands, their output and the paths), the expected behavior and the question. Tell the reviewer to edit nothing.
-3. Start one worker as Workers says, with `--role "arena cross-judge pool"`, `--worktree current` and the same `--index <n>`. If all eligible seats fail preflight, follow Before the first step for an unavailable review.
+3. Start one worker as Workers says, with `--role "arena cross-judge pool"`, `--worktree current --read-only` and the same `--index <n>`. If all eligible seats fail preflight, follow Before the first step for an unavailable review.
 4. When the answer changes code, re-verify each affected behavior on the path that verified it before. Put the new verdict in the entry's outcome.
 
 ## Workers
@@ -93,17 +93,25 @@ For a review discovered during the run, check its seats when the branch is reach
 
 ### Starting
 
+Use the [execution record](common.md#execution-record) for all hosts. Keep one stable
+`--unit` across host or seat changes. For concurrent attempts on separate panel seats,
+use distinct unit IDs and a shared `--subject`. Pass the reviewed content digest via
+`--revision` on a review or judge start. Supply `--actual-vendor` and that digest when
+finishing it. To check coverage after integration use `review-status` with the final
+subject, purpose, digest and complete list of author flags. A matching attempt is
+evidence of execution. Read its decision and recheck panel quorum before accepting it.
+
 Start every worker with `hstack_seats.py start`. Never call `orca orchestration worker-start` yourself, because only `start` checks the seat and records the request first.
 
 ```sh
 python3 <hstack>/scripts/hstack_seats.py start --role <role> --worktree <selector> \
   --spec-file <spec> --instructions <hstack>/skills/poteto-mode/worker.md \
-  --task-title <title> --record <record>
+  --task-title <title> --record <record> --unit <stable-unit>
 ```
 
 - Write the spec to a file first, under the run record's folder, not the repository. Make it stand alone: the goal, the scope, what the worker may edit, and the evidence that proves it is done.
 - `--instructions` replaces the kickoff line `Read <path>/worker.md before anything else.` that `poteto-mode` asks for. Do not also write that line into the spec.
-- `--worktree current` for a worker that only reads. A worker that writes gets its own: `--worktree new-child --name <short-name>`. Its spec tells it to commit there and to report the worktree path, branch and commits. Its changes are not in your checkout, so before a later step reproduces, checks, stages or commits them, bring the commits in with `git cherry-pick`, or run that step in the worker's worktree.
+- `--worktree current --read-only` for ordinary reads shared with other readers. Omit the sharing flag for any write or commit-specific check. A worker that writes gets its own: `--worktree new-child --name <short-name>`. Its spec tells it to commit there and to report the worktree path, branch and commits. Its changes are not in your checkout, so before a later step reproduces, checks, stages or commits them, bring the commits in with `git cherry-pick`, or run that step in the worker's worktree.
 - Use one `--record` file for the whole run. A new run gets a path that does not exist yet, such as `~/.local/state/hm2/hstack/runs/<date>-<HHMMSS>-<slug>.json`. `start` joins the Run an existing record names, so reuse a path only to resume that run. Add `--run <run id>` only when this session is bound to another Run.
 - The run's `base_commit` records the coordinator's HEAD when the record was created. Each existing-worktree seat's `worktree_head` records its HEAD before dispatch, using the coordinator terminal's checkout for `current` even after a shell directory change. For a new worktree, pass a full Git object ID with `--base-branch` to record its commit once Orca identifies the worktree. An unpinned or unreadable starting commit is `null`. The record keeps the resolved `worktree_root` for collision checks. Direct and recovered starts both use the receipt's workspace path to resolve the pinned object. The worker may have committed by the time either answer arrives. A `path:` seat's `worktree` names the resolved directory. When an older record contains relative `path:` selectors, resume it from the original coordinator directory.
 - An agy worker reads nothing outside its own workspace without asking. Pass every other path it must read with `--reads`. When `start` refuses those reads, start another seat of the role with `--index` or report that the step did not run.
@@ -141,7 +149,7 @@ python3 <hstack>/scripts/hstack_seats.py finish --record <record> --dispatch <di
   --accepted <count> --rejected <count> --reason "<which findings or contributions were used or dropped, and why>"
 ```
 
-Add `--usage '{"input_tokens":1800,"output_tokens":320,"cost_usd":0.03}'` with the figures the CLI or transcript reports for that Dispatch. Omit unreported metrics. If none are available, omit `--usage` and the record stores `null`. A dropout with no contributions gets counts of zero and the cause in `--reason`.
+Add `--usage '{"input_tokens":1800,"output_tokens":320,"cost_usd":0.03}'` with the figures the CLI or transcript reports for that Dispatch. Omit unreported metrics. If none are available, omit `--usage` and the record stores `null`. For a settled worker without a result, pass `--dropout --accepted 0 --rejected 0` and the cause in `--reason`. A completed review with no findings uses the same counts without `--dropout`.
 
 A start that failed before Orca gave it a Dispatch has no Dispatch id. Name it with `--request <request id>` instead of `--dispatch`, taking the id from its `HSTACK_START` line or the record. A seat that `start` refused has no entry in the record, so name it only in the report.
 
@@ -154,6 +162,10 @@ When verification or the arena pick is still pending, omit both counts and say w
 After the final report, when all workers have settled and every decision has been recorded, run `hstack_seats.py close-run --record <record>`. Keep the record open between batches, during review, or while waiting for a user decision.
 
 ### Resuming
+
+Resolve native attempts through the originating host as the shared policy describes.
+The Orca request lookup below applies only to Orca attempts. Keep each provider's IDs
+with its original attempt even when switching hosts.
 
 The run record holds each start's request id, Task id, Dispatch id and status. A start reads `starting` while it waits for Orca's answer. One still `starting` after its `start` process ended, or after the `deadline` it records, stopped before it could write the answer, so it counts as `unknown`.
 
