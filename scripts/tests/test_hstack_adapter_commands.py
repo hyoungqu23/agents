@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 ADAPTER = Path(__file__).resolve().parents[2] / 'plugins/hstack/docs/harness/orca.md'
+CLAUDE_ADAPTER = ADAPTER.with_name('claude.md')
 PANEL_ADAPTER = ADAPTER.with_name('orca-panels.md')
 PANEL = ADAPTER.parents[2] / 'scripts/hstack_panel.py'
 PLACEHOLDER = re.compile(r'<[^<>\n]*>')
@@ -257,7 +258,7 @@ class PanelCommandTests(unittest.TestCase):
     def test_adapter_commands(self):
         self.assertIn('(orca-panels.md)', ADAPTER.read_text())
         self.assertNotIn('hstack_panel.py snapshot', ADAPTER.read_text())
-        blocks = [command for path in (ADAPTER, PANEL_ADAPTER)
+        blocks = [command for path in (CLAUDE_ADAPTER, ADAPTER, PANEL_ADAPTER)
                   for _, command in shell_blocks(path.read_text())]
         links = [block for block in blocks if 'ln -s' in block]
         self.assertEqual(len(links), 1)

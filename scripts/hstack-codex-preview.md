@@ -1,9 +1,9 @@
 # Test the Codex package locally
 
-This builds a disposable marketplace outside the repository. It exposes skills for
-explicit selection and routes them to a preview adapter. The adapter stops after
-identifying the playbook. Worker execution and production registration are separate
-milestones. Use Python 3 with PyYAML and the validator pinned by validate.yml.
+This builds an explicit-only release candidate outside the repository. Use a disposable
+Codex home for installation and a fresh session for invocation. Only the installation
+and discovery checks are automatic. Real workers need the permissions in the shared
+policy. Use Python with PyYAML and the validator pinned in validate.yml.
 
 ```sh
 preview_dir="$(mktemp -d)"

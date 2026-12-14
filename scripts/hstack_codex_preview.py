@@ -34,10 +34,13 @@ def adapt_skill(path, lock):
         del lines[anchor]
     lines = [line for line in lines if line.strip() != lock['inject']['line']]
     if name == 'hstack':
-        lines = ['# hstack', '', 'Open [poteto-mode](../poteto-mode/SKILL.md) to select the playbook.']
+        lines = ['# hstack', '', 'Ignore a duplicate first line containing only `$hstack:hstack`. '
+                 'Ask for the goal if the brief is empty. Follow [poteto-mode](../poteto-mode/SKILL.md) '
+                 'with the shared execution policy and the Codex adapter.']
         description = 'Select a playbook for an explicit hstack request in Codex.'
         header = f'name: hstack\ndescription: {description}'
-    pointer = 'Read the [Codex adapter](../../docs/harness/codex.md) first.'
+    pointer = ('Read the [shared policy](../../docs/harness/common.md), '
+               'then the [Codex adapter](../../docs/harness/codex.md).')
     path.write_text(f'---\n{header}\n---\n\n{pointer}\n\n' + '\n'.join(lines).strip() + '\n',
                     encoding='utf-8')
     agent = path.parent / 'agents/openai.yaml'
@@ -69,33 +72,21 @@ def build(root, source=SOURCE):
         if import_upstream.SKILL_FILE.fullmatch(path):
             adapt_skill(target, lock)
     (plugin / 'README.md').write_text(
-        '# Hstack for Codex (installation preview)\n\n'
-        'Select the hstack skill explicitly to inspect playbook routing. '
-        'See the [preview limits](docs/harness/codex.md).\n', encoding='utf-8')
-    adapter = plugin / 'docs/harness/codex.md'
-    if adapter.exists():
-        raise ValueError(f'{adapter}: an adapter is already present in the source')
-    policy = ('Read the [shared policy](common.md) before selecting a playbook.'
-              if (adapter.parent / 'common.md').is_file() else
-              'The shared execution policy is pending integration.')
-    adapter.write_text(f"""# Codex installation preview
-
-{policy}
-
-This preview verifies packaging and skill discovery only. Identify the requested skill
-and report its path and the applicable playbook. Stop before executing its instructions,
-launching workers, invoking panels, editing files or writing settings. Treat Cursor
-and Claude Code tool names in the source as documentation.
-""", encoding='utf-8')
+        '# Hstack for Codex (local candidate)\n\n'
+        'Select `$hstack:hstack` explicitly, then paste the brief. '
+        'See [Codex in hstack](docs/harness/codex.md).\n', encoding='utf-8')
+    for required in ('common.md', 'codex.md'):
+        if not (plugin / 'docs/harness' / required).is_file():
+            raise ValueError(f'missing adapter dependency: {required}')
     version = manifest['version']
-    description = 'Preview hstack skill discovery and playbook selection in Codex.'
+    description = 'Run hstack workflows and verify changes in Codex.'
     write_json(plugin / '.codex-plugin/plugin.json', {
         'name': 'hstack', 'version': version, 'description': description,
         'author': manifest['author'], 'license': manifest['license'], 'skills': './skills/',
         'interface': {'displayName': 'Hstack Preview', 'shortDescription': description,
                       'longDescription': description, 'developerName': manifest['author']['name'],
-                      'category': 'Productivity', 'capabilities': ['Read'],
-                      'defaultPrompt': 'Use $hstack to identify the applicable playbook.'}})
+                      'category': 'Productivity', 'capabilities': ['Read', 'Write', 'Interactive'],
+                      'defaultPrompt': 'Use $hstack:hstack to complete and verify this task.'}})
     write_json(root / '.agents/plugins/marketplace.json', {
         'name': MARKET, 'interface': {'displayName': 'HM2 Hstack Preview'},
         'plugins': [{'name': 'hstack', 'source': {'source': 'local', 'path': './plugins/hstack'},

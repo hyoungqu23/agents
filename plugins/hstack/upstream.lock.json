@@ -23,7 +23,7 @@
   },
   "inject": {
     "anchor": "(../../docs/harness/claude-code.md)",
-    "line": "Then read [the Orca adapter](../../docs/harness/orca.md) once per session before you follow this skill. It overrides the Claude Code adapter where the two disagree."
+    "line": "Read the [shared policy](../../docs/harness/common.md), then [Claude Code in hstack](../../docs/harness/claude.md). They override the playbook’s execution rules."
   },
   "external_skills": [
     "create-skill"
@@ -170,21 +170,21 @@
       "status": "injected",
       "upstream_blob": "338d2fc8af352cbbfb00433df5d177c7871db04a",
       "path": "skills/architect/SKILL.md",
-      "applied_blob": "a8223197f91d267277a281743cc8c4201830141f"
+      "applied_blob": "ba2a69439cf34b22583656ee250770b9d7fe9d5a"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/arena/SKILL.md",
       "status": "injected",
       "upstream_blob": "17d19f7e529601b9b8bef6e53f0cda3dd01c7c33",
       "path": "skills/arena/SKILL.md",
-      "applied_blob": "fd6f97ca6b6bc4f3f40d8576276a056195cdb99a"
+      "applied_blob": "e1ac044836fa3482642d0bcaa58b923be95d61ad"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/automate-me/SKILL.md",
       "status": "injected",
       "upstream_blob": "6ec2bc9e0fb50759b18a3827709aa462b9e5b37c",
       "path": "skills/automate-me/SKILL.md",
-      "applied_blob": "97a8f235b236c6b6184c5651be07b578ce07fb22"
+      "applied_blob": "904901048564c38c6d0d4725eca82bb473c9f7e2"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/benchmark-checklist/SKILL.md",
@@ -221,7 +221,7 @@
       "status": "injected",
       "upstream_blob": "553e53efb3fdbe813e9b39c8c5fe29a3a681b69a",
       "path": "skills/create-verification-skill/SKILL.md",
-      "applied_blob": "dc46c6d8cb9f98ba15b13825899f35001d67e6d1"
+      "applied_blob": "76ea9b89d88adcfe70f690cf474056653d85deac"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/create-verification-skill/references/feature-map-example/README.md",
@@ -246,14 +246,14 @@
       "status": "injected",
       "upstream_blob": "a18126c630cfcf2be94a0002bcfb16532d103e91",
       "path": "skills/figure-it-out/SKILL.md",
-      "applied_blob": "5379dfeb3f1681226e5abdb03321d209a65127d9"
+      "applied_blob": "593f383a0e99177ed9eb3e277ae482deb2c57704"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/how/SKILL.md",
       "status": "injected",
       "upstream_blob": "d7458ef5d6ad940dba66c3a63900d9f88cca9696",
       "path": "skills/how/SKILL.md",
-      "applied_blob": "0367c21f5311f7057bc291134f6c8879acd40005"
+      "applied_blob": "3ff0983d6fb882653f3658be1057ec86d6826727"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/in-your-own-words/SKILL.md",
@@ -266,7 +266,7 @@
       "status": "injected",
       "upstream_blob": "3e70013b0a2374561b5f51c1d175a8f0bace7a04",
       "path": "skills/interrogate/SKILL.md",
-      "applied_blob": "84d79f6591676030c5adf438a05ce3ed6b9f2bb4"
+      "applied_blob": "80c07ea7a971371ebe8b83ae11b52e8bd3b6bcef"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/ketchup-video/SKILL.md",
@@ -290,7 +290,7 @@
       "status": "injected",
       "upstream_blob": "efc2ffcf9000e14e4d1d5f92477e95fe72b499e5",
       "path": "skills/maintain-verification-skill/SKILL.md",
-      "applied_blob": "ac637e12e81e977a5a18e33ebfcc82a3dd61633c"
+      "applied_blob": "30922986558ceda4b1c4d8bf3f9dd8b3d5ea832a"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/make-bot-ui/SKILL.md",
@@ -302,21 +302,21 @@
       "status": "injected",
       "upstream_blob": "25196e15a14ae3c83264eeec5bdb153b7a89829b",
       "path": "skills/no-comments/SKILL.md",
-      "applied_blob": "f969f35115f65df49813100e8bfd04e12a813ec3"
+      "applied_blob": "65e58e2e98e3cd2b746a32bfb40a09932cbb5c04"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/no-prose/SKILL.md",
       "status": "injected",
       "upstream_blob": "15af317b4fc2cd368b536dd6793dcb815396505f",
       "path": "skills/no-prose/SKILL.md",
-      "applied_blob": "b0f21fe3dbf9536d37c6602818ad474acf4e137c"
+      "applied_blob": "5e4f6fa0ee595a7d359ece071096e1058c9f3ccf"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/poteto-help/SKILL.md",
       "status": "injected",
       "upstream_blob": "e6bd086a25f95518f721d5d90f760414f73df773",
       "path": "skills/poteto-help/SKILL.md",
-      "applied_blob": "00bd70333856a5f75f78ef8f90c494e8fc2287b0"
+      "applied_blob": "a6a431189f4ed4772995d237e79a8265094dfb93"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/poteto-help/references/prompting.md",
@@ -335,7 +335,7 @@
       "status": "injected",
       "upstream_blob": "94e889568a91ef0c1bef9ea36c4b1e8fc0250b14",
       "path": "skills/poteto-mode/SKILL.md",
-      "applied_blob": "8086220ea3e24bd9893c7c7b7996f0e017a70807"
+      "applied_blob": "452dbc20bf9b6e37929aad3da81b2909a7dd9f85"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/poteto-mode/playbooks/authoring-a-skill.md",
@@ -722,21 +722,21 @@
       "status": "injected",
       "upstream_blob": "0a04cf83e8499d583296c50a51bc838f69461e37",
       "path": "skills/principle-type-system-discipline/SKILL.md",
-      "applied_blob": "d354910c037f7b784c07cd2dc19f0677821dbd1a"
+      "applied_blob": "b07eb29cff242be9deb9da56f6d007be95673467"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/recall/SKILL.md",
       "status": "injected",
       "upstream_blob": "960a04784fc4c433391f3b9490129bec2847dd77",
       "path": "skills/recall/SKILL.md",
-      "applied_blob": "b156ba46414f44c458cc7cfa083981c948c45efe"
+      "applied_blob": "d032faa6f2c7e1588abf1b90077556ad8c3dc09d"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/reflect/SKILL.md",
       "status": "injected",
       "upstream_blob": "a2f1b1ace7f32928a99321829cc1d2e5ebde0f01",
       "path": "skills/reflect/SKILL.md",
-      "applied_blob": "692d8dcb1fbebdae8a3be56020e62afbdc958f61"
+      "applied_blob": "df5b821d348c9fad2702ba804aae3e2f62978b08"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/reframe/SKILL.md",
@@ -749,7 +749,7 @@
       "status": "injected",
       "upstream_blob": "bace8014f1c1a4e21d97408337095a27bf96255a",
       "path": "skills/setup-pstack/SKILL.md",
-      "applied_blob": "aac675ff5988afefefe2dd4c00fecd0101364684"
+      "applied_blob": "ef7094a13ce8c470d343a7163f39b382d55c74ad"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/sharpen/SKILL.md",
@@ -762,7 +762,7 @@
       "status": "injected",
       "upstream_blob": "387fe5719094db373532fc2328c4e64f7900d7e1",
       "path": "skills/show-me-your-work/SKILL.md",
-      "applied_blob": "f94dfa5eef249853f6c2b56b09279f408b7629aa"
+      "applied_blob": "953592fc5130caec4d950711c80ce4fd867abc54"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/show-me-your-work/references/decision-log-template.tsv",
@@ -3272,7 +3272,7 @@
       "status": "injected",
       "upstream_blob": "0848ef87411d1d1f528e3e7ba8af4c86e1861479",
       "path": "skills/swarm/SKILL.md",
-      "applied_blob": "599416d1175d3b92591061a4c6a47e83b92cec11"
+      "applied_blob": "fdcd920f4fe369fd46c5e0a9684999cc4104e09b"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/tdd/SKILL.md",
@@ -3285,14 +3285,14 @@
       "status": "injected",
       "upstream_blob": "a7846077d5116f0149b4e6516b473f8b37e95c5e",
       "path": "skills/teach/SKILL.md",
-      "applied_blob": "0caff78557889bef1955b63b5b2d4d990d179af1"
+      "applied_blob": "ed8cca64e161bed881cb4aac9e55579126644739"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/technical-writing/SKILL.md",
       "status": "injected",
       "upstream_blob": "c4079df3e31204299d8ae999508c08dad06d774c",
       "path": "skills/technical-writing/SKILL.md",
-      "applied_blob": "1b67aae68f754af9a5f9a52c39967a931629efdc"
+      "applied_blob": "6cfd9dc9613d23c6b6a22e46048cd4a8a7bc081d"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/typescript-best-practices/SKILL.md",
@@ -3328,6 +3328,14 @@
     },
     {
       "path": "README.md",
+      "status": "local"
+    },
+    {
+      "path": "docs/harness/claude.md",
+      "status": "local"
+    },
+    {
+      "path": "docs/harness/codex.md",
       "status": "local"
     },
     {
