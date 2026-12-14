@@ -8,9 +8,12 @@ A panel runs one worker per seat of a role: `arena runners` for `arena`, `interr
 
 ### Seats
 
+For Interrogate, repeat the review purpose and all author flags from the Orca adapter on every preflight and start. Exclude every contributor from independent review. For Arena use a fresh judge with `--purpose judge`. Its vendor may match a candidate, but the judge must never have contributed to any candidate.
+
+
 1. Run `python3 <hstack>/scripts/hstack_seats.py preflight --role <role>` before anything else. If it exits nonzero, report the problems and stop. On exit 0, report each `dropout:` and omit its index from panel setup and launch.
 2. Start one worker per available seat, in the order `seats` prints them. Pass its original zero-based `--index <n>`, including when an earlier seat dropped out. Do not add or repeat seats. Keep at most four open: when a role has more seats, start the rest as earlier workers report and are released.
-3. A seat that `start` refuses or fails to start is a dropout, and so is a seat that drops out later as Dropouts says. Go on while two seats remain and one of them is `codex` or `agy`. Otherwise end the skill unfinished: release the workers that have finished, and stop the ones still running with `orca orchestration worker-stop --dispatch <dispatch id> --environment local`.
+3. A seat that `start` refuses or fails to start is a dropout, and so is a seat that drops out later as Dropouts says. Go on while two seats remain and the same eligibility rules still hold. Otherwise end the skill unfinished: release the workers that have finished, and stop the ones still running with `orca orchestration worker-stop --dispatch <dispatch id> --environment local`.
 
 ### Worktrees
 
@@ -91,11 +94,11 @@ Follow the skill with Panels, `arena runners` as the role and `candidate` as the
 - Phase C. Start the judge after every candidate has reported and been released, so it fits under four open workers:
 
   ```sh
-  python3 <hstack>/scripts/hstack_seats.py start --role "arena cross-judge pool" --worktree current \
+  python3 <hstack>/scripts/hstack_seats.py start --role "arena cross-judge pool" --purpose judge --index <n> --worktree current \
     --spec-file <judge spec> --task-title <title> --record <record> --reads <each candidate worktree>
   ```
 
-  `start` picks the pool's first seat that is not `claude`. When a playbook checked the judge before its first step and that seat failed, check the next one that is not `claude` with `preflight --role "arena cross-judge pool" --judge-index <n>` instead of stopping, and pass the `--index` that passed to `start`. The judge spec gives the rubric, and for each candidate its worktree path and the files it changed, so the judge reads those files there. It names candidates only by their worktree, never by seat, and tells the judge not to edit anything. When `start` refuses or the judge drops out, start the next seat of the pool that is not `claude` with `--index`. When none is left, skip the judge and say so.
+  Check judges separately from runners with `preflight --purpose judge --role "arena cross-judge pool" --judge-index <n>`, including before the first step. Try indices in pool order and pass the first passing index to `start`. The judge spec gives the rubric, and for each candidate its worktree path and the files it changed, so the judge reads those files there. It names candidates only by their worktree, never by seat, and tells the judge not to edit anything. When `start` refuses or the judge drops out, preflight the next seat before starting it with `--index`. When none is left, skip the judge and say so.
 - Phase D. Read each candidate's change with `python3 "<hstack>/scripts/hstack_panel.py" changed "<letter>" --snapshot "<snapshot>" --worktree "<worktree>" --diff` and read the rationales from the reports.
 - Phase E. From your checkout, apply the selected candidate after its successful comparison. The command verifies that the patch reproduces the candidate's tree in a scratch index before applying it. If the candidate moved a submodule, the patch differs from the verified tree, or it no longer applies to your checkout, report the error and stop. Fold grafts in by hand as the skill says.
 

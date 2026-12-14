@@ -61,8 +61,39 @@ DEFAULTS = {
     'interrogate reviewers': 'claude claude-fable-5-2 high, codex, agy gemini-4-neon-xhigh',
     'agy fallback': 'agy gemini-4-hydrogen-xhigh',
 }
-# The coordinator is a Claude Code session, so these need another vendor.
-CROSS_VENDOR = PANELS
+JUDGE_POOL = 'arena cross-judge pool'
+CROSS_REVIEWS = ('implementation', 'design')
+
+
+def defaults_for(host):
+    values = DEFAULTS.copy()
+    if host == 'codex':
+        for role in SINGLE:
+            if role != 'agy fallback':
+                values[role] = 'codex'
+    values[JUDGE_POOL] += ', claude claude-opus-5-5 high'
+    return values
+
+
+def excluded_vendors(args):
+    if args.purpose in CROSS_REVIEWS:
+        if not args.author:
+            raise ValueError('cross-review requires all contributing vendors via --author')
+        return set(args.author)
+    if args.author:
+        raise ValueError('--author requires --purpose implementation or design')
+    # Older invocations used the coordinator as the author.
+    return set() if args.purpose == 'judge' else {args.host}
+
+
+def check_review_args(args, roles):
+    if args.purpose == 'judge' and roles != {JUDGE_POOL}:
+        raise ValueError('judge requires the arena cross-judge pool')
+    if args.purpose in CROSS_REVIEWS and not roles <= {JUDGE_POOL, 'interrogate reviewers'}:
+        raise ValueError('select cross-judge pool or interrogate reviewers for a cross-review')
+    excluded_vendors(args)
+
+
 # Panel worktree names must not say which seat works there: an arena judge reads them,
 # and the run record is the one place that maps a letter to a seat.
 NAMED_ROLES = ('arena runners', 'interrogate reviewers')
@@ -140,12 +171,10 @@ def parse_role(role, value):
         problems.append(f'{role}: takes at least two seats')
     if role == 'agy fallback' and any(seat['cli'] != 'agy' for seat in seats):
         problems.append(f'{role}: takes an agy seat')
-    if role in CROSS_VENDOR and seats and all(seat['cli'] == 'claude' for seat in seats):
-        problems.append(f'{role}: needs a codex or agy seat; the coordinator is Claude')
     return seats, problems
 
 
-def read_seats(path=None, selected=None):
+def read_seats(path=None, selected=None, host='claude'):
     """Return ({role: {'seats': [...], 'source': ...}}, problems)."""
     named = path is not None
     path = Path(path) if named else seats_file()
@@ -174,10 +203,11 @@ def read_seats(path=None, selected=None):
             else:
                 lines[role] = value.strip()
     roles = {}
+    defaults = defaults_for(host)
     for role in ROLES:
         if selected is not None and role not in selected:
             continue
-        value = lines.get(role, DEFAULTS[role])
+        value = lines.get(role, defaults[role])
         seats, found = parse_role(role, value)
         problems += found
         roles[role] = {'seats': seats, 'source': 'file' if role in lines else 'default'}
@@ -232,7 +262,7 @@ def covered(path, rules):
     return False
 
 
-def preflight(seats, reads=(), *, panel_quorum=False):
+def preflight(seats, reads=(), *, panel_quorum=False, excluded=('claude',)):
     """Everything that stops these seats from starting now, as sentences."""
     problems = []
     try:
@@ -255,7 +285,9 @@ def preflight(seats, reads=(), *, panel_quorum=False):
     for seat in seats:
         cli = seat['cli']
         issues = []
-        if shutil.which(cli) is None:
+        if seat.get('contributor'):
+            issues.append(f'{cli} contributed to the reviewed change')
+        elif shutil.which(cli) is None:
             issues.append(f'{cli} is not installed on this computer')
         elif CLIS[cli] not in agents:
             issues.append(f'Orca cannot start the {CLIS[cli]} agent here; enable it in Orca settings')
@@ -277,8 +309,9 @@ def preflight(seats, reads=(), *, panel_quorum=False):
 
     for role, results in checked.items():
         available = [s['cli'] for s, issues in results if not issues]
-        proceed = (panel_quorum and role in PANEL_RUNNERS and len(available) >= 2
-                   and any(cli in ('codex', 'agy') for cli in available))
+        proceed = panel_quorum and role in PANEL_RUNNERS and len(available) >= 2
+        if proceed and not any(cli not in excluded for cli in available):
+            problems.append(f'{role}: no independent seat available')
         for seat, issues in results:
             for issue in issues:
                 message = f'{role} seat {seat["index"]}: {issue}' if role else issue
@@ -481,13 +514,15 @@ def pick_seat(roles, args):
             return f'{args.role} has {len(agy)} agy seats; give --index for the one that stopped'
         index = agy[0]
     if index is None:
-        # Arena's judge is the first seat from a vendor other than the coordinator's.
-        index = next((number for number, seat in enumerate(seats) if seat['cli'] != 'claude'), 0) \
-            if args.role == 'arena cross-judge pool' else 0
+        index = 0
+        if args.role == JUDGE_POOL:
+            excluded = excluded_vendors(args)
+            index = next((i for i, seat in enumerate(seats) if seat['cli'] not in excluded), 0)
     if not 0 <= index < len(seats):
         return f'{args.role} has {len(seats)} seats; there is no seat {index}'
-    if args.role == 'arena cross-judge pool' and seats[index]['cli'] == 'claude':
-        return 'a claude seat cannot judge for a Claude coordinator'
+    reviewing = args.role == JUDGE_POOL or args.purpose in CROSS_REVIEWS
+    if reviewing and seats[index]['cli'] in excluded_vendors(args):
+        return f'{args.role} seat {index} is ineligible for this review'
     if args.fallback:
         if seats[index]['cli'] != 'agy':
             return f'seat {index} of {args.role} is not an agy seat, so it has no fallback'
@@ -699,7 +734,7 @@ def start_checked(args, attempt):
     selected = {args.role}
     if args.fallback:
         selected.add('agy fallback')
-    roles, problems = read_seats(args.seats, selected)
+    roles, problems = read_seats(args.seats, selected, args.host)
     if args.role not in roles:
         problems.append(f'unknown role "{args.role}"')
     if problems:
@@ -724,8 +759,8 @@ def start_checked(args, attempt):
     blocking = in_the_way(data, same_seat, bound=False)
     if blocking:
         return recover(record, blocking, same_seat, attempt)
-    if seat['cli'] == 'claude' and args.role not in PANEL_RUNNERS:
-        return refuse([f'use an Agent call for the claude seat of {args.role}'])
+    if seat['cli'] == args.host and args.role not in PANELS:
+        return refuse([f'use a native {args.host} agent for {args.role}'])
     try:
         path = worktree_path(args.worktree)
         is_panel = panel_seat(args.role, args.race)
@@ -808,6 +843,10 @@ def start_worker(args, seat, index, binding, attempt, request, record, same_seat
              'fallback': args.fallback, 'race': args.race, 'worktree': args.worktree,
              'name': args.name,
              'run_id': args.run, 'status': 'starting', 'pid': os.getpid()}
+    entry['host'] = args.host
+    if args.purpose:
+        entry['purpose'] = args.purpose
+        entry['authors'] = sorted(set(args.author))
     if args.worktree in ('new-child', 'new-top-level') and args.base_branch and re.fullmatch(
             r'(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})', args.base_branch):
         entry['requested_base_oid'] = args.base_branch
@@ -1148,6 +1187,7 @@ def prune(days):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--host', choices=['claude', 'codex'], default='claude')
     parser.add_argument('--seats', type=Path, help='seats file (default ~/.config/hstack/seats.md)')
     commands = parser.add_subparsers(dest='command', required=True)
     listed = commands.add_parser('seats')
@@ -1163,9 +1203,12 @@ def main(argv=None):
     ready.add_argument('--judge-index', type=int,
                        help='the arena cross-judge pool seat to check, as start --index takes it')
     begin = commands.add_parser('start')
+    for command in (begin, ready):
+        command.add_argument('--purpose', choices=(*CROSS_REVIEWS, 'judge'))
+        command.add_argument('--author', action='append', choices=CLIS, default=[])
     begin.add_argument('--role', required=True)
     begin.add_argument('--index', type=int,
-                       help="the seat's place in the role's list; the judge pool skips claude seats")
+                       help="the seat's place in the role's list; the judge pool skips ineligible seats")
     begin.add_argument('--fallback', action='store_true', help='use the agy fallback seat')
     begin.add_argument('--race', action='store_true',
                        help="an arm of swarm's model race on an arena runners seat, not a panel seat")
@@ -1206,6 +1249,13 @@ def main(argv=None):
             print(start_line(2, None))
         raise
 
+    if args.command in ('start', 'preflight'):
+        try:
+            check_review_args(args, {args.role} if args.command == 'start' else set(args.role))
+        except ValueError as error:
+            if args.command == 'start':
+                print(start_line(2, None))
+            return refuse([str(error)])
     if args.command == 'start':
         return start(args)
     if args.command == 'prune':
@@ -1216,11 +1266,11 @@ def main(argv=None):
         return finish(args)
     if args.command == 'seats' and args.defaults:
         # setup-pstack needs them again after its first run wrote every role.
-        print(json.dumps({role: {'seats': parse_role(role, DEFAULTS[role])[0],
+        print(json.dumps({role: {'seats': parse_role(role, defaults_for(args.host)[role])[0],
                                  'source': 'default'} for role in ROLES if not args.role or role in args.role}, indent=2))
         return 0
     selected = getattr(args, 'role', None)
-    roles, problems = read_seats(args.seats, selected)
+    roles, problems = read_seats(args.seats, selected, args.host)
     if args.command == 'seats':
         for problem in problems:
             print(problem, file=sys.stderr)
@@ -1250,16 +1300,19 @@ def main(argv=None):
         if role == 'arena cross-judge pool' and role in roles:
             # One judge runs, chosen as start chooses it; the rest of the pool is not used.
             picked = pick_seat(roles, argparse.Namespace(role=role, index=args.judge_index,
-                                                         fallback=False))
+                                                         fallback=False, host=args.host,
+                                                         purpose=args.purpose, author=args.author))
             if isinstance(picked, str):
                 problems = problems + [picked]
             else:
                 seats.append(dict(picked[1], role=role, index=picked[0]))
         else:
-            seats.extend(dict(seat, role=role, index=i)
-                         for i, seat in enumerate(roles.get(role, {'seats': []})['seats']))
+            for i, seat in enumerate(roles.get(role, {'seats': []})['seats']):
+                contributor = args.purpose in CROSS_REVIEWS and seat['cli'] in args.author
+                seats.append(dict(seat, role=role, index=i, contributor=contributor))
     unknown = [role for role in requested_roles if role not in roles]
-    found = problems + [f'unknown role "{role}"' for role in unknown] + preflight(seats, args.reads, panel_quorum=True)
+    found = problems + [f'unknown role "{role}"' for role in unknown]
+    found += preflight(seats, args.reads, panel_quorum=True, excluded=excluded_vendors(args))
     for problem in found:
         print(problem, file=sys.stderr)
     return 2 if found else 0
