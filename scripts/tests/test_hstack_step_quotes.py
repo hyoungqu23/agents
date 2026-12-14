@@ -1,12 +1,12 @@
-"""Check the Orca adapter's quotations against the steps it overrides."""
+"""Check the shared policy's quotations against the steps it overrides."""
 import re
 import tempfile
 import unittest
 from pathlib import Path
 
 
-ADAPTER = Path(__file__).resolve().parents[2] / 'plugins/hstack/docs/harness/orca.md'
-TABLES = {'steps-this-replaces': 14, 'overrides': 13}
+ADAPTER = Path(__file__).resolve().parents[2] / 'plugins/hstack/docs/harness/common.md'
+TABLES = {'steps-this-replaces': 14, 'overrides': 15}
 # Each source cell has one or more links separated by <br>. A link cites a
 # numbered playbook step or a skill heading and can quote more than one phrase.
 CITATION = re.compile(

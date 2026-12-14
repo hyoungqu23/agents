@@ -209,7 +209,7 @@
       "status": "patched",
       "upstream_blob": "c45e06f48a0982ae19f92c6e83a8cd05988097a3",
       "path": "skills/correct/SKILL.md",
-      "applied_blob": "c379f87bff834f42e7cbdc3d32326f8a0867a854"
+      "applied_blob": "0c07eecff15eea6a028f236d591c5e034d912b40"
     },
     {
       "upstream": "harness/pstack/claude-code/skills/create-formal-verification-skill/SKILL.md",
@@ -3328,6 +3328,10 @@
     },
     {
       "path": "README.md",
+      "status": "local"
+    },
+    {
+      "path": "docs/harness/common.md",
       "status": "local"
     },
     {

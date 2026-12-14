@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Correct
 
-Read [the Orca adapter’s rules for repeated mistakes](../../docs/harness/orca.md#mistakes-that-repeat) before collecting examples or proving a new check.
+Read [the shared rules for repeated mistakes](../../docs/harness/common.md#mistakes-that-repeat) before collecting examples or proving a new check.
 
 The operator keeps correcting agents in this repo for the same mistakes. Change the repo so the next agent can't make them.
 
