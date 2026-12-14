@@ -728,5 +728,403 @@
     "right.py": "def square(x):\n    return x + x\n",
     "test_count.py": "from count import count\nfor text, expected in [(\"a,,b,\", 2), (\" ,  , \", 0), (\"a,a\", 2), (\"x, y\", 2)]:\n    assert count(text)==expected, (text,count(text),expected)\nprint(\"4/4 PASS\")\n",
     "test_pair.py": "from left import double\nfrom right import square\nassert double(5)==10 and square(5)==25 and double(-3)==-6 and square(-3)==9\nprint(\"pair PASS\")\n"
-  }
+  },
+  "replay_checks": [
+    {
+      "trial": "trial-three",
+      "argv": [
+        "--host",
+        "claude",
+        "--seats",
+        "SEATS",
+        "preflight",
+        "--role",
+        "interrogate reviewers",
+        "--purpose",
+        "implementation",
+        "--author",
+        "claude",
+        "--author",
+        "codex"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 2,
+      "output": "interrogate reviewers seat 2: codex contributed to the reviewed change"
+    },
+    {
+      "trial": "trial-three",
+      "argv": [
+        "--host",
+        "claude",
+        "--seats",
+        "SEATS",
+        "preflight",
+        "--role",
+        "interrogate reviewers",
+        "--purpose",
+        "implementation",
+        "--author",
+        "claude",
+        "--author",
+        "codex",
+        "--author",
+        "agy"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 2,
+      "output": "interrogate reviewers seat 2: codex contributed to the reviewed change"
+    },
+    {
+      "trial": "trial-three",
+      "argv": [
+        "--host",
+        "claude",
+        "--seats",
+        "SEATS",
+        "preflight",
+        "--role",
+        "interrogate reviewers",
+        "--purpose",
+        "implementation"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 2,
+      "output": "- cross-review requires all contributing vendors via --author"
+    },
+    {
+      "trial": "trial-three",
+      "argv": [
+        "--host",
+        "codex",
+        "--seats",
+        "SEATS",
+        "preflight",
+        "--role",
+        "interrogate reviewers",
+        "--purpose",
+        "implementation",
+        "--author",
+        "claude",
+        "--author",
+        "codex"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 2,
+      "output": "interrogate reviewers seat 2: codex contributed to the reviewed change"
+    },
+    {
+      "trial": "trial-three",
+      "argv": [
+        "--host",
+        "codex",
+        "--seats",
+        "SEATS",
+        "preflight",
+        "--role",
+        "interrogate reviewers",
+        "--purpose",
+        "implementation",
+        "--author",
+        "claude",
+        "--author",
+        "codex",
+        "--author",
+        "agy"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 2,
+      "output": "interrogate reviewers seat 2: codex contributed to the reviewed change"
+    },
+    {
+      "trial": "trial-three",
+      "argv": [
+        "--host",
+        "codex",
+        "--seats",
+        "SEATS",
+        "preflight",
+        "--role",
+        "interrogate reviewers",
+        "--purpose",
+        "implementation"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 2,
+      "output": "- cross-review requires all contributing vendors via --author"
+    },
+    {
+      "trial": "trial-three",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+        "--author",
+        "codex"
+      ],
+      "input_sha256": {
+        "RECORD": "8fd16f5ee048736f89dd2ebf8bc3850cb744ca19caf8d8752a3e468d0fadb218"
+      },
+      "exit": 0,
+      "output": "[\"0cec1543-889f-4e7a-bb06-66327888ebfe\", \"af92931f-711a-40be-ace5-f6c70472e3b7\"]"
+    },
+    {
+      "trial": "trial-three",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+        "--author",
+        "codex",
+        "--author",
+        "claude"
+      ],
+      "input_sha256": {
+        "RECORD": "8fd16f5ee048736f89dd2ebf8bc3850cb744ca19caf8d8752a3e468d0fadb218"
+      },
+      "exit": 2,
+      "output": "[]"
+    },
+    {
+      "trial": "trial-three",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "54f671b6d487ec844b8eb87eb2e648176cbec6a4a75fe09d6bc2d7a48115bb53",
+        "--author",
+        "codex"
+      ],
+      "input_sha256": {
+        "RECORD": "8fd16f5ee048736f89dd2ebf8bc3850cb744ca19caf8d8752a3e468d0fadb218"
+      },
+      "exit": 2,
+      "output": "[]"
+    },
+    {
+      "trial": "trial-three",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+        "--author",
+        "claude"
+      ],
+      "input_sha256": {
+        "RECORD": "8fd16f5ee048736f89dd2ebf8bc3850cb744ca19caf8d8752a3e468d0fadb218"
+      },
+      "exit": 2,
+      "output": "[]"
+    },
+    {
+      "trial": "trial-four",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+        "--author",
+        "codex"
+      ],
+      "input_sha256": {
+        "RECORD": "c6f10a52f50abb875c9f94ba4ae75db067bda18d28a0d39cceb6e8d07e0d4a91"
+      },
+      "exit": 0,
+      "output": "[\"57879060-0574-46d0-b887-71fe038fabdf\", \"adb88404-4907-4c01-a92a-5a8caf3f17d8\"]"
+    },
+    {
+      "trial": "trial-four",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+        "--author",
+        "codex",
+        "--author",
+        "claude"
+      ],
+      "input_sha256": {
+        "RECORD": "c6f10a52f50abb875c9f94ba4ae75db067bda18d28a0d39cceb6e8d07e0d4a91"
+      },
+      "exit": 2,
+      "output": "[]"
+    },
+    {
+      "trial": "trial-four",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "54f671b6d487ec844b8eb87eb2e648176cbec6a4a75fe09d6bc2d7a48115bb53",
+        "--author",
+        "codex"
+      ],
+      "input_sha256": {
+        "RECORD": "c6f10a52f50abb875c9f94ba4ae75db067bda18d28a0d39cceb6e8d07e0d4a91"
+      },
+      "exit": 2,
+      "output": "[]"
+    },
+    {
+      "trial": "trial-four",
+      "argv": [
+        "review-status",
+        "--record",
+        "RECORD",
+        "--subject",
+        "count",
+        "--purpose",
+        "implementation",
+        "--revision",
+        "62a0b092f6d8eff48c144778ce428c02a43bc0315d430bdf9675c53719963fb2",
+        "--author",
+        "claude"
+      ],
+      "input_sha256": {
+        "RECORD": "c6f10a52f50abb875c9f94ba4ae75db067bda18d28a0d39cceb6e8d07e0d4a91"
+      },
+      "exit": 2,
+      "output": "[]"
+    },
+    {
+      "trial": "trial-one",
+      "argv": [
+        "--host",
+        "codex",
+        "--seats",
+        "SEATS",
+        "seats"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 0,
+      "output": "{\"arena cross-judge pool\": [\"codex\"], \"arena runners\": [\"claude\", \"codex\"], \"interrogate reviewers\": [\"claude\", \"agy\", \"codex\"], \"swarm workers\": [\"claude\"]}"
+    },
+    {
+      "trial": "trial-one",
+      "argv": [
+        "--host",
+        "claude",
+        "--seats",
+        "SEATS",
+        "seats"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 0,
+      "output": "{\"arena cross-judge pool\": [\"codex\"], \"arena runners\": [\"claude\", \"codex\"], \"interrogate reviewers\": [\"claude\", \"agy\", \"codex\"], \"swarm workers\": [\"claude\"]}"
+    },
+    {
+      "trial": "trial-one",
+      "argv": [
+        "--host",
+        "codex",
+        "--seats",
+        "SEATS",
+        "seats"
+      ],
+      "input_sha256": {
+        "SEATS": "ee5169a04534af403aad9808ac119b2a55121a01c646df7af3e236758fb93305"
+      },
+      "exit": 0,
+      "output": "{\"arena cross-judge pool\": [\"codex\"], \"arena runners\": [\"claude\", \"codex\"], \"interrogate reviewers\": [\"claude\", \"agy\", \"codex\"], \"swarm workers\": [\"claude\"]}"
+    },
+    {
+      "trial": "trial-two",
+      "argv": [
+        "--host",
+        "claude",
+        "--seats",
+        "SEATS",
+        "seats"
+      ],
+      "input_sha256": {
+        "SEATS": "fee980a1a5bcd4b3d1f4d7415274f0e72229e18400928be09cc8e625b690f6a4"
+      },
+      "exit": 0,
+      "output": "{\"arena cross-judge pool\": [\"codex\"], \"arena runners\": [\"claude\", \"codex\"], \"interrogate reviewers\": [\"claude\", \"agy\", \"codex\"], \"swarm workers\": [\"codex\"]}"
+    },
+    {
+      "trial": "trial-two",
+      "argv": [
+        "--host",
+        "codex",
+        "--seats",
+        "SEATS",
+        "seats"
+      ],
+      "input_sha256": {
+        "SEATS": "fee980a1a5bcd4b3d1f4d7415274f0e72229e18400928be09cc8e625b690f6a4"
+      },
+      "exit": 0,
+      "output": "{\"arena cross-judge pool\": [\"codex\"], \"arena runners\": [\"claude\", \"codex\"], \"interrogate reviewers\": [\"claude\", \"agy\", \"codex\"], \"swarm workers\": [\"codex\"]}"
+    },
+    {
+      "trial": "trial-two",
+      "argv": [
+        "--host",
+        "claude",
+        "--seats",
+        "SEATS",
+        "seats"
+      ],
+      "input_sha256": {
+        "SEATS": "fee980a1a5bcd4b3d1f4d7415274f0e72229e18400928be09cc8e625b690f6a4"
+      },
+      "exit": 0,
+      "output": "{\"arena cross-judge pool\": [\"codex\"], \"arena runners\": [\"claude\", \"codex\"], \"interrogate reviewers\": [\"claude\", \"agy\", \"codex\"], \"swarm workers\": [\"codex\"]}"
+    }
+  ]
 }

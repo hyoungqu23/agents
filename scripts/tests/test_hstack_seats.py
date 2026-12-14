@@ -343,6 +343,7 @@ class PreflightTests(Fixture):
         self.assertIn('dropout: interrogate reviewers seat 0', result.stderr)
         self.assertEqual(self.cli(*args, '--author', 'codex').returncode, 2)
         self.assertEqual(self.start('--purpose', 'implementation', '--author', 'claude',
+                                    '--unit', 'review', '--revision', 'abc',
                                     role='interrogate reviewers', index='0'), 2)
         self.assertEqual(self.starts(), [])
 
@@ -428,6 +429,17 @@ class StartTests(Fixture):
         [call] = self.starts()
         self.assertEqual(call[call.index('--model') + 1:call.index('--model') + 4:2],
                          ['claude-fable-5-2', 'high'])
+        self.assertEqual(call[call.index('--agent') + 1], 'claude')
+
+    def test_codex_host_starts_only_foreign_bug_fix_seats(self):
+        args = ['--host', 'codex', 'start', '--role', 'bug-fix', '--worktree', 'current',
+                '--record', str(self.record), '--task-title', 'Fix', '--spec-file', str(self.spec)]
+        self.assertEqual(self.cli(*args).returncode, 2)
+        self.assertEqual(self.starts(), [])
+        self.write_seats('bug-fix: claude claude-opus-5-5 high\n')
+        result = self.cli(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        call, = self.starts()
         self.assertEqual(call[call.index('--agent') + 1], 'claude')
 
     def test_non_panel_claude_seats_use_agent_without_a_worker_start(self):
@@ -1332,6 +1344,32 @@ class AfterTheAnswerTests(Fixture):
 
 
 class RoutingTests(Fixture):
+    def test_commit_checks_need_exclusive_clean_checkout_at_requested_head(self):
+        (self.root / 'bin/git').unlink()
+        repo, sibling = self.root / 'repo', self.root / 'sibling'
+        sha = git_repo(repo)
+        subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-q', '--detach',
+                        str(sibling), sha], check=True)
+        route = ['route', '--role', 'bug-fix', '--native-available', '--parallel',
+                 '--read-only', '--verify-commit', sha]
+        self.assertEqual(self.cli(*route).returncode, 2)
+        self.assertTrue(json.loads(self.cli(*route, '--isolated').stdout)['parallel'])
+
+        def reserve(path, unit, *flags):
+            return self.cli('native-reserve', '--role', 'bug-fix', '--record', str(self.record),
+                            '--unit', unit, '--path', str(path), '--read-only', *flags, cwd=repo)
+        verify = ['--verify-commit', sha]
+        self.assertEqual(reserve(repo, 'a', *verify).returncode, 2)
+        self.assertEqual(reserve(sibling, 'a', '--verify-commit', '0' * 40).returncode, 2)
+        dirty = sibling / 'extra'
+        dirty.touch()
+        self.assertEqual(reserve(sibling, 'a', *verify).returncode, 2)
+        dirty.unlink()
+        result = reserve(sibling, 'a', *verify)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['verify_commit'], sha)
+        self.assertEqual(reserve(sibling, 'b').returncode, 2)
+
     def test_both_hosts_route_locally_without_orca(self):
         del os.environ['ORCA_TERMINAL_HANDLE']
         (self.root / 'bin/orca').unlink()
@@ -1419,6 +1457,51 @@ class WorkflowTests(Fixture):
         self.assertTrue(self.record.is_file())
         self.assertEqual(self.cli('close-run', '--record', str(self.record)).returncode, 2)
         self.assertEqual(self.calls.read_text(), '')
+
+    def test_unconfirmed_dispatch_cannot_settle_or_restart(self):
+        self.assertEqual(self.start('--unit', 'seed'), 0)
+        os.environ.update(FAKE_START='garbled', FAKE_REQUEST='pending',
+                          FAKE_RECEIPT=json.dumps({'accepted': {'dispatchId': 'ctx_4'}}))
+        self.assertEqual(self.start('--unit', 'work', index='1'), 3)
+        before = self.record.read_bytes()
+        self.assertEqual(self.cli('finish', '--record', str(self.record), '--dispatch', 'ctx_4',
+                                  '--reason', 'pending').returncode, 2)
+        self.assertEqual(self.record.read_bytes(), before)
+        self.assertEqual(self.reserve('work', self.home).returncode, 2)
+
+    def test_panel_index_cannot_lend_path_to_another_unit(self):
+        self.assertEqual(self.start('--unit', 'a'), 0)
+        self.assertEqual(self.start('--unit', 'b'), 2)
+        self.assertEqual(len(self.starts()), 1)
+
+    def test_empty_worker_id_preserves_unknown(self):
+        attempt = json.loads(self.reserve('a').stdout)['attempt_id']
+        for worker in ('', ' '):
+            self.assertEqual(self.cli('--host', 'codex', 'native-confirm', '--record', str(self.record),
+                                      '--attempt', attempt, '--worker', worker).returncode, 2)
+        self.assertEqual(self.reserve('a').returncode, 2)
+
+    def test_mixed_readers_share_current_in_either_order(self):
+        os.environ['FAKE_COORDINATOR_PATH'] = str(self.root)
+        self.write_seats('swarm workers: codex\n')
+        self.assertEqual(self.reserve('a', self.root, 'codex', '--read-only').returncode, 0)
+        self.assertEqual(self.start('--unit', 'b', role='swarm workers', index=None), 2)
+        self.assertEqual(self.start('--unit', 'b', '--read-only', role='swarm workers', index=None), 0)
+        self.assertEqual(self.reserve('c', self.root, 'codex', '--read-only').returncode, 0)
+        self.assertEqual(self.reserve('writer').returncode, 2)
+
+    def test_dropout_is_not_a_clean_review(self):
+        for unit, flags, code in [('lost', ['--dropout'], 2), ('clean', [], 0)]:
+            review = ['--purpose', 'implementation', '--author', 'claude', '--revision', 'abc']
+            self.assertEqual(self.start(*review, '--unit', unit, index='1',
+                                        role='arena cross-judge pool'), 0)
+            entry = json.loads(self.record.read_text())['seats'][-1]
+            result = self.cli('finish', '--record', str(self.record), '--attempt', entry['attempt_id'],
+                              '--actual-vendor', 'agy', '--revision', 'abc', '--accepted', '0',
+                              '--rejected', '0', '--reason', unit, *flags)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.cli('review-status', '--record', str(self.record), *review,
+                                      '--subject', unit).returncode, code)
 
     def test_review_is_bound_to_vendor_and_revision(self):
         self.assertEqual(self.start('--purpose', 'implementation', '--author', 'claude',

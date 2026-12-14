@@ -7,7 +7,10 @@ For a matching ordinary seat follow [native delegation](common.md#native-delegat
 Use Agent with the general-purpose type and the requested family and effort. Give
 each writer its own prepared checkout and require it to verify its directory. Use
 the result returned by Agent or its completion notification to settle the attempt.
-For a verification handoff, request worktree isolation and name the verified commit in the brief.
+For writes or commit verification, create a sibling with `git worktree add --detach CHECKOUT SHA`
+before native-reserve and pass that exact absolute path and commit in the brief.
+This overrides the cloud mapping in claude-code.md. Omit Agent's `isolation: "worktree"`
+because it would create another checkout after reservation. Stop on a path or HEAD mismatch.
 Before running another vendor, a model race, a judge or a panel, read the [Orca adapter](orca.md).
 Read [panel instructions](orca-panels.md) only for Arena or Interrogate.
 Use the [seat configuration](orca.md#setup-pstack) when configuring roles.

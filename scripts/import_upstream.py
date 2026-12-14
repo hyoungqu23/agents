@@ -695,7 +695,7 @@ def codex_mentions(line, namespaces):
         if namespace:
             if namespace in namespaces:
                 yield name
-        elif re.search(r'(?:\b(?:use|invoke|run|skill|select|call)\s+|^\s*)\x60?$', before, re.I):
+        elif re.search(r'(?:\b(?:use|invoke|run|skill|select|call)\s+|^\s*(?:(?:[-+*]|\d+[.)])\s+)?)\x60?$', before, re.I):
             yield name
 
 
@@ -764,6 +764,8 @@ def host_entry_problems(plugin, lock, host):
         shared_only = host == 'claude' and name == 'correct'
         common = re.search(r'\(\.\./\.\./docs/harness/common\.md(?:#[\w-]+)?\)', body)
         host_link = body.find(f'(../../docs/harness/{host}.md)')
+        if host == 'codex' and '(../../docs/harness/claude.md)' in body:
+            problems.append(f'{path.relative_to(plugin)}: remove the Claude adapter from the Codex entry')
         if not common or (not shared_only and host_link < common.end()):
             problems.append(f'{path.relative_to(plugin)}: check the shared policy and {host} entry '
                             'or explicitly classify a host-neutral skill')

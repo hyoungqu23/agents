@@ -430,16 +430,18 @@ def coordinator_root():
         raise ValueError(f'cannot resolve the coordinator worktree: {error}') from error
 
 
-def shared_worktree(data, role, index, race, root):
+def shared_worktree(data, role, index, race, root, unit=None):
     """An earlier seat in the worktree at root, when either of the two
     is a panel seat. A seat is its role, its index and whether it is a race arm, and keeps
-    its worktree across retries and fallback. Race arms and seats outside a panel may share."""
+    its worktree across retries and fallback of the same logical unit. Race arms and seats outside a panel may share."""
     for seen in data['seats']:
         # Before the race flag, an arena runner could be either a panel seat or a race arm.
         seen_role = seen.get('role')
         seen_race = seen.get('race', None if seen_role == 'arena runners' else False)
-        if (seen_role, seen.get('index'), seen_race) == (role, index, race) or \
-                not (panel_seat(role, race) or panel_seat(seen_role, seen_race)):
+        if not (panel_seat(role, race) or panel_seat(seen_role, seen_race)):
+            continue
+        same_unit = (unit == seen.get('work_unit_id') if seen.get('explicit_unit') else unit is None)
+        if same_unit and (seen_role, seen.get('index'), seen_race) == (role, index, race):
             continue
         previous = seen.get('worktree_root')
         if not previous:
@@ -749,8 +751,28 @@ def blocked_unit(data, unit):
             and not seat.get('finished')]
 
 
+def native_seat(seat, role, host):
+    return role in SINGLE and role != 'agy fallback' and seat['cli'] == host
+
+
+def verify_checkout(root, commit):
+    if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', commit):
+        raise ValueError('verification needs a full commit ID')
+    coordinator = worktree_root(Path.cwd())
+    if same_folder(root, coordinator) or coordinator in root.parents or root in coordinator.parents:
+        raise ValueError('verification needs a separate checkout')
+    if base_commit(root) != commit:
+        raise ValueError('verification checkout is not at the requested commit')
+    result = run('git', '-C', str(root), 'status', '--porcelain', '--untracked-files=all',
+                 '--ignore-submodules=none', env=git_env())
+    if result.returncode or result.stdout:
+        raise ValueError('verification needs a clean checkout')
+
+
 def route(args):
     """Choose an executor from capabilities confirmed by the calling session."""
+    if args.verify_commit is not None and (not args.isolated or not args.role):
+        return refuse(['commit verification requires an isolated checkout and a role'])
     if args.role is None:
         if args.required or args.index or args.parallel:
             return refuse(['give a role for a required or parallel delegation'])
@@ -763,8 +785,7 @@ def route(args):
     if not 0 <= args.index < len(seats):
         return refuse([f'{args.role}: unknown seat {args.index}'])
     seat = seats[args.index]
-    external = seat['cli'] != args.host or args.role in PANELS
-    if external:
+    if not native_seat(seat, args.role, args.host):
         # No Orca probing here. Actual readiness and independence belong to preflight.
         executor = 'orca'
     elif args.native_available:
@@ -789,7 +810,7 @@ def native_request(args):
                 entry = find_attempt(data, args.attempt)
                 if entry.get('executor') != 'native' or entry['host'] != args.host:
                     raise ValueError('confirm on the originating native host')
-                if args.worker and not args.worker.strip():
+                if args.worker is not None and not args.worker.strip():
                     raise ValueError('empty native worker id')
                 status = 'started' if args.worker else 'failed'
                 if entry['status'] != 'unknown':
@@ -807,7 +828,7 @@ def native_request(args):
         if problems:
             return refuse(problems)
         seat = roles[args.role]['seats'][0]
-        if seat['cli'] != args.host or args.role == 'agy fallback':
+        if not native_seat(seat, args.role, args.host):
             raise ValueError('external seats require Orca')
         path = args.path.resolve(strict=True)
         if not path.is_dir():
@@ -827,7 +848,11 @@ def native_request(args):
                 raise ValueError('recover the previous Orca start first')
             if shared_worktree(data, args.role, 0, False, root):
                 raise ValueError('a panel already owns this checkout')
-            check_native_overlap(data, root, args.read_only)
+            if args.verify_commit is not None:
+                verify_checkout(root, args.verify_commit)
+                entry['verify_commit'] = args.verify_commit
+                entry['worktree_head'] = args.verify_commit
+            check_native_overlap(data, root, args.read_only and args.verify_commit is None)
             identify(data, entry, args.unit, 'native', args.host)
             data['seats'].append(entry)
         update_record(record, reserve, native=True)
@@ -844,7 +869,7 @@ def check_native_overlap(data, root, read_only=False, *, orca=False):
         if orca and prior.get('executor') != 'native' and not (
                 prior.get('explicit_unit') and unconfirmed(prior)):
             continue
-        if read_only and prior.get('read_only'):
+        if read_only and prior.get('read_only') and not prior.get('verify_commit'):
             continue
         previous = prior.get('worktree_root')
         if previous and root and not same_folder(Path(previous), root):
@@ -900,7 +925,7 @@ def start_checked(args, attempt):
     blocking = in_the_way(data, same_seat, bound=False)
     if blocking:
         return recover(record, blocking, same_seat, attempt)
-    if seat['cli'] == args.host and args.role not in PANELS:
+    if native_seat(seat, args.role, args.host):
         return refuse([f'use a native {args.host} agent for {args.role}'])
     try:
         path = worktree_path(args.worktree)
@@ -918,6 +943,8 @@ def start_checked(args, attempt):
     elif args.worktree == 'current':
         root = coordinator
     refused = checked_arguments(args)
+    if args.read_only and args.worktree != 'current':
+        refused.append('--read-only requires --worktree current')
     if is_panel and root is not None and (same_folder(root, coordinator)
                                           or same_folder(root, worktree_root(Path.cwd()))):
         refused.append(f'{args.worktree} is in {root}, the coordinator or the checkout start runs in; '
@@ -996,6 +1023,7 @@ def start_worker(args, seat, index, binding, attempt, request, record, same_seat
              'name': args.name,
              'run_id': args.run, 'status': 'starting', 'pid': os.getpid()}
     entry['host'] = args.host
+    entry['read_only'] = args.read_only
     if args.purpose:
         entry['purpose'] = args.purpose
         entry['authors'] = sorted(set(args.author))
@@ -1040,11 +1068,11 @@ def start_worker(args, seat, index, binding, attempt, request, record, same_seat
         if pending:
             raise ValueError(f'{args.unit} already has an unsettled attempt')
         if args.worktree not in ('new-child', 'new-top-level'):
-            check_native_overlap(data, root, orca=True)
+            check_native_overlap(data, root, args.read_only, orca=True)
         blocking = in_the_way(data, same_seat, bound=True)
         if blocking:
             raise Unconfirmed(blocking)
-        shared = (shared_worktree(data, args.role, index, args.race, root)
+        shared = (shared_worktree(data, args.role, index, args.race, root, args.unit)
                   if root is not None else None)
         if shared:
             kind = 'race arm' if shared.get('race') else 'seat'
@@ -1210,6 +1238,8 @@ def refuse(problems):
 def finish(args):
     counts = (args.accepted, args.rejected)
     outcome = {'accepted': args.accepted, 'rejected': args.rejected, 'reason': args.reason.strip()}
+    if args.dropout:
+        outcome['dropout'] = True
     # A start that failed before Orca named a Dispatch has only its request id.
     key, label, value = (('dispatch_id', 'Dispatch', args.dispatch) if args.dispatch is not None
                          else ('request_id', 'request', args.request))
@@ -1224,7 +1254,7 @@ def finish(args):
         entry = entries[0]
         if key == 'request_id' and (entry.get('status') != 'failed' or entry.get('dispatch_id')):
             raise ValueError('--request requires a confirmed failed start without a Dispatch')
-        if key == 'attempt_id' and entry.get('status') not in ('started', 'failed'):
+        if key in ('dispatch_id', 'attempt_id') and entry.get('status') not in ('started', 'failed'):
             raise ValueError('confirm the execution before finishing it')
         if entry.get('purpose') and entry.get('status') == 'started':
             if args.actual_vendor != entry['vendor'] or args.actual_vendor in entry.get('authors', []):
@@ -1257,6 +1287,8 @@ def finish(args):
             raise ValueError(f'no run record at {args.record}')
         if not value:
             raise ValueError(f'--{label.lower()} needs an id')
+        if args.dropout and counts != (0, 0):
+            raise ValueError('--dropout requires zero accepted and rejected counts')
         if counts.count(None) == 1 or any(count < 0 for count in counts if count is not None):
             raise ValueError('give --accepted and --rejected together as nonnegative counts')
         if not outcome['reason']:
@@ -1392,6 +1424,7 @@ def main(argv=None):
     begin.add_argument('--index', type=int,
                        help="the seat's place in the role's list; the judge pool skips ineligible seats")
     begin.add_argument('--fallback', action='store_true', help='use the agy fallback seat')
+    begin.add_argument('--read-only', action='store_true', help='ordinary shared reads on current only')
     begin.add_argument('--race', action='store_true',
                        help="an arm of swarm's model race on an arena runners seat, not a panel seat")
     begin.add_argument('--unit', help='stable logical request across host changes and retries')
@@ -1420,7 +1453,8 @@ def main(argv=None):
     routing.add_argument('--native-available', action='store_true', help='host permits spawn and result collection')
     routing.add_argument('--parallel', action='store_true')
     routing.add_argument('--read-only', action='store_true')
-    routing.add_argument('--isolated', action='store_true', help='a separate writable checkout is confirmed')
+    routing.add_argument('--isolated', action='store_true', help='a separate checkout is confirmed')
+    routing.add_argument('--verify-commit', metavar='SHA')
     status = commands.add_parser('review-status', help='list independent results covering this revision')
     status.add_argument('--record', required=True, type=Path)
     status.add_argument('--purpose', required=True, choices=CROSS_REVIEWS)
@@ -1433,6 +1467,7 @@ def main(argv=None):
     native.add_argument('--role', choices=SINGLE, required=True)
     native.add_argument('--path', type=Path, required=True)
     native.add_argument('--read-only', action='store_true')
+    native.add_argument('--verify-commit', metavar='SHA')
     confirm = commands.add_parser('native-confirm', help='confirm a native worker or a definite launch failure')
     confirm.add_argument('--record', type=Path, required=True)
     confirm.add_argument('--attempt', required=True)
@@ -1451,6 +1486,7 @@ def main(argv=None):
     named.add_argument('--attempt')
     end.add_argument('--revision')
     end.add_argument('--actual-vendor', choices=CLIS)
+    end.add_argument('--dropout', action='store_true', help='worker settled without a result')
     end.add_argument('--evidence')
     end.add_argument('--usage', type=json.loads, help='JSON object of measured usage, if available')
     end.add_argument('--accepted', type=int, help='number of accepted findings or contributions')
@@ -1471,6 +1507,7 @@ def main(argv=None):
         matches = [s for s in entries if s.get('purpose') == args.purpose and s.get('subject') == args.subject
                    and s.get('revision') == args.revision and s.get('status') == 'started'
                    and s.get('finished') and s.get('outcome', {}).get('accepted') is not None
+                   and not s['outcome'].get('dropout')
                    and set(s.get('authors', [])) == set(args.author)
                    and s.get('actual_vendor') in CLIS and s['actual_vendor'] not in args.author]
         print(json.dumps([s['attempt_id'] for s in matches]))

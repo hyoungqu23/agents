@@ -35,9 +35,10 @@ def adapt_skill(path, lock):
         del lines[anchor]
     lines = [line for line in lines if line.strip() != lock['inject']['line']]
     if name == 'hstack':
-        lines = ['# hstack', '', 'Ignore a duplicate first line containing only `$hstack:hstack`. '
-                 'Ask for the goal if the brief is empty. Follow [poteto-mode](../poteto-mode/SKILL.md) '
-                 'with the shared execution policy and the Codex adapter.']
+        lines = [line.replace('/hstack:', '$hstack:').replace('pstack for Claude Code', 'pstack for Codex')
+                 .replace('[Claude Code in hstack](../../docs/harness/claude.md)',
+                          '[Codex in hstack](../../docs/harness/codex.md)')
+                 for line in lines]
         description = 'Select a playbook for an explicit hstack request in Codex.'
         header = f'name: hstack\ndescription: {description}'
     pointer = ('Read the [shared policy](../../docs/harness/common.md), '
@@ -85,7 +86,7 @@ def build(root, source=SOURCE):
     if versions != [version]:
         raise ValueError('Claude marketplace version does not match hstack')
     notes = (source / 'CHANGELOG.md').read_text(encoding='utf-8')
-    problem = check_notes(version, notes)
+    problem = check_notes(version, notes, allow_unreleased=True)
     if problem:
         raise ValueError(problem)
     description = 'Run hstack workflows and verify changes in Codex.'

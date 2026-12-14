@@ -29,6 +29,23 @@ class CodexPreviewTests(unittest.TestCase):
             self.assertTrue(check(plugin, lock, 'codex'))
             skill.write_text('[Common](../../docs/harness/common.md) [Codex](../../docs/harness/codex.md)')
             self.assertFalse(check(plugin, lock, 'codex'))
+            claude = '[Claude](../../docs/harness/claude.md)'
+            common = '[Common](../../docs/harness/common.md)'
+            skill.write_text(skill.read_text() + ' ' + claude)
+            self.assertTrue(check(plugin, lock, 'codex'))
+            for name in ('hstack', 'correct'):
+                target = plugin / f'skills/{name}/SKILL.md'
+                target.parent.mkdir()
+                skill = skill.rename(target)
+                skill.write_text(common)
+                self.assertEqual(bool(check(plugin, {}, 'claude')), name != 'correct')
+                skill.write_text('')
+                self.assertTrue(check(plugin, {}, 'claude'))
+                if name == 'hstack':
+                    skill.write_text(claude + ' ' + common)
+                    self.assertTrue(check(plugin, {}, 'claude'))
+                    skill.write_text(common + ' ' + claude)
+                    self.assertFalse(check(plugin, {}, 'claude'))
 
     def test_staged_release_regenerates_both_versions_and_rejects_drift(self):
         import sync_upstream_pr as sync
@@ -39,6 +56,10 @@ class CodexPreviewTests(unittest.TestCase):
             market = root / '.claude-plugin/marketplace.json'
             market.parent.mkdir()
             shutil.copyfile(preview.SOURCE.parents[1] / '.claude-plugin/marketplace.json', market)
+            changelog = source / 'CHANGELOG.md'
+            changelog.write_text('## Unreleased\n\n- Pending change\n\n' + changelog.read_text())
+            preview.build(root / 'unreleased', source)
+            self.assertTrue(preview.check_notes('0.0.0', changelog.read_text(), allow_unreleased=True))
             name, version, notes = sync.planned_release(root, source)
             sync.release(root, source, name, version, sync.with_release(notes, version, '2026-12-14', 'Sync'))
             candidate = root / 'candidate'
@@ -64,6 +85,11 @@ class CodexPreviewTests(unittest.TestCase):
             self.assertFalse((root / '.claude-plugin').exists())
             self.assertTrue((root / 'docs/harness/codex.md').is_file())
             self.assertTrue((root / 'scripts/hstack_seats.py').is_file())
+            entry = (root / 'skills/hstack/SKILL.md').read_text()
+            for text in ('$hstack:hstack', '$hstack:setup-pstack', 'Autopilot-stack', 'Babysit'):
+                self.assertIn(text, entry)
+            for name in ('poteto-agent', 'comment-sicko'):
+                self.assertTrue((root / 'upstream-agents' / f'{name}.md').is_file())
             for p in skills:
                 with self.subTest(skill=p.parent.name):
                     content = p.read_text()
@@ -72,7 +98,7 @@ class CodexPreviewTests(unittest.TestCase):
                     self.assertTrue(body.startswith('Read the [shared policy](../../docs/harness/common.md), '))
                     self.assertIn('(../../docs/harness/codex.md)', body.splitlines()[0])
                     self.assertNotIn('In Claude Code, read [the Claude Code adapter]', body)
-                    self.assertNotIn('Then read [the Orca adapter]', body)
+                    self.assertNotIn('(../../docs/harness/claude.md)', body)
                     agent = yaml.safe_load((p.parent / 'agents/openai.yaml').read_text())
                     self.assertIs(agent['policy']['allow_implicit_invocation'], False)
                     self.assertTrue(agent['interface']['short_description'])
