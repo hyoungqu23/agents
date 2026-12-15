@@ -1719,6 +1719,32 @@ class WorkflowTests(Fixture):
 
 
 class RetentionTests(Fixture):
+    def test_prune_skips_reassessed_run_not_yet_reclosed(self):
+        folder = seats.state_dir()
+        folder.mkdir(parents=True)
+        record = folder / 'run.json'
+        old = '2020-01-01T00:00:00+00:00'
+        entry = {'executor': 'native', 'status': 'started', 'finished': old,
+                 'outcome': {'accepted': 1, 'rejected': 0}}
+        data = {'completed': old, 'seats': [entry]}
+        record.write_text(json.dumps(data))
+        lock = seats.locked
+
+        def reassess_before_lock(path):
+            # A second writer finishes reassessment between prune's two reads.
+            with lock(path):
+                entry['observed'] = {'model': {'comparison': 'MISMATCH'}}
+                seats.invalidate_acceptance(data, entry)
+                entry['outcome'] = {'accepted': 0, 'rejected': 1}
+                seats.write_record(path, data)
+            return lock(path)
+
+        with unittest.mock.patch.object(seats, 'locked', reassess_before_lock):
+            self.assertEqual(seats.prune(30), 0)
+        self.assertNotIn('completed', data)
+        self.assertTrue(seats.settled_run(data))
+        self.assertEqual(json.loads(record.read_text()), data)
+
     def test_legacy_snapshot_and_interrupted_deletion(self):
         folder = seats.state_dir()
         folder.mkdir(parents=True)

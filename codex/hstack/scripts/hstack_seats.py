@@ -1472,7 +1472,8 @@ def prune(days):
                 if not record.exists():
                     continue
                 data = json.loads(record.read_text())
-                if not settled_run(data) or datetime.datetime.fromisoformat(data['completed']) >= cutoff:
+                completed = data.get('completed')
+                if not completed or not settled_run(data) or datetime.datetime.fromisoformat(completed) >= cutoff:
                     continue
                 prune_scope(record, data)
                 for entry in data['seats']:
