@@ -1490,6 +1490,72 @@ class RoutingTests(Fixture):
 
 
 class WorkflowTests(Fixture):
+    def test_claude_context_suffix_preserves_acceptance_and_first_evidence(self):
+        base = 'claude-opus-5-5'
+        extended = base + '[1m]'
+        for first, repeat, late in [(extended, base, False), (extended, base, True),
+                                    (base, extended, True)]:
+            with self.subTest(first=first, late=late):
+                self.record = self.root / f'{first}-{late}.json'
+                self.write_seats(f'bug-fix: claude {base} xhigh\n')
+                entry = json.loads(self.reserve('work', self.root, 'claude',
+                                                '--native-model', '--native-effort').stdout)
+                key = ['--record', str(self.record), '--attempt', entry['attempt_id']]
+                confirm = ['native-confirm', *key, '--worker', 'worker']
+
+                def accept_and_close():
+                    self.assertEqual(self.cli('finish', *key, '--accepted', '1', '--rejected', '0',
+                                              '--reason', 'verified').returncode, 0)
+                    self.assertEqual(self.cli('close-run', '--record', str(self.record)).returncode, 0)
+
+                self.assertEqual(self.cli(*confirm).returncode, 0)
+                if late:
+                    accept_and_close()
+                self.assertEqual(self.cli(*confirm, '--observed-model', first,
+                                          '--observed-from', 'resolvedModel').returncode, 0)
+                data = json.loads(self.record.read_text())
+                self.assertEqual(data['seats'][0]['observed']['model'],
+                                 {'value': first, 'from': 'resolvedModel', 'comparison': 'MATCH'})
+                if late:
+                    self.assertIn('completed', data)
+                    self.assertNotIn('invalidated_outcome', data['seats'][0])
+                else:
+                    accept_and_close()
+                before = self.record.read_bytes()
+                self.assertEqual(self.cli(*confirm, '--observed-model', repeat,
+                                          '--observed-from', 'second source').returncode, 0)
+                self.assertEqual(self.cli(*confirm, '--observed-model', 'claude-opus-5[1m]',
+                                          '--observed-from', 'conflict').returncode, 2)
+                self.assertEqual(self.record.read_bytes(), before)
+
+    def test_only_claude_model_context_suffix_is_ignored(self):
+        for host, requested, actual, expected in [
+                ('claude', 'claude-opus-5-5[1m]', 'claude-opus-5-5', 'MATCH'),
+                ('claude', 'claude-opus-5-5', 'claude-opus-5[1m]', 'MISMATCH'),
+                ('claude', 'claude-opus-5-5', 'claude-opus-5-5[other]', 'MISMATCH'),
+                ('claude', 'claude-haiku-4-5', 'claude-haiku-4-5-20251001', 'MISMATCH'),
+                ('codex', 'gpt-6.3-astra', 'gpt-6.3-astra[1m]', 'MISMATCH')]:
+            with self.subTest(actual=actual):
+                entry = dict(host=host, seat=dict(model=requested, effort='high'))
+                args = types.SimpleNamespace(worker='w', observed_model=actual,
+                                             observed_effort='high[1m]', observed_from='fixture')
+                seats.record_observations(entry, args)
+                self.assertEqual(entry['observed']['model']['comparison'], expected)
+                self.assertEqual(entry['observed']['effort']['comparison'], 'MISMATCH')
+        entry = {'host': 'claude', 'seat': {'model': 'claude-opus-5-5'},
+                 'observed': {'model': {'value': 'claude-opus-5-5[1m]', 'from': 'first',
+                                        'comparison': 'MISMATCH'}}}
+        args = types.SimpleNamespace(worker='w', observed_model='claude-opus-5-5',
+                                     observed_effort=None, observed_from='second')
+        seats.record_observations(entry, args)
+        self.assertEqual(entry['observed']['model'], {'value': 'claude-opus-5-5[1m]',
+                                                     'from': 'first', 'comparison': 'MATCH'})
+        for alias in ('opus[1m]', 'sonnet[1m]'):
+            args = types.SimpleNamespace(worker='w', observed_model=alias,
+                                         observed_effort=None, observed_from='fixture')
+            with self.assertRaisesRegex(ValueError, 'alias'):
+                seats.record_observations({'host': 'claude', 'seat': {}}, args)
+
     def test_mismatch_invalidates_acceptance_even_after_close(self):
         self.write_seats('bug-fix: codex gpt-6.3-astra high\n')
         folder = seats.state_dir()

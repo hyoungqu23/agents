@@ -823,6 +823,13 @@ def route(args):
     return 0
 
 
+def observation_key(host, field, value):
+    """Claude may append its context window to the same resolved model ID."""
+    if host == 'claude' and field == 'model':
+        return value.removesuffix('[1m]')
+    return value
+
+
 def record_observations(entry, args):
     """Only add evidence. A host may report the model and effort at different times."""
     values = {'model': args.observed_model, 'effort': args.observed_effort}
@@ -831,21 +838,23 @@ def record_observations(entry, args):
         return
     if not args.worker or not supplied or not (args.observed_from or '').strip():
         raise ValueError('observations need a worker, a value and --observed-from')
-    if entry['host'] == 'claude' and supplied.get('model') in ('opus', 'sonnet', 'haiku', 'fable'):
-        raise ValueError('a Claude family alias cannot verify the observed model ID')
     observed = entry.setdefault('observed', {})
     for field, value in supplied.items():
-        if not value.strip():
+        key = observation_key(entry['host'], field, value)
+        if not key.strip():
             raise ValueError(f'empty observed {field}')
+        if entry['host'] == 'claude' and field == 'model' and key in ('opus', 'sonnet', 'haiku', 'fable'):
+            raise ValueError('a Claude family alias cannot verify the observed model ID')
         if field in observed:
-            if observed[field]['value'] != value:
+            if observation_key(entry['host'], field, observed[field]['value']) != key:
                 raise ValueError(f'conflicting observed {field}; kept original evidence')
-            continue
         requested = entry['seat'].get(field)
         comparison = 'UNVERIFIED'
         if requested is not None:
-            comparison = 'MATCH' if value == requested else 'MISMATCH'
-        observed[field] = {'value': value, 'from': args.observed_from, 'comparison': comparison}
+            comparison = 'MATCH' if key == observation_key(entry['host'], field, requested) else 'MISMATCH'
+        # Recheck older comparisons on replay without replacing the first evidence.
+        evidence = observed.setdefault(field, {'value': value, 'from': args.observed_from})
+        evidence['comparison'] = comparison
 
 
 def native_mismatch(entry):
