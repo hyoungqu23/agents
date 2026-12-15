@@ -848,6 +848,27 @@ def record_observations(entry, args):
         observed[field] = {'value': value, 'from': args.observed_from, 'comparison': comparison}
 
 
+def native_mismatch(entry):
+    return entry.get('executor') == 'native' and any(
+        field.get('comparison') == 'MISMATCH' for field in entry.get('observed', {}).values())
+
+
+def invalidate_acceptance(data, entry):
+    """Keep the worker settled, but require a new decision about its contribution."""
+    if not native_mismatch(entry) or not entry.get('outcome', {}).get('accepted'):
+        return
+    entry['invalidated_outcome'] = entry['outcome']
+    entry['outcome'] = {'accepted': None, 'rejected': None,
+                        'reason': 'explicit seat mismatch requires reassessment'}
+    if data.get('completed'):
+        data['invalidated_completion'] = data.pop('completed')
+
+
+def closed_to_starts(data):
+    # Reassessing an already closed run never permits additional worker launches.
+    return bool(data.get('completed') or data.get('invalidated_completion'))
+
+
 def native_request(args):
     """Persist an intent before calling the host tool. Confirm the observed response separately."""
     record = args.record.resolve()
@@ -866,6 +887,7 @@ def native_request(args):
                     if (entry['status'], entry.get('worker')) != (status, args.worker):
                         raise ValueError('conflicting native result')
                     record_observations(entry, args)
+                    invalidate_acceptance(data, entry)
                     return
                 if args.worker and any(s.get('executor') == 'native' and s.get('worker') == args.worker
                                        and s['host'] == args.host for s in data['seats']):
@@ -895,7 +917,7 @@ def native_request(args):
                      worktree_head=base_commit(root), read_only=args.read_only)
 
         def reserve(data):
-            if data.get('completed'):
+            if closed_to_starts(data):
                 raise ValueError('record is closed')
             if blocked_unit(data, args.unit):
                 raise ValueError(f'{args.unit} already has an unsettled attempt')
@@ -973,7 +995,7 @@ def start_checked(args, attempt):
     record = Path(args.record).resolve() if args.record else state_dir() / f'hstack-{request}.json'
     same_seat = seat_matcher(args.role, index, args.fallback, args.race, args.unit)
     data = peek(record)
-    if data.get("completed"):
+    if closed_to_starts(data):
         return refuse([f"{record} is closed; start a new run with a new record"])
     # A start that names another Run must not touch this record, not even to recover it.
     if args.run and data.get('run_id') and args.run != data['run_id']:
@@ -1118,7 +1140,7 @@ def start_worker(args, seat, index, binding, attempt, request, record, same_seat
 
     # Written before the call: if the response is lost, these ids are how to ask.
     def request_first(data):
-        if data.get("completed"):
+        if closed_to_starts(data):
             raise ValueError(f"{record} is closed; use a new record")
         known = data.get('run_id')
         if args.run and known and args.run != known:
@@ -1331,6 +1353,13 @@ def finish(args):
             if entry.get('evidence') not in (None, args.evidence):
                 raise ValueError('conflicting evidence')
             entry['evidence'] = args.evidence
+        if native_mismatch(entry):
+            if args.accepted:
+                raise ValueError('explicit seat mismatch: cannot accept this contribution')
+            # Records written before this check may still contain a final acceptance.
+            invalidate_acceptance(data, entry)
+            if entry.get('invalidated_outcome') and args.accepted is None:
+                raise ValueError('record a new decision with --accepted 0 and --rejected N')
         prior = entry.get('outcome')
         if prior and prior['accepted'] is not None and prior != outcome:
             raise ValueError(f'this {label} already has a final outcome')
@@ -1374,11 +1403,15 @@ def settled_run(data):
         entry.get('status') in ('started', 'failed') and entry.get('finished')
         and isinstance(entry.get('outcome'), dict)
         and all(type(entry['outcome'].get(key)) is int for key in ('accepted', 'rejected'))
+        and not (entry['outcome']['accepted'] and native_mismatch(entry))
         for entry in entries)
 
 
 def close_run(record):
     def complete(data):
+        for entry in data.get('seats', []):
+            if native_mismatch(entry) and entry.get('outcome', {}).get('accepted') != 0:
+                raise ValueError('explicit seat mismatch: reassess with finish --accepted 0 --rejected N')
         if not settled_run(data):
             raise ValueError('every seat needs a known final status and a finished decision')
         data.setdefault('completed', now())

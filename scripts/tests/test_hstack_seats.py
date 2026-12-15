@@ -1490,6 +1490,54 @@ class RoutingTests(Fixture):
 
 
 class WorkflowTests(Fixture):
+    def test_mismatch_invalidates_acceptance_even_after_close(self):
+        self.write_seats('bug-fix: codex gpt-6.3-astra high\n')
+        folder = seats.state_dir()
+        folder.mkdir(parents=True)
+        for when, field in [('before-finish', 'model'), ('after-finish', 'effort'),
+                            ('after-close', 'model'), ('legacy', 'effort')]:
+            with self.subTest(when=when):
+                self.record = folder / f'{when}.json'
+                result = self.reserve('work', self.root, 'codex', '--native-model', '--native-effort')
+                key = ['--record', str(self.record), '--attempt', json.loads(result.stdout)['attempt_id']]
+                confirm = ['--host', 'codex', 'native-confirm', *key, '--worker', 'child']
+                accept = ['finish', *key, '--accepted', '1', '--rejected', '0', '--reason', 'used']
+                reject = ['finish', *key, '--accepted', '0', '--rejected', '1', '--reason', 'wrong seat']
+                close = ['close-run', '--record', str(self.record)]
+                mismatch = [*confirm, '--observed-' + field, 'other', '--observed-from', 'metadata']
+                self.assertEqual(self.cli(*confirm).returncode, 0)
+                if when != 'before-finish':
+                    self.assertEqual(self.cli(*accept).returncode, 0)
+                if when in ('after-close', 'legacy'):
+                    self.assertEqual(self.cli(*close).returncode, 0)
+                    data = json.loads(self.record.read_text())
+                    data['completed'] = '2020-01-01T00:00:00+00:00'
+                    if when == 'legacy':
+                        data['seats'][0]['observed'] = {field: {'value': 'other', 'comparison': 'MISMATCH'}}
+                    self.record.write_text(json.dumps(data))
+                if when != 'legacy':
+                    self.assertEqual(self.cli(*mismatch).returncode, 0)
+                if when == 'after-close':
+                    self.assertNotIn('completed', json.loads(self.record.read_text()))
+                    self.assertEqual(self.reserve('new', self.root, 'codex',
+                                                  '--native-model', '--native-effort').returncode, 2)
+                    self.assertEqual(self.start('--unit', 'new'), 2)
+                    self.assertFalse(self.starts())
+                self.assertEqual(self.cli(*accept).returncode, 2)
+                self.assertEqual(self.cli(*close).returncode, 2)
+                self.assertEqual(self.cli('prune', '--older-than', '1').returncode, 0)
+                self.assertTrue(self.record.exists())
+                self.assertEqual(self.cli(*reject).returncode, 0)
+                self.assertEqual(self.cli(*mismatch).returncode, 0)
+                self.assertEqual(self.cli(*close).returncode, 0)
+                final = json.loads(self.record.read_text())
+                worker = final['seats'][0]
+                self.assertEqual(worker['outcome']['accepted'], 0)
+                if when != 'before-finish':
+                    self.assertEqual(worker['invalidated_outcome']['reason'], 'used')
+                if when in ('after-close', 'legacy'):
+                    self.assertNotEqual(final['completed'], final['invalidated_completion'])
+
     def test_observations_can_arrive_after_finish_without_overwriting_evidence(self):
         entry = json.loads(self.reserve('work').stdout)
         key = ['--record', str(self.record), '--attempt', entry['attempt_id']]
