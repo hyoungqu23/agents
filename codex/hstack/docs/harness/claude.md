@@ -4,8 +4,16 @@ Read the [shared policy](common.md) first. Use [Claude Code tool mappings](claud
 Follow the selected playbook. For direct work, use local tools and verify the result.
 For delegated work, inspect the role with `python3 <hstack>/scripts/hstack_seats.py --host claude seats --role "<role>"`.
 For a matching ordinary seat follow [native delegation](common.md#native-delegation).
-Use Agent with the general-purpose type and the requested family and effort. Give
-each writer its own prepared checkout and require it to verify its directory. Use
+Use a non-fork `general-purpose` Agent with a standalone brief. For an omitted role
+omit both `model` and `effort`. Session effort normally applies on the same model.
+Agent definitions and environment overrides can change the result. For an explicit
+Claude model use the supported family alias (e.g. `claude-opus-5-5` maps to `opus`).
+Only send an explicit effort when specified. Omit `--observed-model` until the
+full ID is known. An alias alone cannot verify a version.
+Check the model via `/tasks` or `resolvedModel`. Report a different observed version
+as a mismatch. Do not infer inherited effort from `/tasks`. A permitted worker
+record's `effort` field is supporting evidence only. Otherwise report UNVERIFIED.
+Give each writer its own prepared checkout and require it to verify its directory. Use
 the result returned by Agent or its completion notification to settle the attempt.
 For writes or commit verification, create a sibling with `git worktree add --detach CHECKOUT SHA`
 before native-reserve and pass that exact absolute path and commit in the brief.

@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 ADAPTER = Path(__file__).resolve().parents[2] / 'plugins/hstack/docs/harness/common.md'
-TABLES = {'steps-this-replaces': 14, 'overrides': 15}
+TABLES = {'steps-this-replaces': 20, 'overrides': 15}
 # Each source cell has one or more links separated by <br>. A link cites a
 # numbered playbook step or a skill heading and can quote more than one phrase.
 CITATION = re.compile(
@@ -161,6 +161,14 @@ def table_problems(adapter, table, expected):
 
 
 class AdapterStepQuoteTests(unittest.TestCase):
+    def test_upstream_model_rules_explicitly_yield_to_inheritance(self):
+        table = section(ADAPTER.read_text(), 'steps-this-replaces')
+        for phrase in ('Defaults for every `Task` call', 'Match the model to the job',
+                       'Verification always runs', 'Pick the worker model'):
+            with self.subTest(phrase=phrase):
+                row, = [line for line in table.splitlines() if phrase in line]
+                self.assertIn('omit both model and effort', row.split(' | ')[-1])
+
     def test_every_quote_in_the_shipped_tables(self):
         for table, expected in TABLES.items():
             with self.subTest(table=table):

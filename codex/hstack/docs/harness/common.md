@@ -27,8 +27,23 @@ actual tool list and permissions. A configuration flag alone proves no capabilit
 In these commands replace SEATS with the absolute path of `scripts/hstack_seats.py`
 inside this plugin, and HOST with `claude` or `codex`.
 
+These rules replace the upstream Task model defaults, effort adjustments and
+Swarm fallback commands (see [Steps this replaces](#steps-this-replaces)).
+For ordinary roles omitted from seats.md, request inheritance from the current
+parent session at each new spawn. Omit both model and effort. Never copy settings
+from disk or pass the parent's current values as overrides. Existing workers keep
+their configuration. A file entry stays explicit even when it matches an old default.
+An omitted Swarm seat can now run every worker at the parent's maximum effort.
+Before fan-out report the worker count and possible cost increase. For #155 record
+parent effort, worker count, total tokens and costs when available.
+
 1. Call `python3 SEATS --host HOST route --role ROLE`. Add `--native-available` only if
-   the host can start an agent with this seat and retrieve its result. Add `--required`
+   the host can start an independent worker and retrieve its result. For explicit
+   choices, add `--native-model` and/or `--native-effort` only for fields the actual
+   tool can honor for this seat. Repeat these flags on native-reserve. A missing
+   required capability blocks delegation. Offer to remove that role's line to inherit
+   or ask about a supported external route. Never switch vendors automatically.
+   Ordinary same-vendor Orca starts are currently refused. Add `--required`
    for requested delegation. Use `--parallel` and either `--read-only` for readers or
    `--isolated` for workers with confirmed independent writable checkouts. With
    `parallel: false`, wait for the current writer before starting another. For direct
@@ -45,16 +60,31 @@ inside this plugin, and HOST with `claude` or `codex`.
    Recheck HEAD and cleanliness on arrival before verification.
    Add `--read-only` only for a worker forbidden to write. On refusal stop. Save the
    returned attempt_id and request_id and include them in the worker brief.
-3. Start a fresh host agent once. Require it to confirm its working directory and
+3. Check that the reserved seat and source agree with route. Start a fresh non-fork
+   host agent once. Require it to confirm its working directory and
    starting commit before edits. Collect the host ID and run
    `python3 SEATS --host HOST native-confirm --record RECORD --attempt ID --worker HOST_ID`.
    Use `--failed` instead of `--worker` only for proven failure to start. A timeout
    stays unknown. Resume by inspecting the original session and the checkout.
-4. Read the report, compare the actual diff and evidence, and run
+4. When evidence arrives, repeat native-confirm with the same attempt and worker,
+   adding `--observed-model ID` and/or `--observed-effort LEVEL` with
+   `--observed-from SOURCE`. Supply only observed fields. Preserve the raw effort
+   even for minimal, max or ultra. A repeat fills missing fields and rejects conflicting
+   observations. Report each unavailable value as UNVERIFIED. Compare observations
+   with the parent at spawn for inheritance, or the explicit seat for fixed fields.
+   Record a mismatch and hold any dependent result. Never restart a confirmed worker
+   because of missing or conflicting evidence. Read the report, check the diff and run
    `python3 SEATS finish --record RECORD --attempt ID --accepted N --rejected M --reason REASON --evidence PATH`.
    Preserve the worker's checkout until its changes have been integrated and verified.
    When all attempts and decisions in this workflow are settled, run
    `python3 SEATS close-run --record RECORD` once after the final report.
+
+If a native worker used a different explicit model or effort, do not accept its
+contribution. Late evidence moves any prior acceptance to `invalidated_outcome`
+and reopens the decision, even after close-run. Reassess dependent work and record
+`finish --record RECORD --attempt ID --accepted 0 --rejected N --reason REASON`
+before closing again. A previously closed run stays closed to new workers. Keep
+the original evidence and use a new run for any required replacement.
 
 ## Execution record
 
@@ -162,6 +192,9 @@ After adding a step, verify the written procedure with a fresh worker in an isol
 | pstack step | Here |
 | --- | --- |
 | [poteto-mode, Non-negotiables](../../skills/poteto-mode/SKILL.md#non-negotiables), "Shipping UI / IDE / CLI → `control-ui` or `control-cli`" | Write a record for each behavior the change ships, with a path from Pick the path |
+| [poteto-mode, Subagents](../../skills/poteto-mode/SKILL.md#subagents), "Defaults for every `Task` call" and "an explicit model per role" | Use hstack seats. For omitted ordinary roles omit both model and effort at spawn. Preserve explicit selections. |
+| [poteto-mode, Subagents](../../skills/poteto-mode/SKILL.md#subagents), "Match the model to the job" and "Verification always runs on the `swarm workers` model" | For omitted roles, including verification, omit both model and effort. Never raise, lower or cap the inherited effort by task or budget. Honor explicit seat fields without adjustment. |
+| [swarm, Phase A](../../skills/swarm/SKILL.md#phase-a-frame) step 3, "Pick the worker model" and "If the rule or that line is missing" | For ordinary Swarm with no seat line, omit both model and effort. Ignore upstream fallback slugs. Keep the model race on its explicit panel seats. |
 | [poteto-mode, Subagents](../../skills/poteto-mode/SKILL.md#subagents), "Give a fix round, a follow-up, a retry, or the next queue item to a fresh subagent" | For a `FAILED` record, Act on the verdict decides |
 | [Bug fix](../../skills/poteto-mode/playbooks/bug-fix.md#bug-fix) step 1, "Reproduce it yourself on the matching surface via the control skill" | Reproduce with Pick the path. Ask the user to reproduce only after every path ends `UNVERIFIED`. The record's blocking condition is the stated reason |
 | [Bug fix](../../skills/poteto-mode/playbooks/bug-fix.md#bug-fix) step 4, "Verify on the same surface" | Rerun the path that reproduced the bug, at the fix commit. The record turns from `FAILED` to `VERIFIED`. Paste both records in the reply |
@@ -192,6 +225,7 @@ The final reply records each unit’s execution, then gives each behavior's veri
 
 ```text
 Execution of <unit>: <direct|delegated>, <reason>, by <contributors and vendors>
+Native worker (if any): <requested>, <observed model and effort or UNVERIFIED>, <evidence and discrepancies>
 Verification of <behavior>: <path>, <verdict>
 Extra reviews: <n>
 - <kind>, <seat>. Reason: <reason>. Question: <question>. Outcome: <outcome>.

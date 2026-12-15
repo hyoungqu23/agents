@@ -22,7 +22,7 @@ hstack keeps pstack's role names and gives each role seats instead of model slug
 | Seat | Runs on |
 | --- | --- |
 | `claude <model> [<effort>]`, such as `claude claude-opus-5-5 xhigh` | Claude Code. `<model>` is a full Claude model id |
-| `codex [<model> [<effort>]]` | Codex. With no model, Codex's own configuration decides |
+| `codex [<model> [<effort>]]` | A bare Codex seat selects the vendor. Native workers request parent settings. An Orca worker uses its own CLI configuration. |
 | `agy <model>`, such as `agy gemini-4-neon-xhigh` | agy. Only `gemini-*` ids without `orchestrator`. The effort is part of the id |
 
 The seats live in `~/.config/hstack/seats.md`, one `role: seat, seat` line per role. A role without a line takes its default. Neither `~/.claude/rules/pstack-models.md` nor `~/.cursor/rules/pstack-models.mdc` is read or written. To see every role's seats, run:
@@ -196,7 +196,7 @@ Follow the skill with these changes. They replace the Claude Code adapter's sect
 - Detect. Claude seats take full model ids that this Claude Code can run, such as `claude-opus-5-5` and `claude-fable-5-2`. agy seats take the ids `agy models` lists, and only `gemini-*` ids without `orchestrator`. Leave Codex seats without a model unless the user names one. The aliases `inherit-parent` and `auto` are not seats: do not offer or write them.
 - Load. Read `~/.config/hstack/seats.md` if it exists. There are no old defaults to replace and no `# defaults` line. Report unknown roles and keep the file intact until the user resolves them.
 - Defaults. Use `seats --defaults` for this host only on missing roles. Preserve every explicit line, including defaults written by older setup versions. To follow each host’s default for a role, the user can remove just that role’s line. A panel requires at least two seats. Check reviewer eligibility at execution time.
-- Budget. Move the effort of each `claude` and `codex` seat that names one, and the effort suffix of each `agy` id to an id `agy models` lists. Families are CLIs.
+- Budget. Adjust only explicit effort values and the suffixes of explicit agy models using IDs from `agy models`. Keep omitted roles absent. A `# budget:` comment describes configured seats only. It cannot limit inherited effort. Never write a bare `claude` line. To change inherited effort, change the parent session or explicitly configure the role.
 - Validate. Write the file, then run `python3 <hstack>/scripts/hstack_seats.py validate`. Fix every line it reports and run it again until it passes.
 - Write. Save only changes the user confirms. Preserve untouched lines and comments. Changing host does not rewrite seats.md. Leave unspecified roles absent.
 - Steps 7 and 8. Offer step 7. Skip step 8: hstack does not include `create-formal-verification-skill`.

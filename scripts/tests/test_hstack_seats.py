@@ -285,7 +285,7 @@ class SeatsFileTests(Fixture):
             self.assertEqual(seats.main(['seats', '--defaults']), 0)
         listed = json.loads(output.getvalue())
         self.assertEqual(listed['bug-fix']['seats'],
-                         [{'cli': 'claude', 'model': 'claude-opus-5-5', 'effort': 'xhigh'}])
+                         [{'cli': 'claude', 'model': None, 'effort': None}])
         self.assertEqual(set(listed), set(seats.ROLES))
 
     def test_validate_asks_agy_for_its_models(self):
@@ -1360,6 +1360,54 @@ class AfterTheAnswerTests(Fixture):
 
 
 class RoutingTests(Fixture):
+    def test_omitted_roles_follow_host_without_materializing_budget(self):
+        self.write_seats('# budget: large (xhigh)\n')
+        path = self.home / '.config/hstack/seats.md'
+        for host in ('claude', 'codex'):
+            defaults = json.loads(self.cli('--host', host, 'seats', '--defaults').stdout)
+            self.assertEqual(defaults, json.loads(self.cli('--host', host, 'seats').stdout))
+            for role in seats.SINGLE:
+                if role == 'agy fallback':
+                    self.assertEqual(defaults[role]['seats'][0]['cli'], 'agy')
+                    continue
+                seat = {'cli': host, 'model': None, 'effort': None}
+                self.assertEqual(defaults[role], {'source': 'default', 'seats': [seat]})
+                route = self.cli('--host', host, 'route', '--role', role, '--native-available')
+                self.assertEqual(json.loads(route.stdout), dict(executor='native', host=host,
+                                 parallel=False, source='default', seat=seat, selection='inherit'))
+                reservation = self.cli('--host', host, 'native-reserve', '--role', role,
+                                       '--record', str(self.record), '--path', str(self.root),
+                                       '--read-only', '--unit', host + role)
+                entry = json.loads(reservation.stdout)
+                self.assertEqual((entry['seat'], entry['source'], entry['selection']),
+                                 (seat, 'default', 'inherit'))
+        self.assertEqual(path.read_text(), '# budget: large (xhigh)\n')
+
+    def test_file_selection_requires_only_the_requested_overrides(self):
+        for host, model in [('claude', 'claude-opus-5-5'), ('codex', 'gpt-6.3-astra')]:
+            self.write_seats(f'swarm workers: {host} {model} xhigh\n')
+            route = ['--host', host, 'route', '--role', 'swarm workers', '--native-available']
+            reserve = ['--host', host, 'native-reserve', '--role', 'swarm workers', '--unit', host,
+                       '--path', str(self.root), '--read-only', '--record', str(self.record)]
+            for flags in ([], ['--native-model'], ['--native-effort']):
+                for command in (route, reserve):
+                    result = self.cli(*command, *flags)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn('cannot honor explicit', result.stderr)
+            for command in (route, reserve):
+                result = self.cli(*command, '--native-model', '--native-effort')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                entry = json.loads(result.stdout)
+                self.assertEqual((entry['source'], entry['selection']), ('file', 'explicit'))
+                self.assertEqual(entry['seat'], dict(cli=host, model=model, effort='xhigh'))
+            self.write_seats(f'swarm workers: {host} {model}\n')
+            self.assertEqual(self.cli(*route, '--native-model').returncode, 0)
+        self.write_seats('swarm workers: codex\n')
+        self.assertEqual(json.loads(self.cli(*route).stdout)['source'], 'file')
+        self.assertEqual(self.cli(*route[:-1]).returncode, 2)
+        self.write_seats('swarm workers: claude\n')
+        self.assertNotEqual(self.cli('validate', '--offline').returncode, 0)
+
     def test_verification_refuses_index_flags_that_hide_edits(self):
         (self.root / 'bin/git').unlink()
         repo, sibling = self.root / 'repo', self.root / 'verification'
@@ -1442,6 +1490,178 @@ class RoutingTests(Fixture):
 
 
 class WorkflowTests(Fixture):
+    def test_claude_context_suffix_preserves_acceptance_and_first_evidence(self):
+        base = 'claude-opus-5-5'
+        extended = base + '[1m]'
+        for first, repeat, late in [(extended, base, False), (extended, base, True),
+                                    (base, extended, True)]:
+            with self.subTest(first=first, late=late):
+                self.record = self.root / f'{first}-{late}.json'
+                self.write_seats(f'bug-fix: claude {base} xhigh\n')
+                entry = json.loads(self.reserve('work', self.root, 'claude',
+                                                '--native-model', '--native-effort').stdout)
+                key = ['--record', str(self.record), '--attempt', entry['attempt_id']]
+                confirm = ['native-confirm', *key, '--worker', 'worker']
+
+                def accept_and_close():
+                    self.assertEqual(self.cli('finish', *key, '--accepted', '1', '--rejected', '0',
+                                              '--reason', 'verified').returncode, 0)
+                    self.assertEqual(self.cli('close-run', '--record', str(self.record)).returncode, 0)
+
+                self.assertEqual(self.cli(*confirm).returncode, 0)
+                if late:
+                    accept_and_close()
+                self.assertEqual(self.cli(*confirm, '--observed-model', first,
+                                          '--observed-from', 'resolvedModel').returncode, 0)
+                data = json.loads(self.record.read_text())
+                self.assertEqual(data['seats'][0]['observed']['model'],
+                                 {'value': first, 'from': 'resolvedModel', 'comparison': 'MATCH'})
+                if late:
+                    self.assertIn('completed', data)
+                    self.assertNotIn('invalidated_outcome', data['seats'][0])
+                else:
+                    accept_and_close()
+                before = self.record.read_bytes()
+                self.assertEqual(self.cli(*confirm, '--observed-model', repeat,
+                                          '--observed-from', 'second source').returncode, 0)
+                self.assertEqual(self.cli(*confirm, '--observed-model', 'claude-opus-5[1m]',
+                                          '--observed-from', 'conflict').returncode, 2)
+                self.assertEqual(self.record.read_bytes(), before)
+
+    def test_only_claude_model_context_suffix_is_ignored(self):
+        for host, requested, actual, expected in [
+                ('claude', 'claude-opus-5-5[1m]', 'claude-opus-5-5', 'MATCH'),
+                ('claude', 'claude-opus-5-5', 'claude-opus-5[1m]', 'MISMATCH'),
+                ('claude', 'claude-opus-5-5', 'claude-opus-5-5[other]', 'MISMATCH'),
+                ('claude', 'claude-haiku-4-5', 'claude-haiku-4-5-20251001', 'MISMATCH'),
+                ('codex', 'gpt-6.3-astra', 'gpt-6.3-astra[1m]', 'MISMATCH')]:
+            with self.subTest(actual=actual):
+                entry = dict(host=host, seat=dict(model=requested, effort='high'))
+                args = types.SimpleNamespace(worker='w', observed_model=actual,
+                                             observed_effort='high[1m]', observed_from='fixture')
+                seats.record_observations(entry, args)
+                self.assertEqual(entry['observed']['model']['comparison'], expected)
+                self.assertEqual(entry['observed']['effort']['comparison'], 'MISMATCH')
+        entry = {'host': 'claude', 'seat': {'model': 'claude-opus-5-5'},
+                 'observed': {'model': {'value': 'claude-opus-5-5[1m]', 'from': 'first',
+                                        'comparison': 'MISMATCH'}}}
+        args = types.SimpleNamespace(worker='w', observed_model='claude-opus-5-5',
+                                     observed_effort=None, observed_from='second')
+        seats.record_observations(entry, args)
+        self.assertEqual(entry['observed']['model'], {'value': 'claude-opus-5-5[1m]',
+                                                     'from': 'first', 'comparison': 'MATCH'})
+        for alias in ('opus[1m]', 'sonnet[1m]'):
+            args = types.SimpleNamespace(worker='w', observed_model=alias,
+                                         observed_effort=None, observed_from='fixture')
+            with self.assertRaisesRegex(ValueError, 'alias'):
+                seats.record_observations({'host': 'claude', 'seat': {}}, args)
+
+    def test_mismatch_invalidates_acceptance_even_after_close(self):
+        self.write_seats('bug-fix: codex gpt-6.3-astra high\n')
+        folder = seats.state_dir()
+        folder.mkdir(parents=True)
+        for when, field in [('before-finish', 'model'), ('after-finish', 'effort'),
+                            ('after-close', 'model'), ('legacy', 'effort')]:
+            with self.subTest(when=when):
+                self.record = folder / f'{when}.json'
+                result = self.reserve('work', self.root, 'codex', '--native-model', '--native-effort')
+                key = ['--record', str(self.record), '--attempt', json.loads(result.stdout)['attempt_id']]
+                confirm = ['--host', 'codex', 'native-confirm', *key, '--worker', 'child']
+                accept = ['finish', *key, '--accepted', '1', '--rejected', '0', '--reason', 'used']
+                reject = ['finish', *key, '--accepted', '0', '--rejected', '1', '--reason', 'wrong seat']
+                close = ['close-run', '--record', str(self.record)]
+                mismatch = [*confirm, '--observed-' + field, 'other', '--observed-from', 'metadata']
+                self.assertEqual(self.cli(*confirm).returncode, 0)
+                if when != 'before-finish':
+                    self.assertEqual(self.cli(*accept).returncode, 0)
+                if when in ('after-close', 'legacy'):
+                    self.assertEqual(self.cli(*close).returncode, 0)
+                    data = json.loads(self.record.read_text())
+                    data['completed'] = '2020-01-01T00:00:00+00:00'
+                    if when == 'legacy':
+                        data['seats'][0]['observed'] = {field: {'value': 'other', 'comparison': 'MISMATCH'}}
+                    self.record.write_text(json.dumps(data))
+                if when != 'legacy':
+                    self.assertEqual(self.cli(*mismatch).returncode, 0)
+                if when == 'after-close':
+                    self.assertNotIn('completed', json.loads(self.record.read_text()))
+                    self.assertEqual(self.reserve('new', self.root, 'codex',
+                                                  '--native-model', '--native-effort').returncode, 2)
+                    self.assertEqual(self.start('--unit', 'new'), 2)
+                    self.assertFalse(self.starts())
+                self.assertEqual(self.cli(*accept).returncode, 2)
+                self.assertEqual(self.cli(*close).returncode, 2)
+                self.assertEqual(self.cli('prune', '--older-than', '1').returncode, 0)
+                self.assertTrue(self.record.exists())
+                self.assertEqual(self.cli(*reject).returncode, 0)
+                self.assertEqual(self.cli(*mismatch).returncode, 0)
+                self.assertEqual(self.cli(*close).returncode, 0)
+                final = json.loads(self.record.read_text())
+                worker = final['seats'][0]
+                self.assertEqual(worker['outcome']['accepted'], 0)
+                if when != 'before-finish':
+                    self.assertEqual(worker['invalidated_outcome']['reason'], 'used')
+                if when in ('after-close', 'legacy'):
+                    self.assertNotEqual(final['completed'], final['invalidated_completion'])
+
+    def test_observations_can_arrive_after_finish_without_overwriting_evidence(self):
+        entry = json.loads(self.reserve('work').stdout)
+        key = ['--record', str(self.record), '--attempt', entry['attempt_id']]
+        confirm = ['--host', 'codex', 'native-confirm', *key, '--worker', 'child']
+        self.assertEqual(self.cli(*confirm).returncode, 0)
+        saved = json.loads(self.record.read_text())['seats'][0]
+        self.assertNotIn('observed', saved)
+        self.assertEqual(self.cli(*confirm, '--observed-model', 'gpt').returncode, 2)
+        self.assertEqual(self.cli(*confirm, '--observed-model', 'gpt',
+                                  '--observed-from', 'worker').returncode, 0)
+        self.assertEqual(self.cli('finish', *key, '--reason', 'checked',
+                                  '--accepted', '1', '--rejected', '0').returncode, 0)
+        args = ['--observed-effort', 'ultra', '--observed-from', 'turn_context']
+        self.assertEqual(self.cli(*confirm, *args).returncode, 0)
+        before = self.record.read_bytes()
+        updated = json.loads(before)['seats'][0]
+        self.assertEqual(updated['confirmed'], saved['confirmed'])
+        self.assertEqual(updated['observed']['effort']['value'], 'ultra')
+        self.assertEqual(updated['observed']['model']['from'], 'worker')
+        self.assertEqual(self.cli(*confirm, *args).returncode, 0)
+        self.assertEqual(self.cli(*confirm[:-1], 'other', *args).returncode, 2)
+        self.assertEqual(self.cli(*confirm, '--observed-effort', 'low',
+                                  '--observed-from', 'other').returncode, 2)
+        self.assertEqual(self.record.read_bytes(), before)
+
+    def test_explicit_mismatch_keeps_actual_worker_and_raw_effort(self):
+        self.write_seats('bug-fix: claude claude-opus-5-5 xhigh\n')
+        entry = json.loads(self.reserve('work', self.root, 'claude',
+                                        '--native-model', '--native-effort').stdout)
+        key = ['--record', str(self.record), '--attempt', entry['attempt_id']]
+        flags = ['--observed-model', 'claude-opus-5-4', '--observed-effort', 'max',
+                 '--observed-from', 'worker metadata']
+        self.assertEqual(self.cli('native-confirm', *key, '--failed', *flags).returncode, 2)
+        self.assertEqual(self.cli('native-confirm', *key, '--worker', 'child', '--observed-model',
+                                  'opus', '--observed-from', 'alias').returncode, 2)
+        result = self.cli('native-confirm', *key, '--worker', 'child', *flags)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('model mismatch', result.stderr)
+        self.assertIn('effort mismatch', result.stderr)
+        saved = json.loads(self.record.read_text())['seats'][0]
+        self.assertEqual(saved['status'], 'started')
+        self.assertEqual(saved['seat']['effort'], 'xhigh')
+        self.assertEqual(saved['observed']['effort']['value'], 'max')
+
+    def test_legacy_worker_evidence_can_be_completed_without_inventing_source(self):
+        entry = json.loads(self.reserve('old').stdout)
+        entry.pop('selection')
+        entry.pop('source')
+        entry.update(status='started', worker='child', confirmed='original')
+        self.record.write_text(json.dumps({'seats': [entry]}))
+        result = self.cli('--host', 'codex', 'native-confirm', '--record', str(self.record),
+                          '--attempt', entry['attempt_id'], '--worker', 'child',
+                          '--observed-effort', 'minimal', '--observed-from', 'turn_context')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.loads(self.record.read_text())['seats'][0]
+        self.assertEqual(saved.pop('observed')['effort']['value'], 'minimal')
+        self.assertEqual(saved, entry)
+
     def reserve(self, unit, path=None, host='codex', *extra):
         return self.cli('--host', host, 'native-reserve', '--unit', unit, '--role', 'bug-fix',
                         '--record', str(self.record), '--path', str(path or self.root), *extra)
@@ -1565,6 +1785,32 @@ class WorkflowTests(Fixture):
 
 
 class RetentionTests(Fixture):
+    def test_prune_skips_reassessed_run_not_yet_reclosed(self):
+        folder = seats.state_dir()
+        folder.mkdir(parents=True)
+        record = folder / 'run.json'
+        old = '2020-01-01T00:00:00+00:00'
+        entry = {'executor': 'native', 'status': 'started', 'finished': old,
+                 'outcome': {'accepted': 1, 'rejected': 0}}
+        data = {'completed': old, 'seats': [entry]}
+        record.write_text(json.dumps(data))
+        lock = seats.locked
+
+        def reassess_before_lock(path):
+            # A second writer finishes reassessment between prune's two reads.
+            with lock(path):
+                entry['observed'] = {'model': {'comparison': 'MISMATCH'}}
+                seats.invalidate_acceptance(data, entry)
+                entry['outcome'] = {'accepted': 0, 'rejected': 1}
+                seats.write_record(path, data)
+            return lock(path)
+
+        with unittest.mock.patch.object(seats, 'locked', reassess_before_lock):
+            self.assertEqual(seats.prune(30), 0)
+        self.assertNotIn('completed', data)
+        self.assertTrue(seats.settled_run(data))
+        self.assertEqual(json.loads(record.read_text()), data)
+
     def test_legacy_snapshot_and_interrupted_deletion(self):
         folder = seats.state_dir()
         folder.mkdir(parents=True)
